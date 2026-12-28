@@ -862,7 +862,10 @@ mod tests {
         let in_step = |src: &str| at_in("lib/vars/dep.groovy", src);
         for (src, want) in [
             ("def ^call() { }", Some("dep")),
-            ("def call(a) { ^call(a, 1) }\ndef call(a, b) { }", Some("dep")),
+            (
+                "def call(a) { ^call(a, 1) }\ndef call(a, b) { }",
+                Some("dep"),
+            ),
             ("def call() { }\ndef ^roll() { }", Some("dep.roll")),
             ("def call() { ^roll() }\ndef roll() { }", Some("dep.roll")),
             ("def call() { ^roll x }\ndef roll(x) { }", Some("dep.roll")),
