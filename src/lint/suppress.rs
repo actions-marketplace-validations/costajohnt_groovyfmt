@@ -289,6 +289,7 @@ mod tests {
         lint(src)
             .expect("parses")
             .into_iter()
+            .filter(|v| !crate::lint::themes::themed(v.rule))
             .map(|v| (v.rule, v.line))
             .collect()
     }
@@ -336,7 +337,7 @@ mod tests {
         let src = "@SuppressWarnings('UnusedImport')\nimport a.B\nimport a.C\n";
         assert_eq!(rules(src), vec![]);
         // #117: a DSL delegate's private members, on the method or the class
-        let src = "class Site {\n  @SuppressWarnings('UnusedPrivateMethod')\n  private void page(String p) { }\n  private void gone() { }\n}\n@SuppressWarnings(['UnusedPrivateMethod', 'UnusedPrivateField'])\nclass Dsl {\n  private int n\n  private void entry() { }\n}\n";
+        let src = "class Site {\n  @SuppressWarnings('UnusedPrivateMethod')\n  private void page() { }\n  private void gone() { }\n}\n@SuppressWarnings(['UnusedPrivateMethod', 'UnusedPrivateField'])\nclass Dsl {\n  private int n\n  private void entry() { }\n}\n";
         assert_eq!(rules(src), vec![("UnusedPrivateMethod", 4)]);
     }
 

@@ -1,0 +1,845 @@
+//! CodeNarc's `concurrency` rules. VolatileLongOrDoubleField isn't here: Java has made reads
+//! and writes of a volatile long or double atomic since 1.5 (JLS 17.7), so the rule reports
+//! correct code. SystemRunFinalizersOnExit isn't either: Java 11 removed the method.
+//!
+//! Types are judged by name, as CodeNarc does before it resolves them, except that a class
+//! the file imports from another package under a JDK name (`x.Calendar`) isn't the JDK's.
+//! Where a rule differs otherwise the function's comment says so.
+
+use super::ast::{annotations, has_modifier, params, unparen};
+use super::themes::{
+    Cx, arguments, block_statements, called, is_static, members, name_of, named_types, type_name,
+};
+use super::{Rule, Violation, at};
+use crate::text;
+use std::collections::HashMap;
+use tree_sitter::Node;
+
+pub(super) const RULES: &[Rule] = &[
+    // Concurrency (src/lint/concurrency.rs)
+    Rule {
+        name: "BusyWait",
+        default: false,
+        description: "a `while` or `for (;;)` loop that only sleeps",
+        why: "The loop wakes up again and again to look, and still notices the change late. A `CountDownLatch`, a `BlockingQueue` or `future.get()` returns the moment there is something to do. Polling is all there is for a state outside the program (a file, a server), so the rule is off by default.",
+        bad: "while (!done) {\n    sleep(100)\n}",
+        good: "latch.await()",
+        fixable: false,
+    },
+    Rule {
+        name: "DoubleCheckedLocking",
+        default: true,
+        description: "`if (x == null) { synchronized (lock) { if (x == null) { x = ... } } }` on a field that isn't `volatile`",
+        why: "Without `volatile`, another thread can see the field set before the object it points to is fully built, and use it half made. `@Lazy` or `volatile` makes it safe.",
+        bad: "class Config {\n    private static Map values\n    static Map get() {\n        if (values == null) {\n            synchronized (Config) {\n                if (values == null) {\n                    values = load()\n                }\n            }\n        }\n        values\n    }\n}",
+        good: "class Config {\n    @Lazy\n    private static volatile Map values = load()\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "InconsistentPropertyLocking",
+        default: true,
+        description: "a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither, or the other way round",
+        why: "A lock only works when every access takes it: the unlocked method can read a stale value, or write in the middle of a locked read.",
+        bad: "class Counter {\n    private int total\n    @WithReadLock int getTotal() { total }\n    void setTotal(int t) { total = t }\n}",
+        good: "class Counter {\n    private int total\n    @WithReadLock int getTotal() { total }\n    @WithWriteLock void setTotal(int t) { total = t }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "InconsistentPropertySynchronization",
+        default: true,
+        description: "a `synchronized` (or `@Synchronized`) getter whose setter isn't, or the other way round, the ones Groovy generates for a property included",
+        why: "Synchronizing only works when every access does it: the unsynchronized method can read a stale value, or write in the middle of a synchronized read.",
+        bad: "class Counter {\n    private int total\n    synchronized int getTotal() { total }\n    void setTotal(int t) { total = t }\n}",
+        good: "class Counter {\n    private int total\n    synchronized int getTotal() { total }\n    synchronized void setTotal(int t) { total = t }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "NestedSynchronization",
+        default: false,
+        description: "a `synchronized` block inside another",
+        why: "Two threads that take the same two locks in opposite orders wait for each other for ever.",
+        bad: "synchronized (a) {\n    synchronized (b) {\n        move()\n    }\n}",
+        good: "synchronized (lock) {\n    move()\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "StaticCalendarField",
+        default: true,
+        description: "a static `Calendar` field, or one set from `Calendar.getInstance()`",
+        why: "Every thread shares a static field, and a `Calendar` used by two threads at once gives wrong dates without an error.",
+        bad: "class Report {\n    static final Calendar CALENDAR = Calendar.getInstance()\n}",
+        good: "class Report {\n    static final ZoneId ZONE = ZoneId.of('UTC')\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "StaticConnection",
+        default: true,
+        description: "a static `java.sql.Connection` field",
+        why: "Every thread shares a static field, so one thread's commit, rollback or close lands in the middle of another's transaction. Take a connection from a pool for each piece of work.",
+        bad: "class Dao {\n    static Connection connection\n}",
+        good: "class Dao {\n    private final DataSource dataSource\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "StaticDateFormatField",
+        default: true,
+        description: "a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like",
+        why: "Every thread shares a static field, and a `DateFormat` used by two threads at once gives wrong dates or fails at random. `DateTimeFormatter` is safe to share.",
+        bad: "class Report {\n    static final DateFormat FORMAT = DateFormat.getDateInstance()\n}",
+        good: "class Report {\n    static final DateTimeFormatter FORMAT = DateTimeFormatter.ISO_DATE\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "StaticMatcherField",
+        default: true,
+        description: "a static `Matcher` field",
+        why: "A `Matcher` keeps the position of its last match, so threads that share one read each other's results. Share the `Pattern` and make a matcher for each use.",
+        bad: "class Parser {\n    static Matcher matcher = (~/\\d+/).matcher('')\n}",
+        good: "class Parser {\n    static final Pattern NUMBER = ~/\\d+/\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "StaticSimpleDateFormatField",
+        default: true,
+        description: "a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`)",
+        why: "Every thread shares a static field, and a `SimpleDateFormat` used by two threads at once gives wrong dates or fails at random. `DateTimeFormatter` is safe to share.",
+        bad: "class Report {\n    static final FORMAT = new SimpleDateFormat('yyyy-MM-dd')\n}",
+        good: "class Report {\n    static final DateTimeFormatter FORMAT = DateTimeFormatter.ofPattern('yyyy-MM-dd')\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedMethod",
+        default: false,
+        description: "a `synchronized` method",
+        why: "It locks the object itself, which any other code can lock too. A private lock (`@Synchronized`) keeps others out. A matter of style, so the rule is off by default.",
+        bad: "class Counter {\n    synchronized void add() { n++ }\n}",
+        good: "class Counter {\n    @Synchronized\n    void add() { n++ }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedOnBoxedPrimitive",
+        default: true,
+        description: "`synchronized` on a field of a boxed type (`Integer`, `Boolean`, ...)",
+        why: "The JVM keeps one object for each small number, `true` and `false`, so code that has nothing to do with this can hold the same lock. Assigning the field also changes the lock.",
+        bad: "class Stats {\n    private final Integer lock = 0\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        good: "class Stats {\n    private final Object lock = new Object()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedOnGetClass",
+        default: true,
+        description: "`synchronized (getClass())`",
+        why: "In a subclass `getClass()` is another class, so the subclass and its parent take different locks around the same static state. Name the class instead.",
+        bad: "class Registry {\n    void add(x) {\n        synchronized (getClass()) { all << x }\n    }\n}",
+        good: "class Registry {\n    void add(x) {\n        synchronized (Registry) { all << x }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedOnReentrantLock",
+        default: true,
+        description: "`synchronized` on a `ReentrantLock` field",
+        why: "It takes the object's own monitor, not the lock: a thread that called `lock()` doesn't keep this one out.",
+        bad: "class Stats {\n    private final ReentrantLock lock = new ReentrantLock()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        good: "class Stats {\n    private final ReentrantLock lock = new ReentrantLock()\n    void add() {\n        lock.lock()\n        try { n++ } finally { lock.unlock() }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedOnString",
+        default: true,
+        description: "`synchronized` on a `String` field",
+        why: "The JVM keeps one object for each string constant, so code that has nothing to do with this can hold the same lock.",
+        bad: "class Stats {\n    private final String lock = 'lock'\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        good: "class Stats {\n    private final Object lock = new Object()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedOnThis",
+        default: false,
+        description: "`synchronized (this)`",
+        why: "Any other code can lock the object too. A private lock keeps others out. A matter of style, so the rule is off by default.",
+        bad: "class Counter {\n    void add() {\n        synchronized (this) { n++ }\n    }\n}",
+        good: "class Counter {\n    private final Object lock = new Object()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "SynchronizedReadObjectMethod",
+        default: false,
+        description: "a private `readObject(ObjectInputStream)` of a Serializable class that is `synchronized`, or whose whole body is",
+        why: "While an object is being read only the reading thread can reach it, so the lock does nothing. It does no harm either, so the rule is off by default.",
+        bad: "class Point implements Serializable {\n    private synchronized void readObject(ObjectInputStream s) { s.defaultReadObject() }\n}",
+        good: "class Point implements Serializable {\n    private void readObject(ObjectInputStream s) { s.defaultReadObject() }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "ThisReferenceEscapesConstructor",
+        default: false,
+        description: "a constructor that passes `this` to a call",
+        why: "The code that receives the object can use it, or hand it to another thread, before the constructor has set every field. Often harmless when the callee only stores it, so the rule is off by default.",
+        bad: "class View {\n    View(Bus bus) {\n        bus.register(this)\n        title = 'x'\n    }\n}",
+        good: "class View {\n    View() {\n        title = 'x'\n    }\n    void attach(Bus bus) {\n        bus.register(this)\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "ThreadGroup",
+        default: false,
+        description: "`new ThreadGroup(...)`, or a call to `getThreadGroup()`",
+        why: "Most of what the class offers is unsafe or no longer does anything. An `ExecutorService` manages a set of threads and shuts them down. A thread factory may have to name a group, so the rule is off by default.",
+        bad: "def group = new ThreadGroup('workers')",
+        good: "def pool = Executors.newFixedThreadPool(4)",
+        fixable: false,
+    },
+    Rule {
+        name: "ThreadLocalNotStaticFinal",
+        default: false,
+        description: "a `ThreadLocal` field that isn't both `static` and `final`",
+        why: "One per object leaves a value behind in every thread for each object made, and replacing the field loses the values the threads hold. An object that lives as long as the program can have its own, so the rule is off by default.",
+        bad: "class Context {\n    private ThreadLocal<String> user = new ThreadLocal<>()\n}",
+        good: "class Context {\n    private static final ThreadLocal<String> USER = new ThreadLocal<>()\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "ThreadYield",
+        default: false,
+        description: "`Thread.yield()`",
+        why: "It is a hint the JVM may ignore, so code that needs it to work has a race that shows on another machine. Tests use it only to make a race likelier, so the rule is off by default.",
+        bad: "while (!ready) {\n    Thread.yield()\n}",
+        good: "latch.await()",
+        fixable: false,
+    },
+    Rule {
+        name: "UseOfNotifyMethod",
+        default: false,
+        description: "`notify()`",
+        why: "It wakes one waiting thread, which may be one that waits for something else, and then the right one never wakes. With a single waiting thread it is fine, so the rule is off by default.",
+        bad: "synchronized (lock) {\n    ready = true\n    lock.notify()\n}",
+        good: "synchronized (lock) {\n    ready = true\n    lock.notifyAll()\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "VolatileArrayField",
+        default: false,
+        description: "a `volatile` array field",
+        why: "`volatile` covers the field, not the elements: another thread may never see `a[0] = 1`. Use an `AtomicIntegerArray` or the like. Right for an array that is only ever replaced whole, so the rule is off by default.",
+        bad: "class Buffer {\n    private volatile int[] counts = new int[8]\n}",
+        good: "class Buffer {\n    private final AtomicIntegerArray counts = new AtomicIntegerArray(8)\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "WaitOutsideOfWhileLoop",
+        default: true,
+        description: "`wait()` that isn't in a loop",
+        why: "A thread can wake without a `notify`, or after another thread has already taken what it waited for, so the condition has to be checked again.",
+        bad: "synchronized (lock) {\n    if (!ready) {\n        lock.wait()\n    }\n}",
+        good: "synchronized (lock) {\n    while (!ready) {\n        lock.wait()\n    }\n}",
+        fixable: false,
+    },
+];
+
+/// A loop's body when it is one statement, in a block or not.
+fn only_statement(b: Node) -> Option<Node> {
+    if b.kind() != "block" {
+        return Some(b);
+    }
+    match block_statements(b)[..] {
+        [s] => Some(s),
+        _ => None,
+    }
+}
+
+/// The expression of a statement that is only one.
+fn expression(s: Node) -> Node {
+    if s.kind() == "expression_statement" {
+        s.named_child(0).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
+/// BusyWait: a loop whose body is one `sleep` of one or two arguments. CodeNarc wants the
+/// body in braces; groovyfmt doesn't.
+pub(super) fn busy_wait(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let Some(s) = n
+        .child_by_field_name("body")
+        .and_then(only_statement)
+        .map(expression)
+    else {
+        return;
+    };
+    if called(cx.src, s).is_some_and(|(_, name)| name == "sleep")
+        && (1..=2).contains(&arguments(s).len())
+    {
+        v.push(at(
+            s,
+            "BusyWait",
+            "This loop only sleeps and looks again; wait on a latch, a queue or a future instead"
+                .into(),
+        ));
+    }
+}
+
+/// The variable an `if` tests for null: `x == null`, `null == x` or `!x`.
+fn null_checked<'t>(src: &'t str, n: Node<'t>) -> Option<&'t str> {
+    let c = unparen(n.child_by_field_name("condition")?);
+    let side = |f| c.child_by_field_name(f).map(unparen);
+    let var = match c.kind() {
+        "binary_expression" if side("operator")?.kind() == "==" => {
+            match (side("left")?, side("right")?) {
+                (x, null) | (null, x) if null.kind() == "null_literal" => x,
+                _ => return None,
+            }
+        }
+        "unary_expression" if side("operator")?.kind() == "!" => side("operand")?,
+        _ => return None,
+    };
+    (var.kind() == "identifier").then(|| text(var, src))
+}
+
+/// DoubleCheckedLocking. CodeNarc reports it on a `volatile` field too, where the pattern is
+/// correct; groovyfmt doesn't.
+pub(super) fn double_checked(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let Some(inner) = n
+        .child_by_field_name("consequence")
+        .filter(|b| b.kind() == "block")
+        .and_then(only_statement)
+        .filter(|s| s.kind() == "synchronized_statement")
+        .and_then(|s| s.child_by_field_name("body"))
+        .and_then(only_statement)
+        .filter(|s| s.kind() == "if_statement")
+    else {
+        return;
+    };
+    let (Some(x), Some(y)) = (null_checked(cx.src, n), null_checked(cx.src, inner)) else {
+        return;
+    };
+    let assigned = inner
+        .child_by_field_name("consequence")
+        .and_then(only_statement)
+        .map(expression)
+        .filter(|a| {
+            a.kind() == "assignment_expression"
+                && a.child_by_field_name("left")
+                    .is_some_and(|l| text(l, cx.src) == x)
+        });
+    let volatile = cx.field(x).is_some_and(|f| has_modifier(f, "volatile"));
+    if let Some(a) = assigned.filter(|_| x == y && !volatile) {
+        v.push(at(
+            a,
+            "DoubleCheckedLocking",
+            format!("Another thread can see {x} set before its object is fully built; make {x} volatile, or use @Lazy"),
+        ));
+    }
+}
+
+/// The rules on what a method call calls.
+pub(super) fn call(cx: &Cx, n: Node, object: Option<Node>, name: &str, v: &mut Vec<Violation>) {
+    match name {
+        "yield"
+            if object.is_some_and(|o| matches!(text(o, cx.src), "Thread" | "java.lang.Thread"))
+                && arguments(n).is_empty() =>
+        {
+            v.push(at(
+                n,
+                "ThreadYield",
+                "Thread.yield() is a hint the JVM may ignore; wait on a latch, a queue or a future instead".into(),
+            ));
+        }
+        "notify" if arguments(n).is_empty() => v.push(at(
+            n,
+            "UseOfNotifyMethod",
+            "notify() may wake a thread that waits for something else; use notifyAll()".into(),
+        )),
+        "getThreadGroup" if arguments(n).is_empty() => thread_group(n, v),
+        "wait"
+            if arguments(n).is_empty()
+                && !cx.frame().any(|a| {
+                    a.kind().ends_with("while_statement") || a.kind() == "for_statement"
+                }) =>
+        {
+            v.push(at(
+                n,
+                "WaitOutsideOfWhileLoop",
+                "wait() can return before the condition holds; call it in a while loop that checks the condition".into(),
+            ));
+        }
+        _ => {}
+    }
+    escapes(cx, n, v);
+}
+
+fn thread_group(n: Node, v: &mut Vec<Violation>) {
+    v.push(at(
+        n,
+        "ThreadGroup",
+        "ThreadGroup is mostly unsafe or without effect; use an ExecutorService".into(),
+    ));
+}
+
+/// The rules on what a `new` creates.
+pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    if n.child_by_field_name("type").is_some_and(|t| {
+        t.kind() != "generic_type" && cx.is_jdk(text(t, cx.src), "java.lang", "ThreadGroup")
+    }) {
+        thread_group(n, v);
+    }
+    escapes(cx, n, v);
+}
+
+/// ThisReferenceEscapesConstructor: `f(this)` or `f(a: this)` in a constructor, closures in
+/// it included, as in CodeNarc.
+fn escapes(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let Some(class) = cx.class() else { return };
+    let constructor = cx.around.iter().any(|a| {
+        a.kind() == "constructor_declaration"
+            && a.start_byte() > class.start_byte()
+            && name_of(cx.src, *a) == name_of(cx.src, class)
+    });
+    if !constructor {
+        return;
+    }
+    let this = |x: &Node| {
+        let x = if x.kind() == "named_argument" {
+            x.child_by_field_name("value")
+        } else {
+            Some(*x)
+        };
+        x.is_some_and(|x| x.kind() == "identifier" && text(x, cx.src) == "this")
+    };
+    if arguments(n).iter().any(this) {
+        v.push(at(
+            n,
+            "ThisReferenceEscapesConstructor",
+            "This hands out the object before its constructor has finished".into(),
+        ));
+    }
+}
+
+/// The rules on a field's type.
+pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let t = n.child_by_field_name("type");
+    if t.is_some_and(|t| t.kind() == "array_type") && has_modifier(n, "volatile") {
+        v.push(at(
+            n,
+            "VolatileArrayField",
+            "volatile covers the array field, not its elements; use an atomic array".into(),
+        ));
+    }
+    let t = t.map(|t| type_name(cx.src, t));
+    let is = |package, name| t.as_deref().is_some_and(|t| cx.is_jdk(t, package, name));
+    let statik = is_static(n);
+    if is("java.lang", "ThreadLocal") && !(statik && has_modifier(n, "final")) {
+        v.push(at(
+            n,
+            "ThreadLocalNotStaticFinal",
+            "A ThreadLocal field should be static and final; one per object leaks a value in every thread".into(),
+        ));
+    }
+    if !statik {
+        return;
+    }
+    if is("java.sql", "Connection") {
+        v.push(at(
+            n,
+            "StaticConnection",
+            "Threads that share a static Connection run in each other's transactions; take one from a pool for each use".into(),
+        ));
+    }
+    if is("java.util.regex", "Matcher") {
+        v.push(at(
+            n,
+            "StaticMatcherField",
+            "Threads that share a static Matcher read each other's results; share the Pattern instead".into(),
+        ));
+    }
+    let mut c = n.walk();
+    let values: Vec<Node> = n
+        .named_children(&mut c)
+        .filter_map(|d| d.child_by_field_name("value"))
+        .collect();
+    let from = |package: &str, class: &str, methods: &[&str]| {
+        values.iter().any(|x| {
+            called(cx.src, *x).is_some_and(|(o, m)| {
+                methods.contains(&m)
+                    && o.is_some_and(|o| cx.is_jdk(text(o, cx.src), package, class))
+            })
+        })
+    };
+    let made = |package: &str, class: &str| {
+        values.iter().any(|x| {
+            x.kind() == "object_creation_expression"
+                && x.child_by_field_name("type")
+                    .is_some_and(|t| cx.is_jdk(&type_name(cx.src, t), package, class))
+        })
+    };
+    for (rule, name, hit) in [
+        (
+            "StaticCalendarField",
+            "Calendar",
+            is("java.util", "Calendar") || from("java.util", "Calendar", &["getInstance"]),
+        ),
+        (
+            "StaticDateFormatField",
+            "DateFormat",
+            is("java.text", "DateFormat")
+                || from(
+                    "java.text",
+                    "DateFormat",
+                    &["getDateInstance", "getDateTimeInstance", "getTimeInstance"],
+                ),
+        ),
+        (
+            "StaticSimpleDateFormatField",
+            "SimpleDateFormat",
+            is("java.text", "SimpleDateFormat")
+                || (made("java.text", "SimpleDateFormat") && !is("java.text", "DateFormat")),
+        ),
+    ] {
+        if hit {
+            v.push(at(
+                n,
+                rule,
+                format!("{name} isn't safe for threads to share, and a static field is shared; use java.time, or make one for each use"),
+            ));
+        }
+    }
+}
+
+/// SynchronizedMethod and SynchronizedReadObjectMethod.
+pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let name = name_of(cx.src, n);
+    let locked = has_modifier(n, "synchronized");
+    if locked {
+        v.push(at(
+            n.child_by_field_name("name").unwrap_or(n),
+            "SynchronizedMethod",
+            format!(
+                "{name} locks the object itself, which other code can lock too; use a private lock"
+            ),
+        ));
+    }
+    if name != "readObject" || !has_modifier(n, "private") {
+        return;
+    }
+    let reads = matches!(params(n)[..], [p] if p
+        .child_by_field_name("type")
+        .is_some_and(|t| cx.is_jdk(&type_name(cx.src, t), "java.io", "ObjectInputStream")));
+    let serializable = cx.class().is_some_and(|c| {
+        named_types(cx.src, c, "super_interfaces")
+            .iter()
+            .any(|t| cx.is_jdk(t, "java.io", "Serializable"))
+    });
+    let block = n
+        .child_by_field_name("body")
+        .and_then(only_statement)
+        .is_some_and(|s| s.kind() == "synchronized_statement");
+    if reads && serializable && (locked || block) {
+        v.push(at(
+            n.child_by_field_name("name").unwrap_or(n),
+            "SynchronizedReadObjectMethod",
+            "Only the reading thread can reach the object while readObject runs, so the lock does nothing".into(),
+        ));
+    }
+}
+
+/// The type of a field: as declared, or else that of the literal it is set from.
+fn field_type(src: &str, f: Node) -> Option<String> {
+    if let Some(t) = f.child_by_field_name("type").map(|t| type_name(src, t))
+        && t != "def"
+    {
+        return Some(t);
+    }
+    let mut c = f.walk();
+    let value = f
+        .named_children(&mut c)
+        .find_map(|d| d.child_by_field_name("value"))?;
+    let t = match value.kind() {
+        "string_literal" if !super::has_interpolation(value) => "String",
+        "boolean_literal" => "Boolean",
+        "number_literal" => "Integer",
+        _ => return None,
+    };
+    Some(t.into())
+}
+
+/// The rules on what a `synchronized` block locks, and on where it is.
+pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    if cx.frame().any(|a| a.kind() == "synchronized_statement") {
+        v.push(at(
+            n,
+            "NestedSynchronization",
+            "Two locks taken in different orders by two threads block both for ever; use one lock"
+                .into(),
+        ));
+    }
+    let Some(lock) = n.child_by_field_name("lock").map(unparen) else {
+        return;
+    };
+    if called(cx.src, lock).is_some_and(|(_, name)| name == "getClass")
+        && arguments(lock).is_empty()
+    {
+        v.push(at(
+            n,
+            "SynchronizedOnGetClass",
+            "getClass() is another class, and so another lock, in a subclass; name the class"
+                .into(),
+        ));
+    }
+    if lock.kind() != "identifier" {
+        return;
+    }
+    let name = text(lock, cx.src);
+    if name == "this" {
+        v.push(at(
+            n,
+            "SynchronizedOnThis",
+            "Other code can lock this object too; use a private lock".into(),
+        ));
+        return;
+    }
+    let Some(t) = cx.field(name).and_then(|f| field_type(cx.src, f)) else {
+        return;
+    };
+    if cx.is_jdk(&t, "java.util.concurrent.locks", "ReentrantLock") {
+        v.push(at(
+            n,
+            "SynchronizedOnReentrantLock",
+            format!("synchronized doesn't take the lock {name}; call {name}.lock() and unlock()"),
+        ));
+    } else if cx.is_jdk(&t, "java.lang", "String") {
+        v.push(at(
+            n,
+            "SynchronizedOnString",
+            format!("Equal string constants are one object, so other code can hold the lock {name}; lock an Object"),
+        ));
+    } else if [
+        "Byte",
+        "Short",
+        "Integer",
+        "Long",
+        "Float",
+        "Double",
+        "Character",
+        "Boolean",
+    ]
+    .iter()
+    .any(|b| cx.is_jdk(&t, "java.lang", b))
+    {
+        v.push(at(
+            n,
+            "SynchronizedOnBoxedPrimitive",
+            format!("Equal {t} values can be one object, so other code can hold the lock {name}; lock an Object"),
+        ));
+    }
+}
+
+/// InconsistentPropertyLocking and InconsistentPropertySynchronization. For the second,
+/// CodeNarc looks only at properties, not at a private field with a getter and a setter;
+/// groovyfmt looks at both, as CodeNarc does for the first.
+pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    /// How a getter or setter guards its access.
+    struct Access<'t> {
+        at: Node<'t>,
+        name: &'t str,
+        synchronized: bool,
+        locked: bool,
+    }
+    let all = members(n);
+    let mut getters: HashMap<&str, Access> = HashMap::new();
+    let mut setters: HashMap<&str, Access> = HashMap::new();
+    let mut guarded = false;
+    for m in all
+        .iter()
+        .copied()
+        .filter(|m| matches!(m.kind(), "method_declaration" | "constructor_declaration"))
+    {
+        let name = name_of(cx.src, m);
+        let count = params(m).len();
+        let (property, side) = match (
+            name.strip_prefix("get").or(name.strip_prefix("is")),
+            name.strip_prefix("set"),
+        ) {
+            (Some(p), _) if count == 0 => (p, &mut getters),
+            (_, Some(p)) if count == 1 => (p, &mut setters),
+            _ => continue,
+        };
+        if !property.starts_with(char::is_uppercase) {
+            continue;
+        }
+        let marks = annotations(cx.src, m);
+        let access = Access {
+            at: m.child_by_field_name("name").unwrap_or(m),
+            name,
+            synchronized: has_modifier(m, "synchronized") || marks.contains(&"Synchronized"),
+            locked: marks.contains(&"WithReadLock") || marks.contains(&"WithWriteLock"),
+        };
+        guarded |= access.synchronized || access.locked;
+        side.insert(property, access);
+    }
+    if !guarded {
+        return;
+    }
+    for (property, g) in &getters {
+        let Some(s) = setters.get(property) else {
+            continue;
+        };
+        for (rule, a, b, how) in [
+            ("InconsistentPropertyLocking", g.locked, s.locked, "locked"),
+            (
+                "InconsistentPropertySynchronization",
+                g.synchronized,
+                s.synchronized,
+                "synchronized",
+            ),
+        ] {
+            let (with, without) = if a { (g, s) } else { (s, g) };
+            if a != b {
+                v.push(at(
+                    without.at,
+                    rule,
+                    format!(
+                        "{} isn't {how} but {} is, so the lock protects neither",
+                        without.name, with.name
+                    ),
+                ));
+            }
+        }
+    }
+    // the half Groovy generates for a property is never synchronized
+    for m in all.iter().filter(|m| {
+        m.kind() == "field_declaration"
+            && !["private", "protected", "public", "final"]
+                .iter()
+                .any(|x| has_modifier(**m, x))
+    }) {
+        for (name, _) in super::unused::declarators(cx.src, m.to_owned()) {
+            let mut c = name.chars();
+            let Some(first) = c.next() else { continue };
+            let property: String = first.to_uppercase().chain(c).collect();
+            let alone = match (getters.get(&*property), setters.get(&*property)) {
+                (Some(a), None) | (None, Some(a)) if a.synchronized => a,
+                _ => continue,
+            };
+            let other = if alone.name.starts_with("set") {
+                "get"
+            } else {
+                "set"
+            };
+            v.push(at(
+                alone.at,
+                "InconsistentPropertySynchronization",
+                format!("{} is synchronized but the {other}{property} Groovy generates isn't, so the lock protects neither", alone.name),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lint::themes::tests::lines;
+
+    #[test]
+    fn loops_that_only_sleep() {
+        let src = "while (a) {\n  sleep(10)\n}\nwhile (a) Thread.sleep 10\nfor (int i = 0; i < 3; i++) {\n  Thread.sleep(10, 5) // why\n}\nfor (x in xs) { sleep(10) }\nwhile (a) { f(); sleep(10) }\nwhile (a) { sleep() }\n";
+        assert_eq!(lines(src, "BusyWait"), vec![2, 4, 6]);
+    }
+
+    #[test]
+    fn double_checked_locking() {
+        let f = |field: &str, inner: &str| {
+            let src = format!(
+                "class A {{\n  {field}\n  def f() {{\n    if (x == null) {{\n      synchronized (this) {{\n        {inner}\n      }}\n    }}\n  }}\n}}\n"
+            );
+            lines(&src, "DoubleCheckedLocking")
+        };
+        let inner = "if (null == x) { x = g() }";
+        assert_eq!(f("static x", inner), vec![6]);
+        assert_eq!(f("static x", "if (!x) x = g()"), vec![6]);
+        for (field, inner) in [
+            ("static volatile x", inner),
+            ("static x", "if (y == null) { x = g() }"),
+            ("static x", "if (x == null) { y = g() }"),
+            ("static x", "if (x == null) { x = g(); h() }"),
+            ("static x", "x = g()"),
+        ] {
+            assert_eq!(f(field, inner), Vec::<usize>::new(), "{field} {inner}");
+        }
+    }
+
+    #[test]
+    fn inconsistent_guards() {
+        let src = "class A {\n  int a, b, c, d\n  private e, f\n  @WithReadLock def getX() { 1 }\n  void setX(x) { }\n  @WithWriteLock void setY(y) { }\n  boolean isY() { true }\n  @WithReadLock def getZ() { 1 }\n  @WithWriteLock def setZ(z) { }\n  synchronized int getE() { e }\n  void setE(x) { e = x }\n  @groovy.transform.Synchronized void setA(int x) { a = x }\n  synchronized getB() { b }\n  synchronized void setB(int x) { b = x }\n  synchronized getF() { f }\n  synchronized get() { 1 }\n  void set(x) { }\n}\n";
+        assert_eq!(lines(src, "InconsistentPropertyLocking"), vec![5, 7]);
+        assert_eq!(
+            lines(src, "InconsistentPropertySynchronization"),
+            vec![11, 12]
+        );
+    }
+
+    #[test]
+    fn static_fields_threads_share() {
+        let src = "import x.Matcher\nclass A {\n  static Calendar a\n  static final b = Calendar.getInstance()\n  Calendar c\n  static java.text.DateFormat d = new SimpleDateFormat('y')\n  static e = DateFormat.getDateInstance(1)\n  private static SimpleDateFormat f\n  static g = new SimpleDateFormat('y')\n  static java.sql.Connection h\n  static java.util.regex.Matcher i\n  static Matcher j\n  static ThreadLocal<DateFormat> k\n  static m() { new SimpleDateFormat('y') }\n}\n";
+        for (rule, at) in [
+            ("StaticCalendarField", vec![3, 4]),
+            ("StaticDateFormatField", vec![6, 7]),
+            ("StaticSimpleDateFormatField", vec![8, 9]),
+            ("StaticConnection", vec![10]),
+            ("StaticMatcherField", vec![11]),
+        ] {
+            assert_eq!(lines(src, rule), at, "{rule}");
+        }
+    }
+
+    #[test]
+    fn synchronized_locks() {
+        let src = "class A {\n  Integer a; String b; ReentrantLock c; Object d\n  synchronized f() {\n    synchronized (a) { }\n    synchronized (b) { }\n    synchronized (c) { }\n    synchronized (d) { }\n    synchronized (getClass()) { }\n    synchronized (this) {\n      synchronized (d) { }\n      g { synchronized (d) { } }\n    }\n    synchronized (A) { }\n    synchronized (d.getClass()) { }\n  }\n}\n";
+        for (rule, at) in [
+            ("SynchronizedMethod", vec![3]),
+            ("SynchronizedOnBoxedPrimitive", vec![4]),
+            ("SynchronizedOnString", vec![5]),
+            ("SynchronizedOnReentrantLock", vec![6]),
+            ("SynchronizedOnGetClass", vec![8, 14]),
+            ("SynchronizedOnThis", vec![9]),
+            ("NestedSynchronization", vec![10]),
+        ] {
+            assert_eq!(lines(src, rule), at, "{rule}");
+        }
+    }
+
+    #[test]
+    fn locks_without_a_type_and_of_the_class_around() {
+        let src = "class A {\n  final a = 'x'\n  static final b = 1\n  final c = new Object()\n  class B {\n    def c\n    def f() {\n      synchronized (a) { }\n      synchronized (b) { }\n      synchronized (c) { }\n    }\n  }\n}\n";
+        assert_eq!(lines(src, "SynchronizedOnString"), vec![8]);
+        assert_eq!(lines(src, "SynchronizedOnBoxedPrimitive"), vec![9]);
+    }
+
+    #[test]
+    fn synchronized_read_object() {
+        let src = "class A implements Serializable {\n  private synchronized void readObject(ObjectInputStream s) { }\n}\nclass B implements java.io.Serializable {\n  private void readObject(java.io.ObjectInputStream s) {\n    synchronized (x) { }\n  }\n}\nclass C {\n  private synchronized void readObject(ObjectInputStream s) { }\n}\nclass D implements Serializable {\n  private void readObject(ObjectInputStream s) { synchronized (x) { }; f() }\n  synchronized void readObject(ObjectInputStream s, x) { }\n}\n";
+        assert_eq!(lines(src, "SynchronizedReadObjectMethod"), vec![2, 5]);
+    }
+
+    #[test]
+    fn this_escaping_a_constructor() {
+        let src = "class A {\n  A(b) {\n    b.add(this)\n    new B(a: this)\n    b.add(this.x)\n    b.each { it.add this }\n    new Runnable() { void run() { b.add(this) } }\n  }\n  private go() { b.add(this) }\n}\n";
+        assert_eq!(lines(src, "ThisReferenceEscapesConstructor"), vec![3, 4, 6]);
+    }
+
+    #[test]
+    fn thread_calls_and_fields() {
+        let src = "import x.ThreadGroup\nclass A {\n  ThreadLocal a\n  static ThreadLocal<String> b\n  static final ThreadLocal<String> c = null\n  volatile int[] d\n  volatile int e\n  int[] f\n}\nThread.yield()\nx.yield()\nx.notify()\nnotify(1)\nx.notifyAll()\nnew ThreadGroup('a')\nnew java.lang.ThreadGroup('a')\nt.getThreadGroup()\n";
+        for (rule, at) in [
+            ("ThreadLocalNotStaticFinal", vec![3, 4]),
+            ("VolatileArrayField", vec![6]),
+            ("ThreadYield", vec![10]),
+            ("UseOfNotifyMethod", vec![12]),
+            ("ThreadGroup", vec![16, 17]),
+        ] {
+            assert_eq!(lines(src, rule), at, "{rule}");
+        }
+    }
+
+    #[test]
+    fn wait_without_a_loop() {
+        let src = "x.wait()\nwhile (a) { if (b) { x.wait() } }\ndo { x.wait() } while (a)\nfor (;;) { wait() }\nwhile (a) { f { wait() } }\nx.wait(10)\nif (a) wait()\n";
+        assert_eq!(lines(src, "WaitOutsideOfWhileLoop"), vec![1, 5, 7]);
+    }
+}

@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 92 rules, 68 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 133 rules, 81 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -127,6 +127,66 @@ The project is the nearest directory at or above the file holding `.git` or a co
 Matching by name means an unused member can be missed when another file of the project uses the same name for something else.
 
 A private member used only by a DSL script evaluated with the class as its delegate (a `DelegatingScript`, a builder) is reported, since nothing in Groovy code names it: the script calls it bare. Removing it breaks the script, so mark it `@SuppressWarnings('UnusedPrivateMethod')` or `@SuppressWarnings('UnusedPrivateField')`, or put that on the class to cover all its members. `--explain` says the same.
+
+### Exceptions
+
+| Rule | Default | Flags |
+|---|---|---|
+| CatchArrayIndexOutOfBoundsException | off | a `catch` of `ArrayIndexOutOfBoundsException` |
+| CatchError | off | a `catch` of `Error` |
+| CatchException | off | a `catch` of `Exception` |
+| CatchIllegalMonitorStateException | off | a `catch` of `IllegalMonitorStateException` |
+| CatchIndexOutOfBoundsException | off | a `catch` of `IndexOutOfBoundsException` |
+| CatchNullPointerException | off | a `catch` of `NullPointerException` |
+| CatchRuntimeException | off | a `catch` of `RuntimeException` |
+| CatchThrowable | off | a `catch` of `Throwable` |
+| ThrowError | off | `throw new Error(...)` |
+| ThrowException | off | `throw new Exception(...)` |
+| ThrowNullPointerException | off | `throw new NullPointerException(...)` |
+| ThrowRuntimeException | off | `throw new RuntimeException(...)` |
+| ThrowThrowable | off | `throw new Throwable(...)` |
+| ConfusingClassNamedException | off | a class named `...Exception` that extends nothing, or a class not named so |
+| ExceptionExtendsError | off | a class that extends `Error` |
+| ExceptionExtendsThrowable | off | a class that extends `Throwable` directly |
+| ReturnNullFromCatchBlock | off | a `catch` that ends in `return null` |
+
+The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFromCatchBlock doesn't report a `return` without a value.
+
+### Concurrency
+
+| Rule | Default | Flags |
+|---|---|---|
+| BusyWait | off | a `while` or `for (;;)` loop that only sleeps |
+| DoubleCheckedLocking | on | `if (x == null) { synchronized (lock) { if (x == null) { x = ... } } }` on a field that isn't `volatile` |
+| InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither, or the other way round |
+| InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't, or the other way round, the ones Groovy generates for a property included |
+| NestedSynchronization | off | a `synchronized` block inside another |
+| StaticCalendarField | on | a static `Calendar` field, or one set from `Calendar.getInstance()` |
+| StaticConnection | on | a static `java.sql.Connection` field |
+| StaticDateFormatField | on | a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like |
+| StaticMatcherField | on | a static `Matcher` field |
+| StaticSimpleDateFormatField | on | a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`) |
+| SynchronizedMethod | off | a `synchronized` method |
+| SynchronizedOnBoxedPrimitive | on | `synchronized` on a field of a boxed type (`Integer`, `Boolean`, ...) |
+| SynchronizedOnGetClass | on | `synchronized (getClass())` |
+| SynchronizedOnReentrantLock | on | `synchronized` on a `ReentrantLock` field |
+| SynchronizedOnString | on | `synchronized` on a `String` field |
+| SynchronizedOnThis | off | `synchronized (this)` |
+| SynchronizedReadObjectMethod | off | a private `readObject(ObjectInputStream)` of a Serializable class that is `synchronized`, or whose whole body is |
+| ThisReferenceEscapesConstructor | off | a constructor that passes `this` to a call |
+| ThreadGroup | off | `new ThreadGroup(...)`, or a call to `getThreadGroup()` |
+| ThreadLocalNotStaticFinal | off | a `ThreadLocal` field that isn't both `static` and `final` |
+| ThreadYield | off | `Thread.yield()` |
+| UseOfNotifyMethod | off | `notify()` |
+| VolatileArrayField | off | a `volatile` array field |
+| WaitOutsideOfWhileLoop | on | `wait()` that isn't in a loop |
+
+Where these differ from CodeNarc on purpose:
+
+- A field set from `new SimpleDateFormat(...)` and declared as `DateFormat` gets one report, from StaticDateFormatField, not two.
+- DoubleCheckedLocking leaves a `volatile` field alone.
+- The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
+- VolatileLongOrDoubleField has no counterpart: a `volatile` `long` or `double` is atomic since Java 5.
 
 ### Jenkinsfiles
 
@@ -388,4 +448,4 @@ With `-v` it also prints, on stderr, each ruleset read, each rule with whether i
 
 ### On real configurations
 
-About 120 open source projects hold 37 CodeNarc configurations in 25 of them: ruleset XML, Groovy rulesets and `.groovylintrc.json`. It reads all 37. One that includes CodeNarc's rulesets wholesale sets about 45 to 51 groovyfmt rules on and leaves 150 to 300 enabled CodeNarc rules without an equivalent, most of them naming, size, style and Javadoc rules. Eight have something it can't interpret: custom rules, rules CodeNarc has since removed (`UnnecessarySubstring`, `GrailsSessionReference`), and local variables a Groovy ruleset uses for property values.
+About 120 open source projects hold 37 CodeNarc configurations in 25 of them: ruleset XML, Groovy rulesets and `.groovylintrc.json`. It reads all 37. When groovyfmt had 92 rules, one that includes CodeNarc's rulesets wholesale set about 45 to 51 of them on and left 150 to 300 enabled CodeNarc rules without an equivalent, most of them naming, size, style and Javadoc rules. Eight have something it can't interpret: custom rules, rules CodeNarc has since removed (`UnnecessarySubstring`, `GrailsSessionReference`), and local variables a Groovy ruleset uses for property values.

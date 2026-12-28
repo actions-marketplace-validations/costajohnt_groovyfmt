@@ -53,39 +53,67 @@ ClassNameSameAsFilename = true
 UnusedPrivateField = true
 UnusedPrivateMethod = true
 UnusedVariable = true
+CatchArrayIndexOutOfBoundsException = true
+CatchError = true
+CatchException = true
+CatchIllegalMonitorStateException = true
+CatchIndexOutOfBoundsException = true
+CatchNullPointerException = true
+CatchRuntimeException = true
+CatchThrowable = true
+ThrowError = true
+ThrowException = true
+ThrowNullPointerException = true
+ThrowRuntimeException = true
+ThrowThrowable = true
+ConfusingClassNamedException = true
+ExceptionExtendsError = true
+ExceptionExtendsThrowable = true
+ReturnNullFromCatchBlock = true
+BusyWait = true
+DoubleCheckedLocking = true
+InconsistentPropertyLocking = true
+InconsistentPropertySynchronization = true
+NestedSynchronization = true
+StaticCalendarField = true
+StaticConnection = true
+StaticDateFormatField = true
+StaticMatcherField = true
+StaticSimpleDateFormatField = true
+SynchronizedMethod = true
+SynchronizedOnBoxedPrimitive = true
+SynchronizedOnGetClass = true
+SynchronizedOnReentrantLock = true
+SynchronizedOnString = true
+SynchronizedOnThis = true
+SynchronizedReadObjectMethod = true
+ThisReferenceEscapesConstructor = true
+ThreadGroup = true
+ThreadLocalNotStaticFinal = true
+ThreadYield = true
+UseOfNotifyMethod = true
+VolatileArrayField = true
+WaitOutsideOfWhileLoop = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (100):
+# Enabled in the source, no groovyfmt equivalent yet (59):
 #   AssignmentToStaticFieldFromInstanceMethod, BooleanGetBoolean,
-#   BooleanMethodReturnsNull, BuilderMethodWithSideEffects, BusyWait,
-#   CatchArrayIndexOutOfBoundsException, CatchError, CatchException,
-#   CatchIllegalMonitorStateException, CatchIndexOutOfBoundsException,
-#   CatchNullPointerException, CatchRuntimeException, CatchThrowable, ClassForName,
+#   BooleanMethodReturnsNull, BuilderMethodWithSideEffects, ClassForName,
 #   ClassNameSameAsSuperclass, CloneableWithoutClone, CollectAllIsDeprecated,
-#   CompareToWithoutComparable, ConfusingClassNamedException, ConfusingMethodName,
-#   ConfusingMultipleReturns, DoubleCheckedLocking, EmptyClass, EmptyMethod,
-#   EnumCustomSerializationIgnored, ExceptionExtendsError, ExceptionExtendsThrowable,
-#   ExplicitGarbageCollection, FileCreateTempFile, GStringAsMapKey,
-#   GStringExpressionWithinString, GroovyLangImmutable, HardCodedWindowsFileSeparator,
-#   HardCodedWindowsRootDirectory, HashtableIsObsolete, ImportFromSunPackages,
-#   InconsistentPropertyLocking, InconsistentPropertySynchronization, InsecureRandom,
+#   CompareToWithoutComparable, ConfusingMethodName, ConfusingMultipleReturns, EmptyClass,
+#   EmptyMethod, EnumCustomSerializationIgnored, ExplicitGarbageCollection,
+#   FileCreateTempFile, GStringAsMapKey, GStringExpressionWithinString,
+#   GroovyLangImmutable, HardCodedWindowsFileSeparator, HardCodedWindowsRootDirectory,
+#   HashtableIsObsolete, ImportFromSunPackages, InsecureRandom,
 #   InterfaceNameSameAsSuperInterface, JavaIoPackageAccess, LocaleSetDefault,
 #   LoggerForDifferentClass, LoggerWithWrongModifiers, LoggingSwallowsStacktrace,
 #   LongLiteralWithLowerCaseL, MultipleLoggers, MultipleUnaryOperators,
-#   NestedSynchronization, NonFinalPublicField, NonFinalSubclassOfSensitiveInterface,
-#   ObjectFinalize, PackageNameMatchesFilePath, ParameterAssignmentInFilterClosure,
-#   PrintStackTrace, PublicFinalizeMethod, ReturnNullFromCatchBlock,
-#   ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
-#   SerialPersistentFields, SerialVersionUID, SerializableClassMustDefineSerialVersionUID,
-#   SimpleDateFormatMissingLocale, StaticCalendarField, StaticConnection,
-#   StaticDateFormatField, StaticMatcherField, StaticSimpleDateFormatField,
-#   SwallowThreadDeath, SynchronizedMethod, SynchronizedOnBoxedPrimitive,
-#   SynchronizedOnGetClass, SynchronizedOnReentrantLock, SynchronizedOnString,
-#   SynchronizedOnThis, SynchronizedReadObjectMethod, SystemExit,
-#   SystemRunFinalizersOnExit, ThisReferenceEscapesConstructor, ThreadGroup,
-#   ThreadLocalNotStaticFinal, ThreadYield, ThrowError, ThrowException,
-#   ThrowNullPointerException, ThrowRuntimeException, ThrowThrowable,
+#   NonFinalPublicField, NonFinalSubclassOfSensitiveInterface, ObjectFinalize,
+#   PackageNameMatchesFilePath, ParameterAssignmentInFilterClosure, PrintStackTrace,
+#   PublicFinalizeMethod, ReturnsNullInsteadOfEmptyArray,
+#   ReturnsNullInsteadOfEmptyCollection, SerialPersistentFields, SerialVersionUID,
+#   SerializableClassMustDefineSerialVersionUID, SimpleDateFormatMissingLocale,
+#   SwallowThreadDeath, SystemExit, SystemRunFinalizersOnExit,
 #   UnnecessaryBooleanExpression, UnnecessaryCollectionCall, UnnecessarySelfAssignment,
 #   UnsafeArrayDeclaration, UnusedArray, UnusedMethodParameter, UnusedObject,
-#   UnusedPrivateMethodParameter, UseOfNotifyMethod, VectorIsObsolete, VolatileArrayField,
-#   VolatileLongOrDoubleField, WaitOutsideOfWhileLoop
+#   UnusedPrivateMethodParameter, VectorIsObsolete, VolatileLongOrDoubleField
