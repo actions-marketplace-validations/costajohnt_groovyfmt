@@ -14,6 +14,7 @@
 - Rules for what a project doesn't want in its code, or wants in every file, off by default: IllegalRegex, IllegalString, IllegalClassReference, IllegalPackageReference, IllegalSubclass, IllegalClassMember, RequiredRegex and RequiredString.
 - These 16 rules can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
 - 15 more CodeNarc rules, on words and statements that can go: `UnnecessaryReturnKeyword`, `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryConstructor` and others. All are off by default. `--fix` fixes 12 of them, where the code does the same afterwards on Groovy 2.4 to 5.
+- 22 more CodeNarc rules, on calls, casts and literals with a shorter form: `UnnecessaryGetter`, `UnnecessarySetter`, `UnnecessaryDotClass`, `UnnecessaryCast`, `UnnecessaryToString`, `UnnecessaryIntegerInstantiation` and its siblings, and others. All are off by default. `--fix` fixes 16 of them, only where the types in the file show that the short form means the same.
 
 ### Changed
 

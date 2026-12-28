@@ -689,6 +689,7 @@ mod tests {
         "class A\n{\n  public def f()\n  {\n    if (a) return true\n    else return false\n  }\n  boolean g() {\n    if (a == b) return true\n    return false\n  }\n}\n",
         "class A {\n\n  def x = [1,\n    2]\n  def f() {\n\n    for (a in b) if (a) c({ d }) else { return [a: 1,\n      b: 2] };\n\n  }\n\n}\n",
         "class A { A() { }; int f() { try { a() } catch (E e) { throw e } finally { b({ c }) } } }\n",
+        "import b.C\nclass A {\n  public def f(File x, List<String> xs) {\n    def String s = new String(\"a\".toString());\n    if (x != null && x.getName()) xs.each() { return new Integer('5') }\n    g(b.C.class, { (int) 1 })\n    return xs[xs.size() - 1]\n  }\n}\n",
         "def f(x) {\n  while (a) xs.each { y -> y.b({ c })\n    if (y != null && y.z) d() else if (e) g() }\n  return x == null ? false : true\n}\n",
     ];
 

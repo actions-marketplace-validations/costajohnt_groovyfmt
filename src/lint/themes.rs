@@ -8,7 +8,7 @@ use super::options::Options;
 use super::{
     Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
     generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
-    sizes, unnecessary,
+    shorter, sizes, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -34,6 +34,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     unnecessary::RULES,
     conventions::RULES,
     duplicates::RULES,
+    shorter::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -185,6 +186,7 @@ pub(super) const SIZES: On = On::theme(sizes::RULES);
 pub(super) const GENERIC: On = On::theme(generic::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const UNNECESSARY: On = On::theme(unnecessary::RULES);
+const SHORTER: On = On::theme(shorter::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -208,6 +210,7 @@ const NEED_MORE: On = RETURNS
     .and(BOOLEANS)
     .and(DECLARATIONS)
     .and(UNNECESSARY)
+    .and(SHORTER)
     .and(On::of(&[
         "MultipleUnaryOperators",
         "GStringAsMapKey",
@@ -286,6 +289,14 @@ pub(super) const MORE_KINDS: &[&str] = &[
     "block",
     "ternary_expression",
     "try_statement",
+    "cast_expression",
+    "field_access",
+    "gstring_brace_interpolation",
+    "parenthesized_type_cast",
+    "qualified_type",
+    "safe_navigation_expression",
+    "source_file",
+    "subscript_expression",
 ];
 
 /// What the rules know about the node they look at besides the node.
@@ -401,6 +412,9 @@ struct File<'t> {
     comments: OnceCell<Vec<usize>>,
     /// The statements that always end in a `return` (`Cx::always_returns`), by id.
     returning: OnceCell<HashSet<usize>>,
+    /// The variables of a script's own code, that of its closures included.
+    script_names: OnceCell<HashSet<&'t str>>,
+    shorter: shorter::Facts<'t>,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -496,8 +510,31 @@ impl<'t> Type<'t> {
     }
 }
 
+/// Adds the names of the variables and parameters that `n` itself declares.
+fn declared<'s>(src: &'s str, n: Node<'s>, names: &mut HashSet<&'s str>) {
+    match n.kind() {
+        "local_variable_declaration" | "multi_assignment_declaration" => {
+            let all = super::unused::declarators(src, n);
+            names.extend(all.into_iter().map(|(name, _)| name));
+        }
+        "formal_parameter"
+        | "closure_parameter"
+        | "catch_formal_parameter"
+        | "resource"
+        | "type_pattern"
+        | "instanceof_expression" => {
+            names.insert(name_of(src, n));
+        }
+        "for_in_statement" => {
+            let all = ["variable", "index"].map(|f| n.child_by_field_name(f));
+            names.extend(all.into_iter().flatten().map(|v| text(v, src)));
+        }
+        _ => {}
+    }
+}
+
 /// The names of a closure's parameters, `it` when it lists none.
-fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
+pub(super) fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
     let mut c = closure.walk();
     let list = closure
         .named_children(&mut c)
@@ -605,6 +642,81 @@ impl<'t> Cx<'t, '_> {
         let rest = &self.nodes[self.at + 1..];
         rest.get(rest.partition_point(|n| n.start_byte() < from))
             .copied()
+    }
+
+    /// What the rules of `shorter` know about the file.
+    pub fn shorter(&self) -> &shorter::Facts<'t> {
+        &self.file.shorter
+    }
+
+    /// Every node of the kinds the walk looks at, in order.
+    pub fn all(&self) -> impl Iterator<Item = Node<'t>> + '_ {
+        self.nodes.iter().copied()
+    }
+
+    pub fn root(&self) -> Node<'t> {
+        self.tree.root()
+    }
+
+    pub fn is_gradle(&self) -> bool {
+        self.path.extension().is_some_and(|e| e == "gradle")
+    }
+
+    /// Whether the innermost class has a field or property `name` of its own.
+    pub fn own_field(&self, name: &str) -> bool {
+        self.class().is_some_and(|c| {
+            let mut all = self.file.types.borrow_mut();
+            let class = all.entry(c.id()).or_insert_with(|| Type::new(self.src, c));
+            class.fields.contains_key(name)
+        })
+    }
+
+    /// Whether the innermost class has a static method `name`.
+    pub fn has_static_method(&self, name: &str) -> bool {
+        // few classes have one, and the few calls that ask are of a setter
+        self.has_method(name)
+            && self.class().is_some_and(|c| {
+                members(c).iter().any(|m| {
+                    is_function(m.kind())
+                        && name_of(self.src, *m) == name
+                        && has_modifier(*m, "static")
+                })
+            })
+    }
+
+    /// Whether `name` is declared where the node can see it: in a method or closure around
+    /// it, as a field of a class around it, or in the script's own code.
+    pub fn sees_declaration(&self, name: &str) -> bool {
+        let mut in_method = false;
+        for scope in self.around.iter().rev().map(|s| s.node) {
+            let kind = scope.kind();
+            if is_function(kind) {
+                in_method |= kind.ends_with("_declaration");
+                if self.declares(scope, name) {
+                    return true;
+                }
+            } else if is_type(kind) {
+                let mut all = self.file.types.borrow_mut();
+                let class = all
+                    .entry(scope.id())
+                    .or_insert_with(|| Type::new(self.src, scope));
+                if class.fields.contains_key(name) {
+                    return true;
+                }
+            }
+        }
+        if in_method || self.classes().next().is_some() {
+            return false;
+        }
+        let names = self.file.script_names.get_or_init(|| {
+            let mut names = HashSet::new();
+            crate::preorder(self.tree.root(), |x| {
+                declared(self.src, x, &mut names);
+                !is_type(x.kind()) && x.kind() != "method_declaration"
+            });
+            names
+        });
+        names.contains(name)
     }
 
     /// The node around `n`. Asking builds an index of the whole tree, once per file.
@@ -784,27 +896,10 @@ impl<'t> Cx<'t, '_> {
         let names = all.entry(n.id()).or_insert_with(|| {
             let mut names = HashSet::new();
             crate::preorder(n, |x| {
-                match x.kind() {
-                    "local_variable_declaration" | "multi_assignment_declaration" => {
-                        let all = super::unused::declarators(self.src, x);
-                        names.extend(all.into_iter().map(|(name, _)| name));
-                    }
-                    "formal_parameter"
-                    | "closure_parameter"
-                    | "catch_formal_parameter"
-                    | "resource"
-                    | "type_pattern"
-                    | "instanceof_expression" => {
-                        names.insert(name_of(self.src, x));
-                    }
-                    "for_in_statement" => {
-                        let all = ["variable", "index"].map(|f| x.child_by_field_name(f));
-                        names.extend(all.into_iter().flatten().map(|v| text(v, self.src)));
-                    }
-                    // has its own
-                    "method_declaration" if x != n => return false,
-                    _ => {}
+                if x.kind() == "method_declaration" && x != n {
+                    return false; // has its own
                 }
+                declared(self.src, x, &mut names);
                 true
             });
             names
@@ -1101,7 +1196,7 @@ pub(super) fn check<'t>(
     leaves: &[Node],
     v: &mut Vec<Violation>,
 ) {
-    let unnecessary = on.any(UNNECESSARY);
+    let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1137,6 +1232,9 @@ pub(super) fn check<'t>(
         };
         if unnecessary {
             unnecessary::node(&cx, kind, n, v);
+        }
+        if shorter {
+            shorter::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {

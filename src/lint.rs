@@ -115,6 +115,7 @@ const PARTS: &[&[Rule]] = &[
     unnecessary::RULES,
     conventions::RULES,
     duplicates::RULES,
+    shorter::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -181,6 +182,7 @@ pub mod options;
 mod pattern;
 mod security;
 mod serialization;
+mod shorter;
 mod sizes;
 mod spock;
 mod suppress;

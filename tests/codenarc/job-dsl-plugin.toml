@@ -228,9 +228,31 @@ DuplicateListLiteral = false
 DuplicateMapLiteral = false
 DuplicateNumberLiteral = false
 DuplicateStringLiteral = false
+UnnecessaryBigDecimalInstantiation = true
+UnnecessaryBigIntegerInstantiation = true
+UnnecessaryBooleanInstantiation = true
+UnnecessaryCallForLastElement = true
+UnnecessaryCallToSubstring = true
+UnnecessaryCast = true
+UnnecessaryCollectCall = true
+UnnecessaryDotClass = true
+UnnecessaryDoubleInstantiation = true
+UnnecessaryFail = true
+UnnecessaryFloatInstantiation = true
+UnnecessaryGetter = false
+UnnecessaryInstantiationToGetClass = true
+UnnecessaryIntegerInstantiation = true
+UnnecessaryLongInstantiation = true
+UnnecessaryObjectReferences = false
+UnnecessaryPackageReference = true
+UnnecessaryParenthesesForMethodCallWithClosure = true
+UnnecessarySafeNavigationOperator = true
+UnnecessarySetter = true
+UnnecessaryStringInstantiation = true
+UnnecessaryToString = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (98):
+# Enabled in the source, no groovyfmt equivalent yet (78):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, ChainedTest, CloseWithoutCloseable, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
@@ -252,15 +274,7 @@ DuplicateStringLiteral = false
 #   OptionalMethodParameter, ParameterReassignment, Println, PrivateFieldCouldBeFinal,
 #   PublicMethodsBeforeNonPublicMethods, StatelessClass, StatelessSingleton,
 #   StaticFieldsBeforeInstanceFields, SwallowThreadDeath, SystemErrPrint, SystemOutPrint,
-#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCollectCall, UnnecessaryDotClass, UnnecessaryDoubleInstantiation,
-#   UnnecessaryFail, UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
-#   UnnecessaryPackageReference, UnnecessaryParenthesesForMethodCallWithClosure,
-#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
-#   UnnecessaryToString, UseAssertEqualsInsteadOfAssertTrue,
+#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
 #   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
