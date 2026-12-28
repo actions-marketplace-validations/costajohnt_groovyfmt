@@ -1619,3 +1619,31 @@ fn too_many_files_to_search_is_an_error_not_a_partial_list() {
     let (_, log) = srv.finish();
     assert!(log.contains("over 2000 files mention build"), "{log}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_repository_has_no_references() {
+    let d = Dir::new("references-links");
+    let repo = linked_steps(&d);
+    d.write("repo/Jenkinsfile", "inside()\noutside()\n");
+    d.write("repo/linked/Jenkinsfile", "secret()\n");
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        (
+            "Jenkinsfile",
+            "^inside()\noutside()\n",
+            Some(vec![
+                "repo/vars/inside.groovy:0:4".to_string(),
+                "repo/Jenkinsfile:0:0".to_string(),
+            ]),
+        ),
+        ("Jenkinsfile", "inside()\n^outside()\n", None),
+        ("linked/Jenkinsfile", "^secret()\n", None),
+    ] {
+        let file = repo.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(references(&mut srv, &d, &file, text, true), want, "{text}");
+    }
+    srv.finish();
+}
