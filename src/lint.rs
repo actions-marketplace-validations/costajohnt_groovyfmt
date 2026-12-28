@@ -387,12 +387,11 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if base.themes.any(themes::NAMING) {
         naming::check(path, src, base.themes, base.options, &nodes, &mut v);
     }
+    let mut run = options::Run::new(path, src, base.options);
     if base.themes.any(themes::SIZES) {
-        let mut run = options::Run::new(path, src, base.options);
         sizes::check(base.themes, &nodes, &mut run, &mut v);
     }
     if base.themes.any(themes::GENERIC) {
-        let mut run = options::Run::new(path, src, base.options);
         generic::check(base.themes, &nodes, &mut run, &mut v);
     }
     suppress::apply(src, &directives, &mut v);
@@ -562,7 +561,8 @@ mod tests {
     #[test]
     fn nesting_too_deep_to_lint_is_refused() {
         let nested = |n: usize| format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
-        assert_eq!(lint(&nested(1_000)), Ok(vec![]));
+        let v = lint(&nested(1_000)).unwrap();
+        assert!(v.iter().all(|v| v.rule == "LineLength"));
         assert_eq!(lint(&nested(6_000)), Err("nesting too deep to lint"));
     }
 

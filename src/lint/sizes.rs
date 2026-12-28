@@ -4,7 +4,7 @@
 //! CyclomaticComplexity and AbcMetric count what GMetrics does, which CodeNarc asks.
 
 use super::ast::{annotations, has_modifier, operator, params, unparen};
-use super::options::{Opt, Options, Preset, RuleOptions, Run};
+use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
 use super::themes::{On, is_type, name_of};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -226,12 +226,12 @@ pub(super) fn check(on: On, nodes: &[Node], run: &mut Run, v: &mut Vec<Violation
         run.each("LineLength", v, lines);
     }
     if on.any(NESTING) {
-        run.each("NestedBlockDepth", v, |src, options, v| {
-            nesting(src, options, nodes, v);
+        run.each("NestedBlockDepth", v, |look, options, v| {
+            nesting(look.src, options, nodes, v);
         });
     }
     if on.any(DECLARATIONS) {
-        let found = Found::new(run.src, nodes, on.any(METRICS));
+        let found = Found::new(run.look.src, nodes, on.any(METRICS));
         for rule in RULES.iter().filter(|r| on.any(On::of(&[r.name]))) {
             run.each(rule.name, v, |_, o, v| match rule.name {
                 "ClassSize" => found.class_sizes(o, v),
@@ -246,8 +246,9 @@ pub(super) fn check(on: On, nodes: &[Node], run: &mut Run, v: &mut Vec<Violation
     }
 }
 
-fn lines(src: &str, options: &Options, v: &mut Vec<Violation>) {
+fn lines(look: &mut Look, options: &Options, v: &mut Vec<Violation>) {
     const RULE: &str = "LineLength";
+    let src = look.src;
     let most = options.int(RULE, "length");
     let tab = options.tab();
     let imports = options.bool(RULE, "ignoreImportStatements");
@@ -273,7 +274,8 @@ fn lines(src: &str, options: &Options, v: &mut Vec<Violation>) {
         let first = line.trim_start();
         if (imports && first.starts_with("import "))
             || (packages && first.starts_with("package "))
-            || ignored.is_some_and(|re| re.matches(line))
+            // when too much was read already, the line is reported
+            || ignored.is_some_and(|re| look.spend(line.len() * re.weight()) && re.matches(line))
         {
             continue;
         }
@@ -825,7 +827,11 @@ fn count(src: &str, n: Node) -> Count {
         // `a.b()` is a call, and not a property read as well
         "method_invocation" | "command_chain" => {
             let on = field("function").or_else(|| field("receiver"));
-            c.branches = usize::from(!on.is_some_and(|f| reads(f.kind())));
+            // the grammar's reading of `(int) (a + b)`
+            let cast = |f: Node| {
+                f.kind() == "parenthesized_expression" && is_primitive(text(unparen(f), src))
+            };
+            c.branches = usize::from(!on.is_some_and(|f| reads(f.kind()) || cast(f)));
         }
         // `println x`, which the grammar takes for two statements; `Type x` declares
         "expression_statement" => {
@@ -839,7 +845,8 @@ fn count(src: &str, n: Node) -> Count {
             if let Some(word) = word
                 && next.is_some_and(|x| x.is_alphanumeric() || matches!(x, '_' | '$' | '"' | '\''))
             {
-                if text(word, src).starts_with(char::is_uppercase) {
+                let word = text(word, src);
+                if word.starts_with(char::is_uppercase) || is_primitive(word) {
                     c.assignments = 1;
                 } else {
                     c.branches = 1;
@@ -848,6 +855,8 @@ fn count(src: &str, n: Node) -> Count {
         }
         "object_creation_expression" => c.branches = 1,
         "field_access" => c.branches = 1,
+        // `$a.b.c`, which is one word to the grammar
+        "gstring_dollar_interpolation" => c.branches = text(n, src).matches('.').count(),
         "safe_navigation_expression"
         | "safe_chain_dot_expression"
         | "safe_subscript_expression" => {
@@ -917,6 +926,13 @@ fn count(src: &str, n: Node) -> Count {
     c
 }
 
+fn is_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
+    )
+}
+
 /// The kinds that read a property, or name the method in a call.
 fn reads(kind: &str) -> bool {
     matches!(
@@ -926,4 +942,315 @@ fn reads(kind: &str) -> bool {
             | "safe_chain_dot_expression"
             | "spread_dot_expression"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lint::options::tests::{found, lines};
+
+    fn at(src: &str, rule: &str, to: &str) -> Vec<usize> {
+        lines("a/Mail.groovy", src, rule, to)
+    }
+
+    /// The score in the first report of `rule` on `code` as a method, in tenths.
+    fn score(rule: &str, to: &str, code: &str) -> u64 {
+        let src = format!("class A {{\n  def m() {{\n    {code}\n  }}\n}}\n");
+        let v = found("A.groovy", &src, rule, to);
+        let Some((_, message)) = v.first() else {
+            return 0;
+        };
+        let score = message
+            .split(" of ")
+            .nth(1)
+            .and_then(|m| m.split(' ').next());
+        (score.unwrap().parse::<f64>().unwrap() * 10.0).round() as u64
+    }
+
+    #[test]
+    fn metrics_count_what_gmetrics_does() {
+        // both from CodeNarc 3.7.0's reports on the same methods
+        for (code, abc, complexity) in [
+            ("a?.b()", 10, 20),
+            ("a*.b()", 10, 10),
+            ("a*.b", 10, 20),
+            ("a.b.c()", 20, 10),
+            ("a.@b", 0, 10),
+            ("a.&b", 0, 10),
+            ("a b", 10, 10),
+            ("a b, c", 10, 10),
+            ("a b { }", 20, 10),
+            ("a[1]", 0, 10),
+            ("a?[1]", 10, 20),
+            ("new A()", 10, 10),
+            ("a += 1", 10, 10),
+            ("a ?= 1", 10, 20),
+            ("def x", 10, 10),
+            ("int x\n b", 10, 10),
+            ("(int) (a.b)", 10, 10),
+            ("final x = 1", 0, 10),
+            ("int x = 1, y", 20, 10),
+            ("def (x, y) = [1, 2]", 10, 10),
+            ("a++", 10, 10),
+            ("--a", 10, 10),
+            ("a ?: b", 20, 20),
+            ("a ? b : c", 20, 20),
+            ("if (a) b", 10, 20),
+            ("if (a == 1) { } else { }", 20, 20),
+            ("if (a) { } else if (b) { } else { }", 40, 30),
+            ("while (!a) { }", 10, 20),
+            ("do { } while (a)", 10, 20),
+            ("for (x in y) { }", 0, 20),
+            ("for (int i = 0; i < 1; i++) { }", 22, 20),
+            (
+                "switch (a) { case 1: b; case 2: break; default: c }",
+                30,
+                30,
+            ),
+            ("try { } catch (A | B e) { }", 30, 30),
+            ("try { } finally { }", 10, 10),
+            ("a && b && c", 30, 30),
+            ("a && (b || c)", 30, 30),
+            ("a && b()", 14, 20),
+            ("!(a && b)", 20, 20),
+            ("assert a", 10, 10),
+            ("a !instanceof B", 10, 10),
+            ("a ==~ b", 10, 10),
+            ("a <=> b", 10, 10),
+            ("a as B", 0, 10),
+            ("a.b = 2", 14, 10),
+            ("\"$a ${a.b}\"", 10, 10),
+            ("a.each { b -> if (b) { c() } }", 22, 20),
+            ("a ? 1 : b ? 2 : 3", 40, 30),
+            ("return a?.b?.c", 20, 30),
+            // a string's path, and an annotation, which isn't run
+            ("\"$a.b.c\"", 20, 10),
+            ("@A({ a && b }) def x", 10, 10),
+            // CodeNarc visits the first part of `?:` twice, and counts it twice
+            ("a?.b ?: c", 14, 30),
+        ] {
+            let to = "{ maxMethodAbcScore = 0 }";
+            assert_eq!(score("AbcMetric", to, code), abc, "ABC of {code}");
+            let to = "{ maxMethodComplexity = 0 }";
+            let of = score("CyclomaticComplexity", to, code);
+            assert_eq!(of, complexity, "complexity of {code}");
+        }
+    }
+
+    #[test]
+    fn metrics_of_classes_and_scripts() {
+        let src = "import a.B
+if (a) { b() }
+def m() { if (a) { b() } }
+class K {
+  def c = { if (a) { b() } }
+  def d = b()
+  K() { a() }
+  void z(int i) { }
+  abstract void q()
+  def e = new Object() { void inner() { if (a) { } } }
+}
+";
+        let rule = "CyclomaticComplexity";
+        let of = |to: &str| found("A.groovy", src, rule, to);
+        let found = of("{ maxMethodComplexity = 1, ignoreMethodNames = \"inner\" }");
+        let messages: Vec<&str> = found.iter().map(|v| v.1.as_str()).collect();
+        assert_eq!(
+            messages,
+            vec![
+                "the script has a cyclomatic complexity of 2 (at most 1)",
+                "the method m has a cyclomatic complexity of 2 (at most 1)",
+                "the method c has a cyclomatic complexity of 2 (at most 1)",
+            ]
+        );
+        assert_eq!(found[0].0, 2);
+        // c 2, K 1, z 1
+        let class = of("{ maxClassAverageMethodComplexity = 1, maxClassComplexity = 3 }");
+        assert_eq!(
+            class,
+            vec![
+                (
+                    4,
+                    "the class K has a cyclomatic complexity of 1.3 on average (at most 1)".into()
+                ),
+                (
+                    4,
+                    "the class K has a cyclomatic complexity of 4 in total (at most 3)".into()
+                ),
+                (
+                    10,
+                    "the anonymous class has a cyclomatic complexity of 2 on average (at most 1)"
+                        .into()
+                ),
+            ]
+        );
+        let abc = "{ maxMethodAbcScore = 0, ignoreMethodNames = \"<init>\" }";
+        assert_eq!(at(src, "AbcMetric", abc), vec![2, 3, 5, 10]);
+        assert_eq!(
+            at("def m() { }\n", rule, "{ maxMethodComplexity = 0 }"),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn long_and_wide() {
+        let src = "class A {
+  @Override
+  void a(b, c) {
+  }
+  A(b, c) { }
+  void d(b,
+         c) {
+    x = { e, f -> }
+  }
+  def e(b) { new Object() {
+    void g() { }
+  } }
+}
+enum E {
+  X { void h() { } }
+  void i() { }
+}
+def j(a, b) { }
+";
+        assert_eq!(at(src, "ClassSize", "{ maxLines = 3 }"), vec![1, 14]);
+        assert_eq!(at(src, "MethodSize", "{ maxLines = 2 }"), vec![3, 6, 10]);
+        assert_eq!(
+            at(
+                src,
+                "MethodSize",
+                "{ maxLines = 0, ignoreMethodNames = \"?,<init>\" }"
+            ),
+            vec![]
+        );
+        assert_eq!(
+            at(src, "MethodCount", "{ maxMethods = 0 }"),
+            vec![1, 10, 14, 15, 18]
+        );
+        assert_eq!(at(src, "MethodCount", "{ maxMethods = 1 }"), vec![1]);
+        assert_eq!(
+            at(src, "ParameterCount", "{ maxParameters = 1 }"),
+            vec![5, 6, 18]
+        );
+        let to = "{ maxParameters = 1, ignoreOverriddenMethods = false }";
+        assert_eq!(at(src, "ParameterCount", to), vec![3, 5, 6, 18]);
+    }
+
+    #[test]
+    fn blocks_in_blocks() {
+        let deep = |code: &str| {
+            let to = "{ maxNestedBlockDepth = 0 }";
+            let v = found("A.groovy", code, "NestedBlockDepth", to);
+            let depth = |m: &str| m.split(' ').nth(3).unwrap().parse::<usize>().unwrap();
+            v.iter().map(|v| depth(&v.1)).collect::<Vec<_>>()
+        };
+        for (code, want) in [
+            ("def f() { a() }", vec![]),
+            ("if (a) { b() } else { c() }", vec![1, 1]),
+            ("if (a) b(); else c()", vec![]),
+            ("if (a) { } else if (b) { c { } }", vec![1, 1, 2]),
+            ("for (x in y) z()", vec![1]),
+            ("for (x in y) { while (a) { b() } }", vec![1, 2]),
+            (
+                "try { a() } catch (E e) { b { } } finally { }",
+                vec![1, 1, 2, 1],
+            ),
+            (
+                "switch (a) { case 1: b { }\n break\n default: c { } }",
+                vec![1, 2, 1],
+            ),
+            ("synchronized (a) { }", vec![1]),
+            // as in CodeNarc, `do` and `default` are none, nor is a plain block
+            ("do { q { } } while (a)", vec![1]),
+            ("label: { c { } }", vec![1]),
+            // a method, a class and a field's closure start again
+            (
+                "class A { def f = { a { } }\n def g = [{ }]\n static { if (a) { } } }",
+                vec![1, 1, 1],
+            ),
+            ("a { new B() { void m() { if (a) { } } } }", vec![1, 1]),
+            // builders
+            ("builder.x { y { } }", vec![]),
+            ("a.b.myBuilder.x { y { } }", vec![]),
+            ("new MarkupBuilder().x { y { } }", vec![]),
+            ("a.xmlBuilder().x { y { } }", vec![]),
+            ("builder.x 1, { y { } }", vec![]),
+            ("foo.x(builder.y { z { } }) { }", vec![1]),
+            ("builders.x { }", vec![1]),
+        ] {
+            assert_eq!(deep(code), want, "{code}");
+        }
+        let to = "{ maxNestedBlockDepth = 0, ignoreRegex = \"\" }";
+        assert_eq!(at("builder.x { }", "NestedBlockDepth", to), vec![1]);
+    }
+
+    #[test]
+    fn long_lines() {
+        let long = "x".repeat(41);
+        let src = format!(
+            "package {long}\nimport {long}\r\n\tdef {long}\r\n// é{}\n{long}\n",
+            "é".repeat(35)
+        );
+        let rule = "LineLength";
+        assert_eq!(at(&src, rule, "{ length = 40 }"), vec![3, 5]);
+        assert_eq!(at(&src, rule, "true"), vec![]);
+        let v = found("A.groovy", &src, rule, "{ length = 44 }");
+        assert_eq!(
+            v,
+            vec![(3, "the line has 46 characters (at most 44)".to_string())]
+        );
+        let to = "{ length = 40, ignoreImportStatements = false, ignorePackageStatements = false, ignoreLineRegex = \"x+\" }";
+        assert_eq!(at(&src, rule, to), vec![1, 2, 3]);
+        // the formatter's limit, with its idea of a tab, unless the rule has its own
+        let with = |lint: &str| {
+            let cfg = format!("max_line_length = 45\nindent = 8\n[lint]\n{lint}");
+            let cfg = crate::config::Config::parse(&cfg).unwrap();
+            let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+            let v = crate::lint::lint_opt_in(std::path::Path::new("A.groovy"), &src, None, &cx)
+                .unwrap();
+            let v = v.into_iter().filter(|v| v.rule == rule);
+            v.map(|v| (v.line, v.col, v.message)).collect::<Vec<_>>()
+        };
+        let want = "the line has 53 characters (at most 45)".to_string();
+        assert_eq!(with("LineLength = true"), vec![(3, 39, want)]);
+        assert_eq!(with("LineLength = { length = 46 }"), vec![]);
+        assert_eq!(with("LineLength = [{ length = 46 }, { }]").len(), 1);
+        let cfg = crate::config::Config::parse("max_line_length = 45\n[lint]\nLineLength = true")
+            .unwrap();
+        assert!(cfg.options.shown(rule).unwrap().contains("length = 45"));
+    }
+
+    #[test]
+    fn linear_in_the_file() {
+        let all = "{ maxLines = 1 }";
+        for (what, open, middle, close, max) in [
+            ("blocks", "if (a) {\n", "a()\n", "}\n", 1_600),
+            ("closures", "a.b {\n", "a()\n", "}\n", 1_600),
+            ("classes", "class A {\n def f() {\n } \n", "", "}\n", 1_600),
+            ("a chain", "a.b { }.", "a()\n", "", 1_000),
+            ("operators", "a && ", "a()\n", "", 800),
+        ] {
+            let run = |n: usize| {
+                let src = format!("{}{middle}{}", open.repeat(n), close.repeat(n));
+                for (rule, to) in [
+                    ("NestedBlockDepth", "true"),
+                    ("AbcMetric", "true"),
+                    ("CyclomaticComplexity", "true"),
+                    ("ClassSize", all),
+                    ("MethodSize", all),
+                ] {
+                    std::hint::black_box(at(&src, rule, to));
+                }
+            };
+            crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, 8);
+        }
+        let run = |n: usize| {
+            let src = format!("x = [{}]\n", "a.b { }, ".repeat(n));
+            assert_eq!(
+                at(&src, "NestedBlockDepth", "{ maxNestedBlockDepth = 0 }").len(),
+                n
+            );
+            assert_eq!(at(&src, "LineLength", "true").len(), 1);
+        };
+        crate::scaling::assert_scales_up_to("a long line", run, 500, 16_000, 4, 8);
+    }
 }

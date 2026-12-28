@@ -82,7 +82,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "PackageNameMatchesFilePath",
         "{ groupId = \"org.example\" }",
     ),
-    ("AbcMetric", "{ maxMethodAbcScore = 6 }"),
+    ("AbcMetric", "{ maxMethodAbcScore = 5 }"),
     ("ClassSize", "{ maxLines = 7 }"),
     ("CyclomaticComplexity", "{ maxMethodComplexity = 3 }"),
     ("LineLength", "{ length = 40 }"),
@@ -530,10 +530,61 @@ impl Options {
     }
 }
 
+/// The most that the patterns of a config may read of one file, all settings of all rules that
+/// repeat together: a byte for a short pattern, more for a long one. This is ten times the
+/// largest file. Without it, a pattern that reads on to the end for each match takes time
+/// quadratic in the file.
+const MOST_READ: usize = if cfg!(test) { 4 << 20 } else { 100 << 20 };
+
+/// A file as the rules that look for patterns in it see it.
+pub(super) struct Look<'t> {
+    pub src: &'t str,
+    /// What is left of `MOST_READ`.
+    left: usize,
+    /// Reports of what wasn't looked for because of that.
+    cut: Vec<Violation>,
+}
+
+impl Look<'_> {
+    /// Takes `read` from what is left. False when nothing was left before: then what it is for
+    /// doesn't count.
+    pub fn spend(&mut self, read: usize) -> bool {
+        let had = self.left > 0;
+        self.left = self.left.saturating_sub(read);
+        had
+    }
+
+    /// Reports that `rule` stopped looking for `what` at `span`, in line `line`.
+    pub fn cut(
+        &mut self,
+        span: std::ops::Range<usize>,
+        line: usize,
+        rule: &'static str,
+        what: &str,
+    ) {
+        let start = self.src[..span.start].rfind('\n').map_or(0, |i| i + 1);
+        let col = span.start - start + 1;
+        self.cut.push(Violation {
+            line,
+            col,
+            end_line: line,
+            end_col: col,
+            rule,
+            message: format!(
+                "not looked for {} from here on: the patterns for this file take too much reading",
+                super::quoted(what)
+            ),
+            fix: None,
+            span,
+            owner: None,
+        });
+    }
+}
+
 /// A file that the rules which repeat are run on.
 pub(super) struct Run<'t, 'o> {
     path: &'t Path,
-    pub src: &'t str,
+    pub look: Look<'t>,
     options: &'o Options,
     classes: Option<Classes<'t>>,
 }
@@ -542,7 +593,11 @@ impl<'t, 'o> Run<'t, 'o> {
     pub fn new(path: &'t Path, src: &'t str, options: &'o Options) -> Run<'t, 'o> {
         Run {
             path,
-            src,
+            look: Look {
+                src,
+                left: MOST_READ,
+                cut: Vec::new(),
+            },
             options,
             classes: None,
         }
@@ -554,22 +609,25 @@ impl<'t, 'o> Run<'t, 'o> {
         &mut self,
         rule: &'static str,
         v: &mut Vec<Violation>,
-        mut check: impl FnMut(&'t str, &'o Options, &mut Vec<Violation>),
+        mut check: impl FnMut(&mut Look<'t>, &'o Options, &mut Vec<Violation>),
     ) {
         for o in self.options.all(rule) {
             if o.set.get(rule).is_some_and(|set| !applies(set, self.path)) {
                 continue;
             }
             let mut found = Vec::new();
-            check(self.src, o, &mut found);
+            check(&mut self.look, o, &mut found);
             o.scope_if(
                 |r| r == rule,
                 self.path,
-                self.src,
+                self.look.src,
                 &mut self.classes,
                 &mut found,
             );
             v.append(&mut found);
+            // whatever the config says of the rule's reports: a run that misses some must not
+            // look like one that found none
+            v.append(&mut self.look.cut);
         }
     }
 }
@@ -862,6 +920,55 @@ pub(super) mod tests {
         let to = "{ violationMessage = \"say why\" }";
         let v = found("A.groovy", src, "EmptyCatchBlock", to);
         assert_eq!(v, vec![(1, "say why".to_string())]);
+    }
+
+    #[test]
+    fn several_settings_of_one_rule() {
+        let src = "class A {\n  def f(a, b, c) { }\n}\nclass BTest {\n  def f(a, b, c) { }\n}\n";
+        let rule = "ParameterCount";
+        let to = "[{ maxParameters = 2, doNotApplyToClassNames = \"*Test\" }, { maxParameters = 1, applyToClassNames = \"*Test\", violationMessage = \"too many\" }]";
+        let v = found("A.groovy", src, rule, to);
+        let usual = "the method f has 3 parameters (at most 2)";
+        assert_eq!(v, vec![(2, usual.to_string()), (5, "too many".to_string())]);
+        // only one is for this file
+        let to = "[{ maxParameters = 2, applyToFileNames = \"B*\" }, { maxParameters = 2 }]";
+        assert_eq!(lines("A.groovy", src, rule, to), vec![2, 5]);
+        let cfg = |to: &str| Config::parse(&format!("[lint]\n{to}"));
+        let ok =
+            cfg("LineLength = [{ length = 9, severity = \"info\" }, { severity = \"error\" }]")
+                .unwrap();
+        assert_eq!(
+            ok.severity("LineLength"),
+            Some(crate::lint::Severity::Error)
+        );
+        let shown = ok.options.shown("LineLength").unwrap();
+        assert!(shown.starts_with("[{ length = 9, ") && shown.contains("}, { length = 120, "));
+        assert!(!cfg("LineLength = []").unwrap().rule_enabled("LineLength"));
+        for (to, error) in [
+            (
+                "LineLength = [true]".to_string(),
+                "`lint.LineLength` must be a list of tables of options",
+            ),
+            (
+                "LineLength = [{ }, { length = true }]".into(),
+                "`lint.LineLength.length` must be a whole number, 0 or more",
+            ),
+            (
+                "UnusedImport = [{ }]".into(),
+                "`lint.UnusedImport` must be true, false, \"error\", \"warning\", \"info\" or a table of options",
+            ),
+            (
+                format!("LineLength = [{}]", "{ }, ".repeat(101)),
+                "`lint.LineLength` must have at most 100 tables",
+            ),
+            (
+                "IllegalClassMember = { illegalFieldModifiers = \"privat\" }".into(),
+                "`lint.IllegalClassMember.illegalFieldModifiers` must be sets of modifiers separated by commas (known: public, protected, private, static, final, volatile, transient)",
+            ),
+        ] {
+            assert_eq!(cfg(&to).unwrap_err(), error);
+        }
+        assert!(cfg(&format!("LineLength = [{}]", "{ }, ".repeat(100))).is_ok());
     }
 
     #[test]

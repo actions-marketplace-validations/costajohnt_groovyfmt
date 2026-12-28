@@ -17,6 +17,58 @@ pub struct Pattern {
     whole: Regex,
     /// Finds a match in a text, as Groovy's `=~`.
     part: Regex,
+    /// About how much work each byte of a text can take to look for a match in, where a short
+    /// pattern takes 1.
+    weight: usize,
+    reach: Reach,
+    /// The most bytes a match can have, where that is easy to tell.
+    longest: Option<usize>,
+}
+
+/// How far on in a text a match can go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    /// No further than the line it starts in.
+    Line,
+    /// Past line breaks.
+    Lines,
+    /// Past line breaks, and whether it matches depends on where the text ends.
+    End,
+}
+
+/// The reach of `java`, a Java regular expression, as far as its characters tell: one that
+/// may match a line break is taken to.
+fn reach(java: &str) -> Reach {
+    let mut reach = Reach::Line;
+    let mut multiline = false;
+    let mut rest = java.chars();
+    while let Some(c) = rest.next() {
+        let after = rest.as_str();
+        match c {
+            '\\' => match rest.next() {
+                Some('z' | 'Z') => return Reach::End,
+                // a sign, or what is never a line break
+                Some(e) if !e.is_alphanumeric() || "bBAdwSEhV".contains(e) => {}
+                _ => reach = Reach::Lines,
+            },
+            '$' if !multiline => return Reach::End,
+            '[' if after.starts_with('^') => reach = Reach::Lines,
+            '(' if after.starts_with('?') => {
+                let flags = after[1..].split([')', ':', '<']).next().unwrap_or("");
+                if flags.contains('s') {
+                    reach = Reach::Lines;
+                }
+                // for the whole pattern, which is mostly where it stands
+                multiline |= after.len() + 1 == java.len()
+                    && flags.contains('m')
+                    && !flags.contains('-')
+                    && after[1 + flags.len()..].starts_with(')');
+            }
+            c if c < ' ' => reach = Reach::Lines,
+            _ => {}
+        }
+    }
+    reach
 }
 
 impl PartialEq for Pattern {
@@ -28,6 +80,8 @@ impl PartialEq for Pattern {
 /// The most memory a compiled pattern may take, in bytes, which bounds the work for each
 /// character of the text: `(a{900}){900}` is refused. Real ones take less than a tenth of this.
 const MAX_SIZE: usize = 1 << 18;
+/// The memory of a short one, which weighs 1.
+const SMALL: usize = 1 << 12;
 
 /// The longest pattern taken: real ones have at most a few hundred bytes.
 const MAX_PATTERN: usize = 10_000;
@@ -39,13 +93,16 @@ impl Pattern {
         }
         let re = translate(java)?;
         // in both, `.` leaves out `\r` too, and `(?m)$` matches before `\r\n`
-        let build = |re: &str| {
-            RegexBuilder::new(re)
-                .crlf(true)
-                .size_limit(MAX_SIZE)
-                .build()
+        let within = |re: &str, size| RegexBuilder::new(re).crlf(true).size_limit(size).build();
+        let build = |re: &str| within(re, MAX_SIZE);
+        let mut weight = 1;
+        let part = loop {
+            match within(&re, weight * SMALL) {
+                Err(e) if weight * SMALL == MAX_SIZE => return Err(e.to_string()),
+                Err(_) => weight *= 2,
+                Ok(part) => break part,
+            }
         };
-        let part = build(&re).map_err(|e| e.to_string())?;
         // with `(?x)`, the last line can be a comment, which the `)` must not be in
         let whole = build(&format!(r"\A(?:{re})\z"))
             .or_else(|_| build(&format!("\\A(?:{re}\n)\\z")))
@@ -54,6 +111,10 @@ impl Pattern {
             text: java.to_string(),
             whole,
             part,
+            weight,
+            reach: reach(java),
+            // without repetition, no part of the pattern takes more characters than it has
+            longest: (!java.contains(['*', '+', '{'])).then_some(4 * java.len()),
         })
     }
 
@@ -71,10 +132,22 @@ impl Pattern {
         self.part.is_match(s)
     }
 
-    /// The parts of `s` that match, from left to right. Finding each can take reading all of
-    /// the rest of `s`.
-    pub fn places(&self, s: &str) -> impl Iterator<Item = std::ops::Range<usize>> {
-        self.part.find_iter(s).map(|m| m.range())
+    /// The first part of `s` from byte `from` on that matches. Finding it can take reading all
+    /// of the rest of `s`.
+    pub fn find_at(&self, s: &str, from: usize) -> Option<std::ops::Range<usize>> {
+        self.part.find_at(s, from).map(|m| m.range())
+    }
+
+    pub fn weight(&self) -> usize {
+        self.weight
+    }
+
+    pub fn reach(&self) -> Reach {
+        self.reach
+    }
+
+    pub fn longest(&self) -> Option<usize> {
+        self.longest
     }
 }
 
@@ -320,6 +393,29 @@ impl Names {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_far_a_match_can_go() {
+        for (re, want) in [
+            (r"a.*b|\bc\d+\S", Reach::Line),
+            ("(?m)^a$", Reach::Line),
+            ("(?im)^a$", Reach::Line),
+            (r"\$a[$x]?".trim_end_matches("[$x]?"), Reach::Line),
+            (r"a\s+b", Reach::Lines),
+            ("[^a]", Reach::Lines),
+            ("(?s)a.b", Reach::Lines),
+            ("a\nb", Reach::Lines),
+            (r"\W", Reach::Lines),
+            (r"(?m)a\s$", Reach::Lines),
+            ("a$", Reach::End),
+            ("(?:(?m)a)$", Reach::End),
+            (r"a\z", Reach::End),
+        ] {
+            assert_eq!(Pattern::new(re).unwrap().reach(), want, "{re}");
+        }
+        assert_eq!(Pattern::new("TODO").unwrap().weight(), 1);
+        assert!(Pattern::new("(?:a{90}){9}").unwrap().weight() > 4);
+    }
 
     #[test]
     fn java_patterns_match_what_java_matches() {

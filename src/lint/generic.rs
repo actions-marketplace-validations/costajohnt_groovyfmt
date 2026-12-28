@@ -4,7 +4,8 @@
 
 use super::ast::{annotations, has_modifier};
 use super::general::{dotted, import_has, import_name};
-use super::options::{Opt, Options, Preset, RuleOptions, Run};
+use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
+use super::pattern::Reach;
 use super::themes::{LONGEST_NAME, On, name_of};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -197,12 +198,12 @@ pub(super) fn check(on: On, nodes: &[Node], run: &mut Run, v: &mut Vec<Violation
     if on.any(TEXTS) {
         for (rule, required) in [("IllegalRegex", false), ("RequiredRegex", true)] {
             if is_on(rule) {
-                run.each(rule, v, |src, o, v| matches(src, rule, required, o, v));
+                run.each(rule, v, |look, o, v| matches(look, rule, required, o, v));
             }
         }
         for (rule, required) in [("IllegalString", false), ("RequiredString", true)] {
             if is_on(rule) {
-                run.each(rule, v, |src, o, v| strings(src, rule, required, o, v));
+                run.each(rule, v, |look, o, v| strings(look, rule, required, o, v));
             }
         }
     }
@@ -215,16 +216,22 @@ pub(super) fn check(on: On, nodes: &[Node], run: &mut Run, v: &mut Vec<Violation
             if !is_on(rule) {
                 continue;
             }
-            run.each(rule, v, |src, o, v| {
+            run.each(rule, v, |look, o, v| {
                 if !o.is_set(rule, option) {
                     return;
                 }
-                for r in found.get_or_insert_with(|| references(src, nodes[0])) {
-                    let named = |name: &str| o.names(rule, option, name);
+                for r in found.get_or_insert_with(|| references(look.src, nodes[0])) {
+                    let named = |name: &&str| o.names(rule, option, name);
                     let illegal = if what == "class" {
-                        r.classes().find(|name| named(name))
+                        // of `a.b.C.D`, the class rather than its package
+                        let is_class = |name: &&str| {
+                            let last = name.rsplit('.').next().unwrap_or("");
+                            last.starts_with(char::is_uppercase) && named(name)
+                        };
+                        let of_class = r.classes().find(is_class);
+                        of_class.or_else(|| r.classes().find(named))
                     } else {
-                        r.packages().find(|name| named(name))
+                        r.packages().find(named)
                     };
                     if let Some(name) = illegal {
                         let message = format!("the {what} {} isn't allowed here", quoted(name));
@@ -235,51 +242,140 @@ pub(super) fn check(on: On, nodes: &[Node], run: &mut Run, v: &mut Vec<Violation
         }
     }
     if on.any(SUBCLASSES) {
-        run.each("IllegalSubclass", v, |src, o, v| {
-            subclasses(src, nodes, o, v)
+        run.each("IllegalSubclass", v, |look, o, v| {
+            subclasses(look.src, nodes, o, v)
         });
     }
     if on.any(MEMBERS) {
-        run.each("IllegalClassMember", v, |src, o, v| {
-            members(src, nodes, o, v)
+        run.each("IllegalClassMember", v, |look, o, v| {
+            members(look.src, nodes, o, v)
         });
     }
 }
 
-/// The most of a file, in bytes, that IllegalRegex reads for one pattern: a pattern can take
-/// all of the rest of the file to find that nothing more matches, and so for each match.
-const MOST_READ: usize = 50 << 20;
+/// The lines after the one it starts in that IllegalRegex reads for a match.
+const MATCH_LINES: usize = 100;
+/// And the ones it looks at first: most matches end there, and reading more for each of them
+/// adds up.
+const FIRST_LINES: usize = 10;
 
-/// `rule` for the places in `src` that a regular expression matches, or for one that matches
-/// none.
-fn matches(src: &str, rule: &'static str, required: bool, o: &Options, v: &mut Vec<Violation>) {
+/// What a report costs besides the reading: it takes memory.
+const REPORT: usize = 256;
+
+/// `rule` for the places in the file that a regular expression matches, or for one that
+/// matches none.
+fn matches(
+    look: &mut Look,
+    rule: &'static str,
+    required: bool,
+    o: &Options,
+    v: &mut Vec<Violation>,
+) {
     let Some(re) = o.regex(rule, "regex") else {
         return;
     };
+    let src = look.src;
     let shown = quoted(re.text());
     if required {
-        if !re.finds(src) {
-            let message = format!("nothing in the file matches {shown}");
-            v.push(missing(rule, message));
+        if !look.spend(src.len() * re.weight()) {
+            look.cut(0..0, 1, rule, re.text());
+        } else if !re.finds(src) {
+            v.push(missing(
+                rule,
+                format!("nothing in the file matches {shown}"),
+            ));
         }
         return;
     }
-    let most = (MOST_READ / src.len().max(1)).max(50);
     let mut place = Place::new(src);
-    for range in re.places(src).take(most) {
-        v.push(place.at(
-            range,
-            rule,
-            format!("this matches {shown}, which isn't allowed"),
-        ));
+    // Asked for the next match, a pattern such as `a[^b]*b|a` can read on to the end of what it
+    // is given, only to match the `a`. So it is given no more than a match may take.
+    let starts: Vec<usize> = match re.reach() {
+        Reach::Lines => {
+            let breaks = src.bytes().enumerate().filter(|(_, b)| *b == b'\n');
+            std::iter::once(0)
+                .chain(breaks.map(|(i, _)| i + 1))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let (mut from, mut row) = (0, 0);
+    let mut lines = FIRST_LINES;
+    let mut last = None;
+    loop {
+        while starts.get(row + 1).is_some_and(|s| *s <= from) {
+            row += 1;
+        }
+        // up to the end of a line, where what follows makes no difference
+        let end = starts.get(row + 2 * lines + 1).map_or(src.len(), |s| {
+            let line = &src[..s - 1];
+            line.strip_suffix('\r').unwrap_or(line).len()
+        });
+        let found = re.find_at(&src[..end], from);
+        // it is done once no part of it goes on
+        let done = found.as_ref().map_or(end, |m| {
+            let longest = re.longest().map_or(end, |most| m.start + most);
+            let line = || src[m.end..end].find('\n').map_or(end, |i| m.end + i);
+            let line = if re.reach() == Reach::Line {
+                line()
+            } else {
+                end
+            };
+            longest.min(line).clamp(m.end, end)
+        });
+        let read = (done - from) * re.weight();
+        if !look.spend(read + if found.is_some() { REPORT } else { 0 }) {
+            let at = place.at(from..from, rule, String::new());
+            look.cut(at.span, at.line, rule, re.text());
+            return;
+        }
+        let near = starts.get(row + lines + 1).copied();
+        let near = near.filter(|_| end < src.len());
+        let first = lines == FIRST_LINES;
+        lines = FIRST_LINES;
+        match (found, near) {
+            // it may have been given too little to match all it can
+            (Some(m), Some(near)) if first && m.end >= near => lines = MATCH_LINES,
+            (None, Some(_)) if first => lines = MATCH_LINES,
+            (Some(m), Some(near)) if m.start >= near => from = m.start,
+            (None, Some(near)) => from = near,
+            (None, None) => return,
+            (Some(m), _) => {
+                // as in Java, nothing isn't matched right after something
+                let nothing = m.is_empty();
+                if !nothing || last != Some(m.start) {
+                    let message = format!("this matches {shown}, which isn't allowed");
+                    v.push(place.at(m.clone(), rule, message));
+                }
+                last = Some(m.end);
+                from = m.end;
+                if nothing {
+                    let Some(c) = src[from..].chars().next() else {
+                        return;
+                    };
+                    from += c.len_utf8();
+                }
+            }
+        }
     }
 }
 
 /// `rule` for a text that is in `src`, or that isn't.
-fn strings(src: &str, rule: &'static str, required: bool, o: &Options, v: &mut Vec<Violation>) {
+fn strings(
+    look: &mut Look,
+    rule: &'static str,
+    required: bool,
+    o: &Options,
+    v: &mut Vec<Violation>,
+) {
     let Some(want) = o.text(rule, "string") else {
         return;
     };
+    let src = look.src;
+    if !look.spend(src.len()) {
+        look.cut(0..0, 1, rule, want);
+        return;
+    }
     // the config's line breaks match a file's of either kind
     let crlf = want.replace("\r\n", "\n").replace('\n', "\r\n");
     let found = src
@@ -479,7 +575,13 @@ fn references<'t>(src: &'t str, root: Node<'t>) -> Vec<Reference<'t>> {
             }
             "identifier" => {
                 if !OTHER_NAMES.contains(&role) {
-                    add(n, text(n, src).into(), Kind::Path);
+                    // `$a.b` in a string is one word, with the `$`
+                    let name = text(n, src);
+                    let name = name
+                        .strip_prefix('$')
+                        .filter(|_| role == "value")
+                        .unwrap_or(name);
+                    add(n, name.into(), Kind::Path);
                 }
                 false
             }
@@ -643,5 +745,247 @@ fn members(src: &str, nodes: &[Node], o: &Options, v: &mut Vec<Violation>) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lint::options::tests::{found, lines};
+
+    fn at(src: &str, rule: &str, to: &str) -> Vec<usize> {
+        lines("a/Mail.groovy", src, rule, to)
+    }
+
+    #[test]
+    fn classes_and_packages_by_any_name_for_them() {
+        let src = "package a.b
+import com.x.Foo
+import com.x.sub.*
+import static com.x.Bar.baz
+import static com.x.Baz.*
+class A extends com.x.Sup implements Foo {
+  Foo[] foos
+  @Foo void m(List<Foo> a) throws Foo {
+    def b = a as com.x.D
+    com . x . St.call()
+    x(com.x.St.LIMIT, Foo.bar(), \"$Foo.LIMIT\")
+    try { } catch (Foo e) { }
+    a.Foo()
+    Foo()
+    x(Foo: 1, b: a.Foo)
+    def Foo = [Foo: 1]
+    a.b().com.x.St.c
+  }
+}
+";
+        let classes = |names: &str| {
+            let to = format!("{{ classNames = \"{names}\" }}");
+            at(src, "IllegalClassReference", &to)
+        };
+        assert_eq!(classes("Foo"), vec![6, 7, 8, 8, 8, 11, 11, 12]);
+        assert_eq!(classes("com.x.*"), vec![2, 4, 5, 6, 9, 10, 11]);
+        assert_eq!(classes("com.x.St"), vec![10, 11]);
+        assert_eq!(classes("St,com.x,com"), vec![10, 11]);
+        let packages = |names: &str| {
+            let to = format!("{{ packageNames = \"{names}\" }}");
+            at(src, "IllegalPackageReference", &to)
+        };
+        assert_eq!(packages("com.x"), vec![2, 4, 5, 6, 9, 10, 11]);
+        assert_eq!(packages("com.x.sub"), vec![3]);
+        // a call on something is on no package, and `St` is a class
+        assert_eq!(packages("St,a"), vec![15]);
+        let to = "{ classNames = \"com.x.*\" }";
+        let v = found("A.groovy", src, "IllegalClassReference", to);
+        assert_eq!(v[5].1, "the class com.x.St isn't allowed here");
+        for rule in ["IllegalClassReference", "IllegalPackageReference"] {
+            assert_eq!(at(src, rule, "true"), vec![], "{rule}");
+        }
+    }
+
+    #[test]
+    fn parents_of_classes() {
+        let src = "class A extends Old { }\nclass B extends a.Old<C> { }\nx = new Old() { }\nnew Old()\nclass C implements Old { }\ninterface D extends Old { }\n";
+        let rule = "IllegalSubclass";
+        assert_eq!(at(src, rule, "{ superclassNames = \"Old\" }"), vec![1, 3]);
+        assert_eq!(at(src, rule, "{ superclassNames = \"a.*\" }"), vec![2]);
+        assert_eq!(at(src, rule, "true"), vec![]);
+    }
+
+    #[test]
+    fn modifiers_of_members() {
+        let src = "class Mail {
+  def prop
+  static propS
+  private int priv
+  protected static final int PSF = 1
+  def m1() { }
+  private static m2() { }
+  @Ok private m3() { }
+  private Mail() { }
+}
+interface Post {
+  int LIMIT = 1
+  void send()
+}
+";
+        let rule = "IllegalClassMember";
+        let with = |options: &str| {
+            let to = format!("{{ applyToClassNames = \"*\", {options} }}");
+            at(src, rule, &to)
+        };
+        assert_eq!(with("illegalFieldModifiers = \"private\""), vec![2, 3, 4]);
+        assert_eq!(
+            with("allowedFieldModifiers = \"private, static final\""),
+            vec![]
+        );
+        assert_eq!(
+            with("illegalFieldModifiers = \"static final\""),
+            vec![5, 12]
+        );
+        assert_eq!(with("illegalPropertyModifiers = \"static\""), vec![3]);
+        assert_eq!(with("allowedPropertyModifiers = \"static\""), vec![2]);
+        assert_eq!(with("illegalMethodModifiers = \"private\""), vec![7, 8]);
+        assert_eq!(with("allowedMethodModifiers = \"private\""), vec![6, 13]);
+        assert_eq!(
+            with(
+                "illegalMethodModifiers = \"private\", ignoreMethodNames = \"m2\", ignoreMethodsWithAnnotationNames = \"Ok\""
+            ),
+            vec![]
+        );
+        // without the classes or files it is for, it does nothing
+        assert_eq!(
+            at(src, rule, "{ illegalFieldModifiers = \"private\" }"),
+            vec![]
+        );
+        assert_eq!(at(src, rule, "{ applyToFileNames = \"*\" }"), vec![]);
+        let v = found(
+            "A.groovy",
+            src,
+            rule,
+            "{ applyToClassNames = \"Mail\", illegalMethodModifiers = \"static\" }",
+        );
+        let message = "the method m2 is private static, which illegalMethodModifiers rules out";
+        assert_eq!(v, vec![(7, message.to_string())]);
+    }
+
+    #[test]
+    fn texts() {
+        let src = "// Copyright\r\nclass A {\r\n  def a = 'TODO' // TODO\r\n}\r\n";
+        for (rule, to, want) in [
+            ("IllegalRegex", "{ regex = 'TODO' }", vec![3, 3]),
+            ("IllegalRegex", r"{ regex = '\{\s+def' }", vec![2]),
+            ("IllegalRegex", "{ regex = '(?m)^class.*$' }", vec![2]),
+            ("IllegalRegex", "{ regex = '^class' }", vec![]),
+            ("IllegalRegex", r"{ regex = '\}\s*$' }", vec![4]),
+            ("RequiredRegex", "{ regex = '(?i)copyright' }", vec![]),
+            ("RequiredRegex", "{ regex = 'License' }", vec![1]),
+            ("IllegalString", "{ string = \"TODO\" }", vec![3]),
+            ("IllegalString", "{ string = \"A {\\n  def\" }", vec![2]),
+            ("RequiredString", "{ string = \"A {\\r\\n  def\" }", vec![]),
+            ("RequiredString", "{ string = \"License\" }", vec![1]),
+            ("IllegalRegex", "true", vec![]),
+            ("RequiredRegex", "true", vec![]),
+            ("IllegalString", "true", vec![]),
+            ("RequiredString", "true", vec![]),
+        ] {
+            assert_eq!(at(src, rule, to), want, "{rule} = {to}");
+        }
+    }
+
+    #[test]
+    fn matches_are_what_one_search_of_the_whole_text_finds() {
+        let line = "é a = [b, 'c'] // x\n";
+        let src = format!("{}\n\n{{\n{}}}\n", line.repeat(150), "\n".repeat(90)).repeat(4);
+        for re in [
+            "a",
+            "(?:)",
+            "x*",
+            r"\s+",
+            r"\bb\b",
+            r"(?m)^\s*$",
+            r"(?m)$",
+            r"\{\s*\}",
+            "[^a]+",
+            r"x\né",
+            r"\}\s*\z",
+            "(?s)b.*?c",
+        ] {
+            let whole = regex_lite::RegexBuilder::new(re)
+                .crlf(true)
+                .build()
+                .unwrap();
+            let want = whole
+                .find_iter(&src)
+                .map(|m| src[..m.start()].matches('\n').count() + 1);
+            let want: Vec<usize> = want.collect();
+            let to = format!("{{ regex = '{re}' }}");
+            assert_eq!(at(&src, "IllegalRegex", &to), want, "{re}");
+        }
+    }
+
+    #[test]
+    fn searches_have_a_limit_and_say_so() {
+        // each `a` is looked for up to the end of the file
+        let to = r"[{ regex = 'a[^b]*b|a\z|a' }, { regex = 'c' }, { regex = 'c', violationMessage = 'no c' }]";
+        let src = format!("x = '{}'\nc()\n", "a".repeat(20_000));
+        let v = found("A.groovy", &src, "IllegalRegex", to);
+        let cut = "not looked for ";
+        let (last, all) = v.split_last().unwrap();
+        assert!(all.len() > 100 && all.len() < 2_000, "{}", all.len());
+        assert_eq!(v.iter().filter(|v| v.1.starts_with(cut)).count(), 3);
+        assert_eq!(last.0, 1);
+        // the same for the rules after it
+        for (rule, to) in [
+            ("RequiredRegex", "{ regex = 'c' }"),
+            ("IllegalString", "{ string = 'c' }"),
+        ] {
+            let cfg =
+                format!("[lint]\n{rule} = {to}\nIllegalRegex = [{{ regex = 'a[^b]*b|a\\z|a' }}]");
+            let cfg = crate::config::Config::parse(&cfg).unwrap();
+            let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+            let v = crate::lint::lint_with(std::path::Path::new("A.groovy"), &src, &cx).unwrap();
+            assert!(
+                v.iter()
+                    .any(|v| v.rule == rule && v.message.starts_with(cut)),
+                "{rule}"
+            );
+        }
+        // ordinary ones are far from it
+        let src = "def a = [1, 2] // TODO\n".repeat(2_000);
+        let v = found(
+            "A.groovy",
+            &src,
+            "IllegalRegex",
+            r"{ regex = '\s*//\s*TODO' }",
+        );
+        assert_eq!(v.len(), 2_000);
+    }
+
+    #[test]
+    fn linear_in_the_file() {
+        let to = "{ classNames = \"Foo\" }";
+        for (what, open, close, max) in [
+            ("a chain", ".a", "", 4_000),
+            ("a chain on a call", ".a().a.a", "", 1_000),
+            ("calls in calls", ".b(Foo", ")", 1_600),
+        ] {
+            let run = |n: usize| {
+                let src = format!("x = c(){}{}\n", open.repeat(n), close.repeat(n));
+                std::hint::black_box(at(&src, "IllegalClassReference", to));
+            };
+            crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, 8);
+        }
+        let run = |n: usize| {
+            let src = format!("x = [{}]\n", "Foo.a.b, ".repeat(n));
+            assert_eq!(at(&src, "IllegalClassReference", to).len(), n);
+            assert_eq!(at(&src, "IllegalRegex", "{ regex = 'Foo' }").len(), n);
+        };
+        crate::scaling::assert_scales_up_to("a long line", run, 500, 8_000, 4, 8);
+        let to = "{ applyToClassNames = \"*\", illegalFieldModifiers = \"static\" }";
+        let run = |n: usize| {
+            let src = "class A { ".repeat(n) + "static int a; " + &"}".repeat(n);
+            assert_eq!(at(&src, "IllegalClassMember", to).len(), 1);
+        };
+        crate::scaling::assert_scales_up_to("classes in classes", run, 100, 1_600, 4, 8);
     }
 }
