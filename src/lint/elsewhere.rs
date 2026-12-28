@@ -396,8 +396,8 @@ impl Projects {
 impl Projects {
     /// The files that define the shared library step `name` for the file at `path`: the one in
     /// the nearest `vars` directory beside or above it, else every one in the project. `open`
-    /// are files that count as there whether or not they are on disk. An error if the project
-    /// is too large to search.
+    /// are files that count as there whether or not they are on disk. None if the nearest one is
+    /// a link out of the project. An error if the project is too large to search.
     pub fn step_files(
         &self,
         path: &Path,
@@ -421,8 +421,12 @@ impl Projects {
                 let entries = std::fs::read_dir(d.join("vars")).into_iter().flatten();
                 entries.flatten().any(|e| e.file_name() == *script) && f.is_file()
             };
-            if open.contains(&&*f) || listed() {
+            if open.contains(&&*f) {
                 return Ok(vec![f]);
+            }
+            if listed() {
+                // no answer, rather than another file of that name
+                return Ok(Vec::from_iter(in_project(&f).then_some(f)));
             }
         }
         let cell = self.files_of(&root);
@@ -463,6 +467,15 @@ impl Projects {
         all.dedup();
         Ok(all)
     }
+}
+
+/// Whether `file` is in its project once links are followed, its directories' included: a pull
+/// request can commit a link, and an editor must not show text from outside the repository.
+/// The walk needs no such check, as it follows no links.
+pub(crate) fn in_project(file: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let root = root_of(file).and_then(|r| real(&r));
+    root.is_some_and(|root| real(file).is_some_and(|f| f.starts_with(root)))
 }
 
 /// The nearest directory above `file` holding `.git` or a config file.

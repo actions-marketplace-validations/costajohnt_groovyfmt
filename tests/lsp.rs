@@ -1410,6 +1410,62 @@ fn the_nearest_vars_directory_defines_a_step() {
     srv.finish();
 }
 
+/// Links in a repository `repo` in `d`: `inside` to a step elsewhere in it, `outside` to one
+/// beside it, and the `vars` of `linked` to a directory beside it.
+#[cfg(unix)]
+fn linked_steps(d: &Dir) -> PathBuf {
+    use std::os::unix::fs::symlink;
+    d.write("out/vars/secret.groovy", "def call() { }\ndef roll() { }\n");
+    d.write("out/vars/secret.txt", "secret\n");
+    d.write("repo/src/real.groovy", "def call() { }\ndef roll() { }\n");
+    d.write("repo/src/real.txt", "Real.\n");
+    d.write("repo/lib/vars/outside.groovy", "def call(other) { }\n");
+    let repo = d.0.join("repo");
+    for dir in [".git", "vars", "linked"] {
+        std::fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    for (to, link) in [
+        ("../src/real.groovy", "vars/inside.groovy"),
+        ("../src/real.txt", "vars/inside.txt"),
+        ("../../out/vars/secret.groovy", "vars/outside.groovy"),
+        ("../../out/vars/secret.txt", "vars/outside.txt"),
+        ("../../out/vars", "linked/vars"),
+    ] {
+        symlink(to, repo.join(link)).unwrap();
+    }
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_repository_defines_no_step() {
+    let d = Dir::new("definition-links");
+    let repo = linked_steps(&d);
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        (
+            "Jenkinsfile",
+            "^inside()\n",
+            &["repo/vars/inside.groovy:0:4"][..],
+        ),
+        (
+            "Jenkinsfile",
+            "inside.^roll()\n",
+            &["repo/vars/inside.groovy:1:4"],
+        ),
+        ("Jenkinsfile", "^outside()\n", &[]),
+        ("Jenkinsfile", "outside.^roll()\n", &[]),
+        ("linked/Jenkinsfile", "^secret()\n", &[]),
+        ("linked/Jenkinsfile", "secret.^roll()\n", &[]),
+    ] {
+        let file = repo.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(definitions(&mut srv, &d, &file, text), want, "{text}");
+    }
+    srv.finish();
+}
+
 #[test]
 fn an_open_document_defines_a_step_as_it_is_in_the_editor() {
     let d = Dir::new("definition-open");
