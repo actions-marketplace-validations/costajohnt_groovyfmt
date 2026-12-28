@@ -5,6 +5,7 @@
 ### Added
 
 - A lint rule can have options, with CodeNarc's names: `UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }`. Every rule takes `applyToFileNames`, `applyToFilesMatching`, `applyToClassNames`, the three `doNotApplyTo...` ones and `violationMessage`; EmptyCatchBlock, UnusedPrivateField, UnusedVariable, UnusedMethodParameter, UnusedPrivateMethodParameter and BuilderMethodWithSideEffects have some of their own. `--explain` and `--rules` show them, and `--import-codenarc` carries the properties over from every format it reads. Regular expressions are Java's, less what can't be matched in linear time; a config with one that isn't supported is an error that says why.
+- Rules on names, off by default, with CodeNarc's options: ClassName, AbstractClassName, InterfaceName, MethodName, FieldName, PropertyName, VariableName, ParameterName, PackageName and PackageNameMatchesFilePath.
 
 ### Fixed
 
