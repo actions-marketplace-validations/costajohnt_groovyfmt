@@ -7,7 +7,9 @@
 
 use super::pattern::{self, Counted, Names, Pattern, spend_for};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
-use super::{Rule, Violation, braces, design, general, generic, layout, naming, sizes, unused};
+use super::{
+    Rule, Violation, braces, design, general, generic, layout, naming, sizes, unnecessary, unused,
+};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -63,6 +65,7 @@ const PARTS: &[&[RuleOptions]] = &[
     generic::OPTIONS,
     layout::OPTIONS,
     braces::OPTIONS,
+    unnecessary::OPTIONS,
 ];
 
 /// The rules that a config can set up several times over, each with its own limits, files or
@@ -787,7 +790,7 @@ pub(super) mod tests {
     /// each with its message.
     pub fn found(path: &str, src: &str, rule: &str, to: &str) -> Vec<(usize, String)> {
         let cfg = Config::parse(&format!("[lint]\n{rule} = {to}")).unwrap();
-        let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+        let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
         let vs = lint_opt_in(Path::new(path), src, None, &cx).expect("parses");
         let vs = vs.into_iter().filter(|v| v.rule == rule);
         vs.map(|v| (v.line, v.message)).collect()

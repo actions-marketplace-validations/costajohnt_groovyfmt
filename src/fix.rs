@@ -6,13 +6,13 @@
 //! outside the edited ranges must be the input's outside them; its parse tree outside them
 //! must have the input's shape (so a removed `;` can't join two statements, or make a
 //! statement another's body, and a rewritten statement can't take in its neighbor); and
-//! linting it must find the input's other violations and nothing new. Otherwise the file is
-//! left as it was. A rewritten dependency must also parse as the same call. One fix can
+//! linting it must find the input's other violations and nothing new, of the rules that are
+//! on. Otherwise the file is left as it was. A rewritten dependency must also parse as the same call. One fix can
 //! expose another (`a();;`), and of two overlapping edits only the first is made in a round,
 //! so this runs rounds until one finds nothing to fix. A fix failing the checks on its own is
 //! dropped, its report left standing, and the others are made without it.
 
-use crate::equiv::{non_whitespace, shape, tokens};
+use crate::equiv::{Shape, non_whitespace, shape, tokens};
 use crate::lint::{Context, Edit, Source, Violation, lint_opt_in};
 use std::ops::Range;
 use std::path::Path;
@@ -36,6 +36,26 @@ const MAX_ROUNDS: usize = 64;
 const CALL_REWRITES: &[&str] = &["GradleDependencyParentheses", "GradleDependencyTuple"];
 /// The rule whose fix turns a call into an assignment of the same value to its property.
 const ASSIGNMENT_REWRITE: &str = "GradleSpaceAssignment";
+/// Rules whose fix takes a word away, which gives the same code around it another kind in the
+/// tree: the kind it had, and the one it may have instead. The grammar reads a method without
+/// a type as a constructor, whatever its name.
+const OTHER_KINDS: &[(&str, &str, &str)] = &[
+    (
+        "UnnecessaryDefInMethodDeclaration",
+        "method_declaration",
+        "constructor_declaration",
+    ),
+    (
+        "UnnecessaryPublicModifier",
+        "constructor_declaration",
+        "method_declaration",
+    ),
+    (
+        "UnnecessaryReturnKeyword",
+        "return_statement",
+        "expression_statement",
+    ),
+];
 
 /// Fix the violations of `src`, the text of `path` (which decides the Jenkins, Gradle and
 /// Spock rules), that have a fix and that `wanted` (a rule enabled in the config, and not
@@ -55,7 +75,7 @@ pub fn fix(
     // why a fix was dropped, reported when no other fix is made
     let mut dropped = None;
     for n in 0..=MAX_ROUNDS {
-        let vs = match lint_opt_in(path, &text, compile, cx) {
+        let vs = match judged(path, &text, compile, cx) {
             Ok(vs) => vs,
             Err(why) => return Fix::Refused(why),
         };
@@ -82,6 +102,19 @@ pub fn fix(
         (true, Some(why)) => Fix::Refused(why),
         (true, None) => Fix::Nothing,
     }
+}
+
+/// `lint_opt_in` without the reports of rules that are off and that `cx` knows to be: what
+/// those say of code that is only half in their shape must not stand in the way of a fix.
+fn judged(
+    path: &Path,
+    text: &str,
+    compile: Option<&str>,
+    cx: &Context,
+) -> Result<Vec<Violation>, &'static str> {
+    let mut vs = lint_opt_in(path, text, compile, cx)?;
+    vs.retain(|v| !cx.is_off(v.rule));
+    Ok(vs)
 }
 
 /// One round: the text with `todo`'s edits made, and the violations that fixes. An edit that
@@ -309,7 +342,39 @@ fn check(
     if tokens(src, &before, &old, false) != tokens(out, &after, &new, false) {
         return Err("tokens other than the edited ones would change");
     }
-    if shape(&before, &cut) != shape(&after, &put) {
+    let language: tree_sitter::Language = crate::GROOVY.into();
+    let id = |kind| language.id_for_node_kind(kind, true);
+    let others: Vec<_> = OTHER_KINDS
+        .iter()
+        .filter(|(rule, _, _)| calls.contains(rule))
+        .map(|(_, from, to)| (id(from), id(to)))
+        .collect();
+    // `def int a = 1` has a node for `a = 1` that `int a = 1` does not
+    let declarator = calls
+        .contains(&"UnnecessaryDefInVariableDeclaration")
+        .then(|| id("variable_declarator"));
+    let same = |mut shape: Shape| {
+        if let Some(out) = declarator {
+            let mut open = Vec::new();
+            shape.retain_mut(|(kind, _, depth)| {
+                while open.pop_if(|d| *d >= *depth).is_some() {}
+                let own = *depth;
+                *depth -= open.len();
+                if *kind == out {
+                    open.push(own);
+                }
+                *kind != out
+            });
+        }
+        for (kind, _, _) in &mut shape {
+            // both to the same one of the two: another rule may change the other way round
+            if let Some((a, b)) = others.iter().find(|(a, b)| a == kind || b == kind) {
+                *kind = *a.min(b);
+            }
+        }
+        shape
+    };
+    if same(shape(&before, &cut)) != same(shape(&after, &put)) {
         return Err("the parse tree would change shape");
     }
     // the grammar reads `FOO` then `bar()` as two statements, as Groovy 2 does, but Groovy 3+
@@ -353,7 +418,7 @@ fn check(
         .map(|v| key(v, &replaced))
         .collect();
     let new: Vec<Range<usize>> = inserted.iter().filter(|r| !r.is_empty()).cloned().collect();
-    let vs = lint_opt_in(path, out, compile, cx).map_err(|_| "the fixed file would not parse")?;
+    let vs = judged(path, out, compile, cx).map_err(|_| "the fixed file would not parse")?;
     let mut got: Vec<_> = vs
         .iter()
         .filter(|v| compared(v) && !auto(v) && !within(&new, &v.span))
@@ -811,7 +876,7 @@ def d = ''
         assert_eq!(fixed("FOO;;\nbar()\n"), Fix::Nothing);
         // #308: in a class too, where the constructor would be lost
         assert_eq!(
-            fixed("class S {\n  static FOO;\n  S() { }\n}\n"),
+            fixed("class S {\n  static FOO;\n  S() { a() }\n}\n"),
             Fix::Nothing
         );
         // nor may removing an import line join them

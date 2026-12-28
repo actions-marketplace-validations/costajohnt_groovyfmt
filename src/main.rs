@@ -970,7 +970,7 @@ fn lint_files(
                 .iter()
                 .any(|v| v.fix.is_some() && wanted(v, &src));
             let fixed = if any {
-                let cx = projects.gradle_context().with_options(&cfg.options);
+                let cx = projects.gradle_context().for_config(cfg);
                 fix::fix(p, &src, compile, &cx, wanted)
             } else {
                 Fix::Nothing
