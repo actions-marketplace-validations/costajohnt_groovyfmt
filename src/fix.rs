@@ -30,8 +30,10 @@ pub enum Fix {
 }
 
 /// Rounds before leaving a file whose fixes keep exposing more, with the fixes made so far:
-/// one per level of nesting (`task a << { task b << { } }`), and real files need a few.
-const MAX_ROUNDS: usize = 64;
+/// one per level of nesting (`task a << { task b << { } }`). With every rule on, no file of the
+/// 24,000 in the test corpus takes more than four, the last of which finds nothing left. Each
+/// round lints and parses the file twice, so this is also what nested code costs at most.
+const MAX_ROUNDS: usize = 16;
 
 /// Rules whose fix rewrites a dependency statement, which must parse as the same call.
 const CALL_REWRITES: &[&str] = &["GradleDependencyParentheses", "GradleDependencyTuple"];
@@ -477,8 +479,28 @@ fn check(
         .collect();
     want.sort();
     got.sort();
-    if want != got {
+    // One that has no fix now may have one afterwards, and then waits for the next round too: it
+    // was in more code than a fix moves, say. Without this each of the fixes nested in one
+    // another there would be tried, and refused, in each round.
+    let mut left = got.into_iter().peekable();
+    want.retain(|w| left.next_if(|g| g == w).is_none());
+    if left.next().is_some() {
         return Err("other lint violations would change");
+    }
+    if !want.is_empty() {
+        let mut fixable: Vec<_> = vs
+            .iter()
+            .filter(|v| !crate::lint::depends_on_the_rest(v.rule) && auto(v))
+            .map(|v| key(v, &new))
+            .collect();
+        fixable.sort();
+        let mut fixable = fixable.into_iter().peekable();
+        for w in want {
+            while fixable.next_if(|f| *f < w).is_some() {}
+            if fixable.next_if(|f| *f == w).is_none() {
+                return Err("other lint violations would change");
+            }
+        }
     }
     Ok(())
 }
@@ -707,6 +729,8 @@ mod tests {
         "class A {\n\n  def x = [1,\n    2]\n  def f() {\n\n    for (a in b) if (a) c({ d }) else { return [a: 1,\n      b: 2] };\n\n  }\n\n}\n",
         "class A { A() { }; int f() { try { a() } catch (E e) { throw e } finally { b({ c }) } } }\n",
         "import b.C\nclass A {\n  public def f(File x, List<String> xs) {\n    def String s = new String(\"a\".toString());\n    if (x != null && x.getName()) xs.each() { return new Integer('5') }\n    g(b.C.class, { (int) 1 })\n    return xs[xs.size() - 1]\n  }\n}\n",
+        "def f(String a, StringBuilder b, c) {\n  if (!a) { b.append('a').append('b') } else { d() }\n  if (!(c in a)) { c = c ? c : 1 } else { d() }\n  if (!c) c = 2\n  if (null == c) { return 'a' + 'b' } else { return 'c' }\n}\n",
+        "def f(File a) {\n  return a.getName() ? a.getName() : new String('b')\n}\n",
         "def f(x) {\n  while (a) xs.each { y -> y.b({ c })\n    if (y != null && y.z) d() else if (e) g() }\n  return x == null ? false : true\n}\n",
     ];
 
@@ -1416,6 +1440,51 @@ def d = ''
         };
         assert_eq!((t.matches('{').count(), f.len()), (MAX_ROUNDS + 6, 6));
         assert_eq!(braces(&t), Fix::Nothing);
+    }
+
+    #[test]
+    fn fixes_nested_in_one_another_take_few_checks() {
+        // each edit is of code that has all the others in it
+        let shapes = [
+            ("InvertedIfElse", "if (!x) { a() } else {\n", "b()", "}\n"),
+            ("InvertedIfElse", "if (!x) {\n", "b()", "} else { a() }\n"),
+            ("ConfusingTernary", "y = !x ? 1 : f(", "2", ")"),
+            ("TernaryCouldBeElvis", "x ? x : f(", "2", ")"),
+            ("CouldBeElvis", "if (!x) { x = f {\n", "2", "} }\n"),
+            (
+                "IfStatementCouldBeTernary",
+                "f { if (x) { return 'a' } else { return 'b' }\n",
+                "2",
+                "}\n",
+            ),
+            (
+                "IfStatementCouldBeTernary",
+                "if (x) { return [f {\n",
+                "2",
+                "}] } else { return [] }\n",
+            ),
+            ("UnnecessaryCast", "f([1, ", "2", "] as List)"),
+        ];
+        for (rule, open, inside, close) in shapes {
+            let run = |levels: usize| {
+                let (open, close) = (open.repeat(levels), close.repeat(levels));
+                let src = format!("def f(x) {{\n{open}{inside}{close}\n}}\n");
+                let cx = Context::new(|_| None);
+                CHECKS.with(|c| c.set(0));
+                let fixed = fix(Path::new("A.groovy"), &src, None, &cx, |v, _| {
+                    v.rule == rule
+                });
+                (fixed, CHECKS.with(|c| c.get()))
+            };
+            // so deep that the outer ones are longer than what a fix moves
+            let (fixed, checks) = run(300);
+            assert!(checks <= MAX_ROUNDS, "{open}: {checks}");
+            assert!(!matches!(fixed, Fix::Refused(_)), "{open}: {fixed:?}");
+            let time = |levels: usize| {
+                std::hint::black_box(run(levels));
+            };
+            crate::scaling::assert_scales_up_to(open, time, 25, 400, 4, 8);
+        }
     }
 
     #[test]

@@ -116,6 +116,7 @@ const PARTS: &[&[Rule]] = &[
     conventions::RULES,
     duplicates::RULES,
     shorter::RULES,
+    simplify::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -183,6 +184,7 @@ mod pattern;
 mod security;
 mod serialization;
 mod shorter;
+mod simplify;
 mod sizes;
 mod spock;
 mod suppress;
@@ -252,13 +254,16 @@ pub(crate) fn is_layout(rule: &str) -> bool {
 }
 
 /// Whether the fix of another rule can change what `rule` reports, without anything being
-/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first, or
-/// whether a `return` can be added.
+/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first,
+/// whether a `return` can be added, or whether two calls are written the same.
 pub(crate) fn depends_on_the_rest(rule: &str) -> bool {
     is_measure(rule)
         || is_layout(rule)
         || duplicates::holds(rule)
-        || matches!(rule, "MisorderedStaticImports" | "ImplicitReturnStatement")
+        || matches!(
+            rule,
+            "MisorderedStaticImports" | "ImplicitReturnStatement" | "TernaryCouldBeElvis"
+        )
 }
 
 /// The tokens a fix of `rule` takes from its range and those it adds to its text, each as

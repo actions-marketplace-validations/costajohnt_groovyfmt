@@ -8,7 +8,7 @@ use super::options::Options;
 use super::{
     Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
     generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
-    shorter, sizes, unnecessary,
+    shorter, simplify, sizes, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -35,6 +35,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     conventions::RULES,
     duplicates::RULES,
     shorter::RULES,
+    simplify::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -187,6 +188,7 @@ pub(super) const GENERIC: On = On::theme(generic::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const UNNECESSARY: On = On::theme(unnecessary::RULES);
 const SHORTER: On = On::theme(shorter::RULES);
+const SIMPLIFY: On = On::theme(simplify::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -211,6 +213,7 @@ const NEED_MORE: On = RETURNS
     .and(DECLARATIONS)
     .and(UNNECESSARY)
     .and(SHORTER)
+    .and(SIMPLIFY)
     .and(On::of(&[
         "MultipleUnaryOperators",
         "GStringAsMapKey",
@@ -719,6 +722,21 @@ impl<'t> Cx<'t, '_> {
         names.contains(name)
     }
 
+    /// Whether `name` is a variable or parameter where the node is: of a method or closure
+    /// around it, or of the script's own code.
+    pub fn is_local(&self, name: &str) -> bool {
+        for scope in self.around.iter().rev().map(|s| s.node) {
+            let kind = scope.kind();
+            if is_function(kind) && self.declares(scope, name) {
+                return true;
+            }
+            if is_type(kind) || kind.ends_with("_declaration") {
+                return false;
+            }
+        }
+        self.classes().next().is_none() && self.sees_declaration(name)
+    }
+
     /// The node around `n`. Asking builds an index of the whole tree, once per file.
     pub fn parent(&self, n: Node) -> Option<Node<'t>> {
         self.tree.parent(n)
@@ -1197,6 +1215,7 @@ pub(super) fn check<'t>(
     v: &mut Vec<Violation>,
 ) {
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
+    let simplify = on.any(SIMPLIFY);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1235,6 +1254,9 @@ pub(super) fn check<'t>(
         }
         if shorter {
             shorter::node(&cx, kind, n, v);
+        }
+        if simplify {
+            simplify::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {
@@ -1479,26 +1501,40 @@ pub(super) mod tests {
             .iter()
             .flat_map(|r| [r.bad, r.good])
             .collect();
-        let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
-            let with = options::with_example(rule);
+        let run = |src: &str, on: On, rule: &str| -> Vec<Violation> {
+            let with = if rule.is_empty() {
+                Options::default()
+            } else {
+                options::with_example(rule)
+            };
             let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
-            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|v| v.rule == rule)
-                .map(|v| (v.line, v.col, v.message))
-                .collect()
+            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx).unwrap_or_default()
         };
+        let of = |vs: &[Violation], rule: &str| -> Vec<(usize, usize, String)> {
+            let vs = vs.iter().filter(|v| v.rule == rule);
+            vs.map(|v| (v.line, v.col, v.message.clone())).collect()
+        };
+        let among_all: Vec<_> = sources.iter().map(|src| run(src, On::ALL, "")).collect();
         for rule in PARTS.iter().copied().flatten() {
             let alone = On::new(|r| r.name == rule.name);
-            for src in &sources {
-                assert_eq!(
-                    found(src, alone, rule.name),
-                    found(src, On::ALL, rule.name),
-                    "{} in {src}",
-                    rule.name
-                );
+            // the code that it reports, and its own example, which may need an option
+            for (src, all) in sources.iter().zip(&among_all) {
+                let own = *src == rule.bad;
+                let all = if own {
+                    of(&run(src, On::ALL, rule.name), rule.name)
+                } else {
+                    of(all, rule.name)
+                };
+                if own || !all.is_empty() {
+                    let with = if own { rule.name } else { "" };
+                    assert_eq!(
+                        of(&run(src, alone, with), rule.name),
+                        all,
+                        "{} in {src}",
+                        rule.name
+                    );
+                }
             }
         }
     }

@@ -18,6 +18,7 @@
 - These 16 rules can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
 - 15 more CodeNarc rules, on words and statements that can go: `UnnecessaryReturnKeyword`, `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryConstructor` and others. All are off by default. `--fix` fixes 12 of them, where the code does the same afterwards on Groovy 2.4 to 5.
 - 22 more CodeNarc rules, on calls, casts and literals with a shorter form: `UnnecessaryGetter`, `UnnecessarySetter`, `UnnecessaryDotClass`, `UnnecessaryCast`, `UnnecessaryToString`, `UnnecessaryIntegerInstantiation` and its siblings, and others. All are off by default. `--fix` fixes 16 of them, only where the types in the file show that the short form means the same.
+- 9 more CodeNarc rules, on code that can be written more simply: `CouldBeElvis`, `TernaryCouldBeElvis`, `InvertedIfElse`, `ConfusingTernary` and others. All are off by default. `--fix` fixes 8 of them where the result is the same on Groovy 2.4 to 5.
 
 ### Changed
 
@@ -32,7 +33,8 @@
   - `--fix` now also turns `f({ x }).g()` into `f { x }.g()` (ClosureAsLastMethodParameter) and takes the `def` out of `def String x` with no value (UnnecessaryDefInVariableDeclaration).
   - With `max_line_length`, a long line that starts with such a call or with `f { }` can break: `resultOf { a } == 'x'` after the `==`. No file's formatting changes without that option.
 - `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
-- `--fix` keeps the fixes of its 64 passes in a file that needs more. It threw them away.
+- `--fix` makes at most 16 passes over a file, one for each level of fixes nested in one another, and keeps what they fixed in a file that needs more. It made 64, and threw them away. No file of the 24,000 in the test corpus needs more than 4.
+- `--fix` no longer drops a fix because another report in the file gets one by it.
 - `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).

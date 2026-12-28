@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 286 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 295 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -233,6 +233,7 @@ These rules have options of their own:
 | UnnecessaryGetter | `ignoreMethodNames` | | getters to leave alone |
 | UnnecessaryObjectReferences | `maxReferencesAllowed` | `5` | how many statements in a row may use the same variable |
 | UnnecessaryToString | `checkAssignments` | `true` | also report `String s = x.toString()` |
+| IfStatementCouldBeTernary | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -677,6 +678,25 @@ Where these differ from CodeNarc on purpose:
 - UnnecessaryObjectReferences leaves calls on a class (`Assert.f()`) alone.
 - UnnecessaryCollectCall also reports a closure with a `return`.
 
+### Simplifications
+
+| Rule | Default | Flags |
+|---|---|---|
+| AddEmptyString | off | `'' + x` |
+| ConfusingTernary | off | `x != y ? a : b` or `!x ? a : b`; not a comparison with null, `true` or `false`. Fixable |
+| ConsecutiveLiteralAppends | off | `append('a').append('b')`, two constants one after the other on a line. Fixable |
+| ConsecutiveStringConcatenation | off | `'a' + 'b'`, two constants on a line, at least one of them a string. Fixable |
+| CouldBeElvis | off | `if (!x) { x = y }` without an `else`. Fixable |
+| IfStatementCouldBeTernary | off | an `if` and its `else` that only return a constant each, a string, list or map included. Fixable |
+| InvertedCondition | off | `==` with a constant on the left. Fixable |
+| InvertedIfElse | off | `if (!x) { } else { }`; not an `if` after an `else`, nor one before an `else if`. Fixable |
+| TernaryCouldBeElvis | off | `x ? x : y`, or `f() ? f() : y`. Fixable |
+
+Where these differ from CodeNarc on purpose:
+
+- IfStatementCouldBeTernary also reports an `if` before a last statement that is a constant without the word `return`.
+- A chain of `+` or of `append` calls is one report for each run of constants, not one for each pair.
+
 ### JUnit tests
 
 | Rule | Default | Flags |
@@ -888,7 +908,15 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
   - `UnnecessaryCast`: not with type arguments, nor when something is called on the value
   - `UnnecessaryPackageReference`: only for a class the file imports by name, or a common one of `java.lang`. A class of the file's own package comes before the others
   - `UnnecessaryToString`: only on a string constant
-  - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case
+  - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case, nor for a call without a receiver over 4,000 characters long
+- the [simplifications](#simplifications) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
+  - `ConsecutiveStringConcatenation` and `ConsecutiveLiteralAppends`: only strings in the same single or double quotes, without a `\` or, in double quotes, a `$`; and `append` only on a StringBuilder or StringBuffer that the file declares or makes
+  - `ConfusingTernary`: not with another `?:` as one of the values
+  - `CouldBeElvis`: only for a local variable or parameter, not in the last statement of a block, whose value a method may return, nor with `@CompileStatic` or `@TypeChecked`
+  - `IfStatementCouldBeTernary`: only where nothing follows it in its block, and only for two strings, two numbers of the same type, two lists or two maps, or one of these and `null`
+  - `InvertedCondition`: only `null == x`, and a string compared with a variable that the file declares as a String. For others `a == b` and `b == a` can call different methods
+  - `InvertedIfElse`: only when both parts are blocks
+  - `TernaryCouldBeElvis`: only for a name, as a call may do something each time
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
@@ -899,7 +927,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 
 A Gradle fix is made only where its report fires, so the wrapper version still decides: a build pinned to a Gradle that still has `testCompile` is left alone, as is a configuration the build declares itself (`configurations { runtime }`, `create('runtime')`, `register('runtime')` and the like in that block).
 
-A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes. A file that needs more keeps the fixes of those 64, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
+A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
 
 `ImplicitReturnStatement` adds the `return` that `UnnecessaryReturnKeyword` removes. While both are on, both report but neither is fixed; the file's other fixes are made.
 
