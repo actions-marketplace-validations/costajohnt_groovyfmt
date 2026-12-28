@@ -8,7 +8,7 @@ use tree_sitter::{Node, Tree, TreeCursor};
 /// A node's kind, field in its parent and depth, in document order (see `shape`).
 pub type Shape = Vec<(u16, Option<u16>, usize)>;
 
-/// Whether `n` lies within one of `skip`.
+/// Whether `n` lies within one of `skip`, which are in order and apart.
 fn skipped(n: Node, skip: &[Range<usize>]) -> bool {
     within(skip, &n.byte_range())
 }

@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 249 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 264 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -214,6 +214,21 @@ These rules have options of their own:
 | ElseBlockBraces | `bracesRequiredForElseIf` | `false` | report `else if` as well, without a fix |
 | UnnecessaryConstructor | `ignoreAnnotations` | `true` | leave out a constructor with an annotation, such as `@Inject` |
 | UnnecessaryIfStatement | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
+| ClassJavadoc | `applyToNonMainClasses` | | look at every class that isn't in another one, not only the one named as its file |
+| ClosureAsLastMethodParameter | `ignoreCallsToMethodNames` | | methods whose calls to leave alone |
+| FieldTypeRequired | `ignoreFieldNames` | | fields to leave alone |
+| MethodParameterTypeRequired | `ignoreMethodParameterNames` | | parameters to leave alone |
+| MethodReturnTypeRequired | `ignoreMethodNames` | | methods to leave alone |
+| MisorderedStaticImports | `comesBefore` | `true` | `false`: static imports go after the others |
+| NoDef | `excludeRegex` | | names to leave alone, when the whole name matches |
+| NoWildcardImports | `ignoreImports` | | leave imports that aren't static alone |
+| NoWildcardImports | `ignoreStaticImports` | | leave static imports alone |
+| VariableTypeRequired | `ignoreVariableNames` | | variables to leave alone |
+| DuplicateNumberLiteral | `ignoreNumbers` | `0,1` | numbers to leave alone, separated by commas |
+| DuplicateNumberLiteral | `duplicateNumberMinimumValue` | `0` | the smallest number to report; 0 for all, those below 0 too |
+| DuplicateStringLiteral | `ignoreStrings` | | strings to leave alone, separated by `ignoreStringsDelimiter`, with the spaces around them |
+| DuplicateStringLiteral | `ignoreStringsDelimiter` | `,` | what separates the strings in `ignoreStrings` |
+| DuplicateStringLiteral | `duplicateStringMinimumLength` | `0` | the fewest characters of a string to report |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -685,6 +700,41 @@ A brace on the wrong line is a lint rule, not a setting of the formatter: format
 - BracesForForLoop goes by the line of the `)`, so a header of several lines isn't reported.
 - With `validateFinally`, the `{` after `finally` goes by finallyOnSameLineAsOpeningBrace alone. CodeNarc also looks at what is set for `catch`.
 
+### Types and conventions
+
+| Rule | Default | Flags |
+|---|---|---|
+| ClassJavadoc | off | a class, interface or trait named as its file, without a Javadoc comment |
+| ClosureAsLastMethodParameter | off | a call with a closure as its last argument, in the parentheses. Fixable |
+| CompileStatic | off | a class, trait or enum without `@CompileStatic`, `@GrailsCompileStatic` or `@CompileDynamic`; not one in another class |
+| FieldTypeRequired | off | a field or property without a type |
+| ImplicitReturnStatement | off | a method with a return type other than `void` or `def` that ends without `return`; not one that ends in an `if`, a loop, a `switch`, a `try`, a `throw` or a `synchronized` block. Fixable |
+| MethodParameterTypeRequired | off | a parameter of a method or constructor without a type |
+| MethodReturnTypeRequired | off | a method without a return type |
+| MisorderedStaticImports | off | a static import after one that isn't static. Fixable |
+| NoDef | off | a variable, field, method or parameter without a type (`def`, `final x`, `static f()`); not a method whose name has a space in it |
+| NoWildcardImports | off | an import of everything in a package or class: `import a.*`, `import static a.B.*` |
+| VariableTypeRequired | off | a local variable without a type |
+
+ClosureAsLastMethodParameter has no fix where there is a comment between the parentheses other than in an argument, where the closure is the only argument of a call that a longer statement starts with (`f({ }).g()`), or before a space in front of the `(`, which `normalize_spacing` removes. ImplicitReturnStatement has none where the last statement can't follow `return`: a call without parentheses (`println x`), a declaration, an `assert`, or one with a label. MisorderedStaticImports moves the static imports above the others (or below, with `comesBefore = false`), each group in the order it was in. It has no fix where an import has an annotation or a comment, shares its line, or has code between it and the next, nor where one name is imported both ways.
+
+Where these differ from CodeNarc on purpose:
+
+- NoDef looks at what has no type, so it finds `final x = 1` and a parameter without `def`, and no `def` in a comment or string.
+- CompileStatic looks at declared classes, not at the script itself.
+- ClosureAsLastMethodParameter looks only at the arguments in the parentheses, not at how the line ends.
+
+### Duplicates
+
+| Rule | Default | Flags |
+|---|---|---|
+| DuplicateListLiteral | off | a list of constants that the file already has; not in a test |
+| DuplicateMapLiteral | off | a map of constants, or named arguments that are, that the file already has; not in a test |
+| DuplicateNumberLiteral | off | a number other than 0 and 1 that the class, or the script, already has; not in a test, an annotation or the value of a static field |
+| DuplicateStringLiteral | off | a string that the class, or the script, already has; not in a test, an annotation or the value of a static field, nor an empty one |
+
+A number is the same however it is written (`99`, `99L`, `0x63`), and so is a string, but for its escapes. As in CodeNarc, what counts is an argument, an operand, an element of a list, the value in a map, and what is assigned or returned with `return`; a map's keys and the two results of `a ? b : c` don't. In an enum, a number with an `L` doesn't count either. With `ignoreStrings`, empty strings are left alone too.
+
 ### Jenkinsfiles
 
 These rules catch what the Declarative Pipeline plugin rejects when a build starts. They check a top-level `pipeline { }` in either of these:
@@ -798,7 +848,9 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 
 A Gradle fix is made only where its report fires, so the wrapper version still decides: a build pinned to a Gradle that still has `testCompile` is left alone, as is a configuration the build declares itself (`configurations { runtime }`, `create('runtime')`, `register('runtime')` and the like in that block).
 
-A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes. A file that needs more keeps the fixes of those 64, and what is left is still reported; run it again to go on.
+A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes. A file that needs more keeps the fixes of those 64, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
+
+`ImplicitReturnStatement` adds the `return` that `UnnecessaryReturnKeyword` removes. While both are on, both report but neither is fixed; the file's other fixes are made.
 
 An import from the file's own package is removed only when the file declares no class of the same name. An `UnnecessaryGroovyImport` is never removed, since it can be what beats a same-named class in the package, which one file can't show.
 
