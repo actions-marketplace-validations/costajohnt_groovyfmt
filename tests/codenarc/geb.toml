@@ -152,9 +152,24 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = false
+UnnecessaryCatchBlock = true
+UnnecessaryConstructor = true
+UnnecessaryDefInFieldDeclaration = true
+UnnecessaryDefInMethodDeclaration = true
+UnnecessaryDefInVariableDeclaration = true
+UnnecessaryElseStatement = true
+UnnecessaryFinalOnPrivateMethod = true
+UnnecessaryIfStatement = true
+UnnecessaryNullCheck = true
+UnnecessaryNullCheckBeforeInstanceOf = true
+UnnecessaryOverridingMethod = true
+UnnecessaryPublicModifier = true
+UnnecessaryReturnKeyword = false
+UnnecessaryTernaryExpression = true
+UnnecessaryTransientModifier = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (133):
+# Enabled in the source, no groovyfmt equivalent yet (119):
 #   AbstractClassName, AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
 #   BlankLineBeforePackage, BlockEndsWithBlankLine, BlockStartsWithBlankLine,
 #   BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
@@ -189,17 +204,11 @@ JUnitLostTest = false
 #   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
 #   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
 #   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
-#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
-#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
-#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
-#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
-#   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryOverridingMethod,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
-#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
-#   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
+#   UnnecessaryCollectCall, UnnecessaryDotClass, UnnecessaryDoubleInstantiation,
+#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
+#   UnnecessarySetter, UnnecessaryStringInstantiation, UnnecessaryToString,
 #   UseCollectMany, UseCollectNested, VariableName, WhileStatementBraces
 
 # Formatting rules groovyfmt's formatter covers (17):

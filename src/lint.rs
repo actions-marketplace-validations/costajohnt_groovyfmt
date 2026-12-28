@@ -107,6 +107,7 @@ const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    unnecessary::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -170,6 +171,7 @@ mod serialization;
 mod spock;
 mod suppress;
 mod themes;
+mod unnecessary;
 mod unused;
 
 pub(crate) use ast::Source;
@@ -256,15 +258,12 @@ pub fn run(
     // and UnusedSuppression, which judges a suppression of a rule that is off too
     let all = cfg.rule_enabled("UnusedSuppression");
     let spock = all || spock::RULES.iter().any(|r| cfg.rule_enabled(r.name));
-    let mut cx = if spock {
+    let cx = if spock {
         projects.spec_base(real)
     } else {
         projects.gradle_context()
     }
-    .with_options(&cfg.options);
-    if !all {
-        cx.themes = themes::On::new(|r| cfg.on(r));
-    }
+    .for_config(cfg);
     let mut vs = lint_opt_in(path, src, compile, &cx)?;
     vs.retain(|v| cfg.rule_enabled(v.rule));
     projects.filter(real, src, &mut vs);
@@ -368,6 +367,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         base.themes,
         base.options,
         &themed,
+        &source,
         &name_leaves,
         &mut v,
     );

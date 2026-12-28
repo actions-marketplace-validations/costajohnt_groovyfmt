@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 188 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 203 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -111,6 +111,8 @@ These rules have options of their own:
 | UnusedMethodParameter | `ignoreClassRegex` | `.*Category` | classes to leave alone, when the whole name matches |
 | UnusedPrivateMethodParameter | `ignoreRegex` | `ignore\|ignored` | parameters to leave alone, when some part of the name matches |
 | BuilderMethodWithSideEffects | `methodNameRegex` | `create.*\|make.*\|build.*` | the names, as a whole, of methods that read as if they returned something |
+| UnnecessaryConstructor | `ignoreAnnotations` | `true` | leave out a constructor with an annotation, such as `@Inject` |
+| UnnecessaryIfStatement | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -400,6 +402,35 @@ Where these differ from CodeNarc on purpose:
 - GStringExpressionWithinString leaves `"\${x}"` alone, where the escape shows that it is meant.
 - LongLiteralWithLowerCaseL sees a literal anywhere, not only at the end of a line.
 
+### Unnecessary code
+
+| Rule | Default | Flags |
+|---|---|---|
+| UnnecessaryCatchBlock | off | a `catch` that only throws what it caught, when every `catch` of the `try` does. Fixable |
+| UnnecessaryConstructor | off | the only constructor of a class when it takes nothing and does nothing, or only calls `super()`; not a private or protected one, nor in a class whose annotations write constructors (`@TupleConstructor`, `@Canonical` and the like). Fixable |
+| UnnecessaryDefInFieldDeclaration | off | `def` on a field that has a type, or is `private`, `protected`, `public`, `static`, `final` or `strictfp`. Fixable |
+| UnnecessaryDefInMethodDeclaration | off | `def` on a constructor, or on a method that has a return type or a modifier such as `private` or `static`; not on one with type parameters. Fixable |
+| UnnecessaryDefInVariableDeclaration | off | `def` on a variable that has a type, or is `final` or the like. Fixable |
+| UnnecessaryElseStatement | off | an `else` when each branch before it always returns |
+| UnnecessaryFinalOnPrivateMethod | off | a method that is both `private` and `final`. Fixable |
+| UnnecessaryIfStatement | off | an `if` that only answers `true` or `false`, or a branch that is only a constant and isn't the last statement of its block. Fixable |
+| UnnecessaryNullCheck | off | a condition `x != null && x.y`, which is `x?.y`; `x.y && x != null`, where `x.y` has already failed for null; and `this` or `super` compared with null. Fixable |
+| UnnecessaryNullCheckBeforeInstanceOf | off | `x != null && x instanceof T`. Fixable |
+| UnnecessaryOverridingMethod | off | a method that only calls the same method of the superclass with the same arguments; not one with an annotation other than `@Override`, a `synchronized` or `final` one, or `clone` |
+| UnnecessaryPublicModifier | off | `public` on a class, a method or a constructor; not on a method with type parameters, nor under `@PackageScope`. Fixable |
+| UnnecessaryReturnKeyword | off | `return` before the value of the last statement of a method or closure, unless the value is a closure. Fixable |
+| UnnecessaryTernaryExpression | off | `x == y ? true : false`, or `?:` with the same value on both sides. Fixable |
+| UnnecessaryTransientModifier | off | a `transient` field in a class that extends and implements nothing, so it isn't Serializable; not in a class with an annotation |
+
+Where these differ from CodeNarc on purpose:
+
+- UnnecessaryReturnKeyword leaves a `return` without a value alone: without it, the method would return the value of the statement before.
+- UnnecessaryPublicModifier leaves a class under `@PackageScope`, and its members, alone: the annotation takes the visibility of whatever isn't marked `public`.
+- UnnecessaryTransientModifier leaves a class alone that extends or implements anything, which may be Serializable by way of another file, and one with an annotation.
+- UnnecessaryConstructor leaves a class alone whose annotations write or read its constructors, and a constructor with a comment in it.
+- UnnecessaryOverridingMethod leaves alone a method with an annotation other than `@Override`, one that is `synchronized` or `final`, and `clone`, which is protected in Object.
+- UnnecessaryNullCheck looks at the conditions of `if`, `while`, `?:`, `!` and `assert`. Elsewhere `x != null && x.y` is `false` for a null `x`, and `x?.y` is null.
+
 ### JUnit tests
 
 | Rule | Default | Flags |
@@ -502,6 +533,13 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - `Groovy24EmptyElement`: the extra comma is removed, with the whitespace back to the comma before it, `foo(a,,b)` becoming `foo(a,b)` (only the comma when a comment is between them). Groovy 2.4 drops the empty element, so the call, list or map is the one 2.4 already compiled, and Groovy 3 and later now accept it. It is fixed only when it is the only empty element in its brackets and no trailing comma follows: Groovy 2.4 rejects `foo(a,,,b)`, `foo(a,,b,,c)` and `[1,,2,]` as well, so code like that compiled nowhere, and it is only reported
 - `UnnecessaryGString` (when turned on): `"text"` becomes `'text'` and `"""text"""` becomes `'''text'''`, the content kept as written. Groovy compiles both to the same String, and its escapes (`\t`, `\"`, a line-ending `\`) mean the same in either. A string holding a `\u` escape is only reported, since Groovy reads `\u0027` as a quote before it reads the string
 - `LongLiteralWithLowerCaseL` (when turned on): the `l` becomes `L`
+- the rules on [unnecessary code](#unnecessary-code) (when turned on): the word or statement is removed, or the condition rewritten, where the code does the same without it on Groovy 2.4 to 5. No fix is offered where a comment would be lost, where it would rewrite a condition of over 1,000 characters, nor in these cases:
+  - `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration` and `UnnecessaryDefInVariableDeclaration`: what is left would start with a type that Groovy could read as a call, `foo bar() { }` in a script. For `def String x` without a value, groovyfmt's own parser can't tell. A `public` that is all that declares a method becomes `def`
+  - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line
+  - `UnnecessaryCatchBlock`: the `try` has no `finally`, and would be left with neither
+  - `UnnecessaryConstructor`: the class is an inner one or has an annotation, or the constructor shares a line with other code or has an annotation or a comment before it
+  - `UnnecessaryIfStatement` and `UnnecessaryTernaryExpression`: the condition isn't a comparison, `&&`, `||` or `!`, so its value may be another than `true` or `false`; or both answers are the same
+  - `UnnecessaryNullCheck`: an argument of the call does more than read a name or a constant, since Groovy before 5 evaluates the arguments of `x?.f(g())` for a null `x` too
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
@@ -531,7 +569,7 @@ As with formatting, each fix is checked before the file is written:
 - its tokens outside the fixed code must be the original's
 - its parse tree outside the fixed code must keep the original's shape, so removing a `;` can't join two statements or turn one into another's body, and a rewritten Gradle statement can't take in its neighbor
 - a removed `UnusedImport`'s name (or alias) must not be left as a name anywhere in the file outside strings, comments and other imports' names
-- linting it must find the original's other violations and nothing new
+- linting it must find the original's other violations and nothing new, of the rules that are on
 
 A file that fails a check is left as it was and listed as `path not fixed: <why>` on stderr. A file that doesn't parse is never fixed. Writes go through the same path as formatting, so symlinks, permissions, owners, hard links and `exclude` are handled the same way. Running it again changes nothing.
 

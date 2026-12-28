@@ -6,7 +6,7 @@
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
 use super::pattern::{Names, Pattern};
-use super::{Rule, Violation, design, general, unused};
+use super::{Rule, Violation, design, general, unnecessary, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -47,7 +47,12 @@ enum Value {
     Text(String),
 }
 
-const PARTS: &[&[RuleOptions]] = &[general::OPTIONS, unused::OPTIONS, design::OPTIONS];
+const PARTS: &[&[RuleOptions]] = &[
+    general::OPTIONS,
+    unused::OPTIONS,
+    design::OPTIONS,
+    unnecessary::OPTIONS,
+];
 
 /// The options of every rule.
 pub const COMMON: &[Opt] = &[
@@ -421,7 +426,7 @@ mod tests {
     /// each with its message.
     fn found(path: &str, src: &str, rule: &str, to: &str) -> Vec<(usize, String)> {
         let cfg = Config::parse(&format!("[lint]\n{rule} = {to}")).unwrap();
-        let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+        let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
         let vs = lint_opt_in(Path::new(path), src, None, &cx).expect("parses");
         let vs = vs.into_iter().filter(|v| v.rule == rule);
         vs.map(|v| (v.line, v.message)).collect()

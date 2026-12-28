@@ -152,9 +152,24 @@ UnusedArray = true
 UnusedObject = false
 VectorIsObsolete = true
 JUnitLostTest = true
+UnnecessaryCatchBlock = true
+UnnecessaryConstructor = { ignoreAnnotations = true }
+UnnecessaryDefInFieldDeclaration = true
+UnnecessaryDefInMethodDeclaration = true
+UnnecessaryDefInVariableDeclaration = true
+UnnecessaryElseStatement = false
+UnnecessaryFinalOnPrivateMethod = true
+UnnecessaryIfStatement = true
+UnnecessaryNullCheck = true
+UnnecessaryNullCheckBeforeInstanceOf = true
+UnnecessaryOverridingMethod = false
+UnnecessaryPublicModifier = true
+UnnecessaryReturnKeyword = true
+UnnecessaryTernaryExpression = true
+UnnecessaryTransientModifier = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (155):
+# Enabled in the source, no groovyfmt equivalent yet (142):
 #   AbstractClassName, AbstractClassWithPublicConstructor, AddEmptyString,
 #   AssignCollectionSort, AssignCollectionUnique, BlankLineBeforePackage,
 #   BlockEndsWithBlankLine, BlockStartsWithBlankLine, BracesForClass, BracesForForLoop,
@@ -190,18 +205,13 @@ JUnitLostTest = true
 #   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
 #   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
-#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
-#   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryPackageReference,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
-#   UnnecessaryReturnKeyword, UnnecessarySafeNavigationOperator, UnnecessarySetter,
-#   UnnecessaryStringInstantiation, UnnecessaryTernaryExpression, UnnecessaryToString,
-#   UnnecessaryTransientModifier, UseAssertEqualsInsteadOfAssertTrue,
+#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryPackageReference, UnnecessaryParenthesesForMethodCallWithClosure,
+#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
+#   UnnecessaryToString, UseAssertEqualsInsteadOfAssertTrue,
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
 #   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, VariableName,
