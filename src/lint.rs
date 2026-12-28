@@ -113,6 +113,8 @@ const PARTS: &[&[Rule]] = &[
     layout::RULES,
     braces::RULES,
     unnecessary::RULES,
+    conventions::RULES,
+    duplicates::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -161,7 +163,9 @@ mod basic;
 mod braces;
 mod calls;
 mod concurrency;
+mod conventions;
 mod design;
+mod duplicates;
 mod elsewhere;
 mod exceptions;
 mod general;
@@ -245,14 +249,30 @@ pub(crate) fn is_layout(rule: &str) -> bool {
     layout::holds(rule) || braces::holds(rule)
 }
 
+/// Whether the fix of another rule can change what `rule` reports, without anything being
+/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first, or
+/// whether a `return` can be added.
+pub(crate) fn depends_on_the_rest(rule: &str) -> bool {
+    is_measure(rule)
+        || is_layout(rule)
+        || duplicates::holds(rule)
+        || matches!(rule, "MisorderedStaticImports" | "ImplicitReturnStatement")
+}
+
 /// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
 /// places in it, for the rules whose fix keeps the code it goes around.
 pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
-    let _ = src;
-    braces::adds_braces(rule).then(|| (Vec::new(), braces::added(&e.with)))
+    if braces::adds_braces(rule) {
+        return Some((Vec::new(), braces::added(&e.with)));
+    }
+    conventions::rewritten(rule, src, e)
 }
 
 type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
+
+/// Pairs of rules of which one asks for what the other reports. While both are on, neither
+/// has a fix, as `fix` would go back and forth between them.
+const OPPOSED: &[[&str; 2]] = &[["ImplicitReturnStatement", "UnnecessaryReturnKeyword"]];
 
 /// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, that the options in
 /// `base` don't leave out, judged without the project's Spock base classes. What `fix` checks
@@ -265,6 +285,11 @@ pub fn lint_opt_in(
 ) -> Result<Vec<Violation>, &'static str> {
     let mut vs = lint_with(path, src, base)?;
     opt_in_fixes(&mut vs, src, compile);
+    if !base.unfixed.is_empty() {
+        for v in vs.iter_mut().filter(|v| base.unfixed.contains(&v.rule)) {
+            v.fix = None;
+        }
+    }
     base.options.scope(path, src, &mut vs);
     // whatever the config and the file say of the rule's reports: a run that misses some must
     // not look like one that found none
@@ -425,6 +450,12 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         if base.themes.any(themes::BRACES) {
             braces::check(base.options, &lines, &about, &mut v);
         }
+    }
+    if base.themes.any(themes::CONVENTIONS) {
+        conventions::check(path, src, base.options, &nodes, &about, &mut v);
+    }
+    if base.themes.any(themes::DUPLICATES) && !themes::is_test_file(path) {
+        duplicates::check(src, base.themes, base.options, &nodes, &about, &mut v);
     }
     themes::check(
         path,
@@ -1231,7 +1262,7 @@ mod tests {
     #[test]
     fn columns_count_characters_not_bytes() {
         // `é` is two bytes; the `;` is the 12th character but the 13th byte
-        let v = lint("def s = 'é';\n").expect("parses");
+        let v = unthemed("def s = 'é';\n");
         assert_eq!(
             (v[0].rule, v[0].line, v[0].col, v[0].end_line, v[0].end_col),
             ("UnnecessarySemicolon", 1, 12, 1, 13)
@@ -1442,7 +1473,9 @@ mod tests {
             let path = match &r.name[..r.name.len().min(6)] {
                 "Jenkin" => "Jenkinsfile",
                 "Gradle" => "build.gradle",
-                _ if themes::NOT_IN_TESTS.contains(&r.name) => "Example.groovy",
+                _ if r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name) => {
+                    "Example.groovy"
+                }
                 _ => "MathSpec.groovy",
             };
             let with = options::with_example(r.name);

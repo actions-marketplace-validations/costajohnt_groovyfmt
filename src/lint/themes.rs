@@ -6,8 +6,9 @@
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, braces, calls, concurrency, design, exceptions, generic, import_has,
-    import_name, junit, layout, logging, naming, security, serialization, sizes, unnecessary,
+    Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
+    generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
+    sizes, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -31,6 +32,8 @@ pub(super) const PARTS: &[&[Rule]] = &[
     layout::RULES,
     braces::RULES,
     unnecessary::RULES,
+    conventions::RULES,
+    duplicates::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -188,6 +191,9 @@ const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// than the file's first lines.
 pub(super) const LAYOUT: On = On::theme(layout::RULES);
 pub(super) const BRACES: On = On::theme(braces::RULES);
+/// The rules of `conventions`, which have a pass of their own too.
+pub(super) const CONVENTIONS: On = On::theme(conventions::RULES);
+pub(super) const DUPLICATES: On = On::theme(duplicates::RULES);
 pub(super) const LAYOUT_NODES: On = On::of(&[
     "BlockEndsWithBlankLine",
     "BlockStartsWithBlankLine",
@@ -209,6 +215,18 @@ const NEED_MORE: On = RETURNS
         "LongLiteralWithLowerCaseL",
     ]));
 
+/// Whether the file is one CodeNarc takes for a test by its name.
+pub(super) fn is_test_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|f| f.to_str())
+        .and_then(|f| f.strip_suffix(".groovy"))
+        .is_some_and(|f| {
+            ["Spec", "Test", "Tests", "TestCase"]
+                .iter()
+                .any(|e| f.ends_with(e))
+        })
+}
+
 /// Rules that leave out `*Test.groovy`, `*Spec.groovy` and the like: the ones CodeNarc
 /// doesn't run there, and those whose code is right in a test.
 #[cfg(test)]
@@ -219,6 +237,10 @@ pub(super) const NOT_IN_TESTS: &[&str] = &[
     "StaticDateFormatField",
     "StaticSimpleDateFormatField",
     "UnnecessaryCollectionCall",
+    "DuplicateListLiteral",
+    "DuplicateMapLiteral",
+    "DuplicateNumberLiteral",
+    "DuplicateStringLiteral",
 ];
 
 /// The node kinds `check` looks at.
@@ -695,17 +717,8 @@ impl<'t> Cx<'t, '_> {
         })
     }
 
-    /// Whether the file is one CodeNarc takes for a test by its name.
     pub fn in_test_file(&self) -> bool {
-        self.path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .and_then(|f| f.strip_suffix(".groovy"))
-            .is_some_and(|f| {
-                ["Spec", "Test", "Tests", "TestCase"]
-                    .iter()
-                    .any(|e| f.ends_with(e))
-            })
+        is_test_file(self.path)
     }
 
     /// Whether `t`, a type as written, is the JDK class `package.name`: by its full name, or

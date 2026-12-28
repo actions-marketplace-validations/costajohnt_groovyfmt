@@ -155,6 +155,9 @@ pub struct Context<'a> {
     pub(super) themes: super::themes::On,
     /// What the config tells the rules.
     pub(super) options: &'a Options,
+    /// The rules that are on together with one that asks for the opposite (`OPPOSED`), whose
+    /// fixes would undo each other: they report without a fix.
+    pub(super) unfixed: Vec<&'static str>,
     /// Rules that `is_off` counts as off too.
     left_out: Vec<&'static str>,
 }
@@ -168,6 +171,7 @@ impl<'a> Context<'a> {
             gradle: None,
             themes: super::themes::On::ALL,
             options: &options::NONE,
+            unfixed: Vec::new(),
             left_out: Vec::new(),
         }
     }
@@ -183,6 +187,12 @@ impl<'a> Context<'a> {
             } else {
                 super::themes::On::new(|r| cfg.on(r))
             },
+            unfixed: super::OPPOSED
+                .iter()
+                .filter(|pair| pair.iter().all(|r| cfg.rule_enabled(r)))
+                .flatten()
+                .copied()
+                .collect(),
             ..self
         }
     }
@@ -194,20 +204,23 @@ impl<'a> Context<'a> {
     }
 
     /// The same for fixing a file, with the `options` and the rules to leave out from
-    /// `Options::for_fixing`. Those have no fix, and neither have the rules on sizes and texts,
-    /// which `fix` doesn't compare: their patterns would be paid for in every lint.
+    /// `Options::for_fixing`. Those have no fix, and neither have the others that go, which
+    /// `fix` doesn't compare (`depends_on_the_rest`): they would be paid for in every lint.
     pub(crate) fn for_fixing<'b>(
         &'b self,
         (options, left_out): &'b (Options, Vec<&'static str>),
     ) -> Context<'b> {
         let on = |r: &Rule| {
-            !self.is_off(r.name) && !super::is_measure(r.name) && !left_out.contains(&r.name)
+            !self.is_off(r.name)
+                && (r.fixable || !super::depends_on_the_rest(r.name))
+                && !left_out.contains(&r.name)
         };
         Context {
             spec_base: Box::new(|name| (self.spec_base)(name)),
             gradle: self.gradle,
             themes: super::themes::On::new(on),
             options,
+            unfixed: self.unfixed.clone(),
             left_out: left_out.clone(),
         }
     }

@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn codenarc_comments() {
-        let src = "// codenarc-disable UnusedImport, NoDef\nimport a.B\n// codenarc-enable UnusedImport, NoDef\nimport a.C\nx = 1; /* codenarc-disable-line */\n/* codenarc-disable */\ny = 2;\n/* codenarc-enable */\nz = 3;\n";
+        let src = "// codenarc-disable UnusedImport, Println\nimport a.B\n// codenarc-enable UnusedImport, Println\nimport a.C\nx = 1; /* codenarc-disable-line */\n/* codenarc-disable */\ny = 2;\n/* codenarc-enable */\nz = 3;\n";
         assert_eq!(
             rules(src),
             vec![("UnusedImport", 4), ("UnnecessarySemicolon", 9)]
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn unused_suppressions() {
         let src = "// groovyfmt-ignore\nprintln 1\nprintln 2 // groovyfmt-ignore UnusedImport, NoSuchRule\n// codenarc-disable-line UnusedImport, Println\n@SuppressWarnings(['unchecked', 'UnusedPrivateField'])\nclass A { }\n@SuppressWarnings('all')\nclass B { }\n";
-        let v = lint(src).unwrap();
+        let v = crate::lint::themes::tests::unthemed(src);
         let got: Vec<_> = v.iter().map(|v| (v.rule, v.line)).collect();
         assert_eq!(
             got,
