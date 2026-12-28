@@ -22,7 +22,7 @@ use crate::walk::par_map;
 use crate::{MAX_FILE_BYTES, lint, nav, syntax};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -440,6 +440,8 @@ struct Server {
     projects: lint::Projects,
     /// Each baseline file, with its `Stamp` when read: parsed again only when it changed
     baselines: RefCell<HashMap<PathBuf, (lint::Stamp, Arc<Baseline>)>>,
+    /// What the client was told of configurations for npm-groovy-lint, each once
+    told: RefCell<HashSet<String>>,
     /// The client asks for a code action's edit when the user picks it (`codeAction/resolve`)
     resolves: bool,
 }
@@ -466,6 +468,7 @@ impl Server {
             utf8: false,
             docs: HashMap::new(),
             baselines: RefCell::default(),
+            told: RefCell::default(),
             resolves: false,
         }
     }
@@ -546,7 +549,11 @@ impl Server {
                 js(message)
             )
         };
-        let ds: Vec<String> = match self.setup(doc) {
+        let setup = self.setup(doc);
+        if let Setup::Cfg(cfg) = &setup {
+            self.tell(cfg);
+        }
+        let ds: Vec<String> = match setup {
             Setup::Off => Vec::new(),
             Setup::Broken(e) => vec![diag(0, 0, 1, "config", &e)],
             Setup::Cfg(cfg) => match (&*self.found(doc, &cfg), self.baseline_of(doc, &cfg)) {
@@ -588,6 +595,24 @@ impl Server {
             },
         };
         self.notify_diagnostics(uri, doc.version.as_deref(), &ds.join(","));
+    }
+
+    /// What a run on the command line says of `cfg` on stderr: a message to show when the
+    /// configuration isn't read at all, else one for the log.
+    fn tell(&self, cfg: &Config) {
+        let Some(n) = &cfg.notice else {
+            return;
+        };
+        if self.told.borrow_mut().insert(n.clone()) {
+            let (method, kind) = match cfg.file {
+                None => ("showMessage", 2),
+                Some(_) => ("logMessage", 3),
+            };
+            send(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"window/{method}\",\"params\":{{\"type\":{kind},\"message\":{}}}}}",
+                js(&format!("groovyfmt: {n}"))
+            ));
+        }
     }
 
     fn notify_diagnostics(&self, uri: &str, version: Option<&str>, diagnostics: &str) {

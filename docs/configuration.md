@@ -37,7 +37,7 @@ Unknown keys, unknown presets, unknown options of a rule, and rule names within 
 $ groovyfmt --import-codenarc config/codenarc/codenarc.groovy > .groovyfmt.toml
 ```
 
-Formatter settings that cover some of CodeNarc's formatting rules (`indent`, `normalize_spacing`) are suggested as comments above `[lint]`, since they change how files are formatted. [Lint](lint.md#migrating-from-codenarc) describes what it reads and reports.
+`indent` is set from the `spacesPerIndentLevel` of the Indentation rule, when that is a whole number from 1 to 16. `normalize_spacing`, which covers the rules on spaces, is suggested as a comment, since it changes how files are formatted. [Lint](lint.md#migrating-from-codenarc) describes what it reads and reports.
 
 ## Which config applies
 
@@ -47,10 +47,30 @@ Each file is governed by the nearest `.groovyfmt.toml` or `groovyfmt.toml` found
 - One run from a repository root formats a subproject with its own config by that config.
 - A nested config replaces its parent's completely. Nothing is merged, so repeat any settings the subproject should keep.
 - The walk doesn't stop at the repository root. A config in a directory above the checkout (a shared workspace directory, a home directory) applies too. `-v` shows which one is used.
-- Files with no config above them use the defaults.
-- `--config <file>` skips discovery and applies that one file to everything.
+- Files with no config above them use [npm-groovy-lint's configuration](#npm-groovy-lints-configuration) if there is one, else the defaults.
+- `--config <file>` skips discovery and applies that one file to everything. It takes a `.groovylintrc.json` too.
 - `--indent` overrides the indent of whichever config applies.
 - `--rules`, and `--stdin` without `--stdin-filepath`, use the config for the current directory.
+
+## npm-groovy-lint's configuration
+
+A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other config: groovyfmt reads that file, as if `--import-codenarc` had converted it. Its `rules`, severities, options and `extends` presets apply, the rulesets in `codenarcRulesets`, and the indentation. `LineLength` stays a lint rule: it doesn't make the formatter wrap lines.
+
+- A `.groovyfmt.toml` or `groovyfmt.toml` in the file's directory, or in any directory above it, always wins, even over a `.groovylintrc.json` that is nearer. An empty `.groovyfmt.toml` gives groovyfmt's defaults.
+- Without one, the nearest directory with a file that npm-groovy-lint would use counts. In one directory these names are tried in this order: `.groovylintrc.json`, `.groovylintrc.js`, `.groovylintrc.cjs`, `.groovylintrc.yml`, `.groovylintrc.yaml`, `.groovylintrc`, and `package.json` if it has a `groovylintConfig`.
+
+| in a directory | in its parent | the directory's files use |
+|---|---|---|
+| `.groovylintrc.json` | `.groovyfmt.toml` | `.groovyfmt.toml` |
+| `.groovyfmt.toml` | `.groovylintrc.json` | `.groovyfmt.toml` |
+| `.groovylintrc.json` | `.groovylintrc.json` | their own |
+| both | anything | `.groovyfmt.toml` |
+
+- Only the JSON forms are read. A `.js` or `.cjs` file is code, which groovyfmt doesn't run. For one of those, or a YAML one, the defaults apply, and a warning on stderr names the file. With `--strict` it is an error. Convert it to `.groovylintrc.json`, or write a `.groovyfmt.toml`.
+- What groovyfmt can't do doesn't fail the run. After the results, `--lint` prints one line on stderr for each such file, with how many of its rules and settings aren't used: rules groovyfmt doesn't have or that need type information, and those on spaces, which only `normalize_spacing` covers. `groovyfmt --import-codenarc .groovylintrc.json` lists them all.
+- An `extends` that isn't one of npm-groovy-lint's presets, or a ruleset that can't be read, leaves out all of its rules. That line is then a warning, and with `--strict` an error.
+- A file that isn't valid JSON, or is over 1 MiB, is an error. A symlink must point inside the repository, and rulesets are read only from inside the file's directory ([limits](lint.md#limits)). Nothing is fetched.
+- groovyfmt's own rules, on Gradle, Jenkins and Spock for example, keep their defaults, and any violation fails the run. To change either, convert the file to a `.groovyfmt.toml`.
 
 ## exclude
 

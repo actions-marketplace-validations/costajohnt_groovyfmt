@@ -4373,6 +4373,257 @@ fn import_codenarc_real_configs() {
     }
 }
 
+/// A `.groovylintrc.json` that turns two rules on, and some that groovyfmt doesn't use.
+const NPM: &str = r#"{ // as npm-groovy-lint has it
+  "extends": "recommended-jenkinsfile",
+  "rules": {
+    "UnnecessarySemicolon": "error",
+    "imports.UnusedImport": { "enabled": false },
+    "formatting.Indentation": { "spacesPerIndentLevel": 2 }
+  }
+}"#;
+
+#[test]
+fn npm_groovy_lints_configuration_is_read() {
+    let d = Dir::new("npm-config");
+    d.write(".groovylintrc.json", NPM);
+    let src = "import a.B\nif (x) {\n    f();\n}\n";
+    d.write("A.groovy", src);
+    d.write("sub/B.groovy", src);
+    let found = "A.groovy:3:8: UnnecessarySemicolon: Semicolons as line endings can be removed safely (error) (fixable)";
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!(o.status.code(), Some(1));
+    let lines = format!("{found}\nsub/{}\n", found.replace("A.g", "B.g"));
+    assert_eq!(stdout(&o), lines);
+    // one line for the file, whatever the number of sources, after everything else
+    let err = stderr(&o);
+    let last = err.lines().last().unwrap();
+    assert!(
+        last.starts_with("groovyfmt: .groovylintrc.json: ") && last.contains(" of its rules"),
+        "{err}"
+    );
+    assert!(
+        last.ends_with("not used; `groovyfmt --import-codenarc .groovylintrc.json` lists them"),
+        "{err}"
+    );
+    assert_eq!(err.matches("not used").count(), 1, "{err}");
+    // never in what a program reads
+    for format in ["json", "sarif", "checkstyle", "github"] {
+        let o = run(&d.0, &["--lint", "--output-format", format], None);
+        assert!(!stdout(&o).contains("not used"), "{format}");
+        assert_eq!(stderr(&o).matches("not used").count(), 1, "{format}");
+    }
+    // stdin, and the same file named with --config
+    let o = run(&d.0, &["--lint", "--stdin"], Some(src));
+    assert!(stdout(&o).contains(":3:8: UnnecessarySemicolon"));
+    assert_eq!(stderr(&o).matches("not used").count(), 1);
+    let o = run(
+        &d.0,
+        &["--lint", "--config", ".groovylintrc.json", "A.groovy"],
+        None,
+    );
+    assert_eq!(stdout(&o), format!("{found}\n"));
+    // the indentation is the formatter's, and --indent wins; formatting says nothing of rules
+    let o = run(&d.0, &["--stdin"], Some("if (x) {\nf()\n}\n"));
+    assert_eq!(
+        (stdout(&o), stderr(&o)),
+        ("if (x) {\n  f()\n}\n".into(), String::new())
+    );
+    let o = run(
+        &d.0,
+        &["--stdin", "--indent", "3"],
+        Some("if (x) {\nf()\n}\n"),
+    );
+    assert_eq!(stdout(&o), "if (x) {\n   f()\n}\n");
+    // converting it gives the same
+    let toml = stdout(&run(
+        &d.0,
+        &["--import-codenarc", ".groovylintrc.json"],
+        None,
+    ));
+    assert!(toml.contains("\nindent = 2\n"), "{toml}");
+    d.write("x.toml", &toml);
+    let o = run(&d.0, &["--lint", "--config", "x.toml"], None);
+    assert_eq!((stdout(&o), stderr(&o).lines().count()), (lines, 1));
+}
+
+#[test]
+fn groovyfmts_own_config_wins_over_npm_groovy_lints() {
+    let d = Dir::new("npm-config-order");
+    let src = "import a.B\nf();\n";
+    for dir in ["", "own/", "own/deep/", "npm/"] {
+        d.write(&format!("{dir}A.groovy"), src);
+    }
+    d.write(".groovylintrc.json", NPM);
+    d.write("own/.groovyfmt.toml", "");
+    d.write("own/deep/.groovylintrc.json", NPM);
+    // the first name counts in a directory, and a package.json only with the key
+    d.write(
+        "npm/.groovylintrc.json",
+        "{\"rules\": {\"UnusedImport\": \"info\"}}",
+    );
+    d.write("npm/.groovylintrc.js", "module.exports = {}\n");
+    d.write("npm/deep/A.groovy", src);
+    d.write("npm/deep/package.json", "{\"name\": \"x\"}");
+    let lint = |args: &[&str]| {
+        let o = run(&d.0, &[&["--lint"], args].concat(), None);
+        let rules = |l: &str| Some(l.split(": ").take(2).collect::<Vec<_>>().join(" "));
+        stdout(&o).lines().filter_map(rules).collect::<Vec<_>>()
+    };
+    let want = [
+        "A.groovy:2:4 UnnecessarySemicolon",
+        "npm/A.groovy:1:1 UnusedImport",
+        "npm/deep/A.groovy:1:1 UnusedImport",
+        // an empty config file: the defaults, for the directories below it too
+        "own/A.groovy:1:1 UnusedImport",
+        "own/A.groovy:2:4 UnnecessarySemicolon",
+        "own/deep/A.groovy:1:1 UnusedImport",
+        "own/deep/A.groovy:2:4 UnnecessarySemicolon",
+    ];
+    assert_eq!(lint(&[]), want);
+    // the same for files named one by one
+    let named = ["A.groovy", "npm/A.groovy", "npm/deep/A.groovy"];
+    assert_eq!(lint(&named), want[..3]);
+    assert_eq!(lint(&["own/A.groovy", "own/deep/A.groovy"]), want[3..]);
+    d.write(
+        "npm/deep/package.json",
+        "{\"groovylintConfig\": {\"rules\": {\"UnnecessarySemicolon\": \"info\"}}}",
+    );
+    assert_eq!(
+        lint(&["npm/deep"]),
+        ["npm/deep/A.groovy:2:4 UnnecessarySemicolon"]
+    );
+    // one of our own at the top governs everything
+    d.write("groovyfmt.toml", "[lint]\nUnusedImport = false\n");
+    assert_eq!(lint(&["npm"]).len(), 2);
+    let o = run(&d.0, &["--lint"], None);
+    assert!(!stderr(&o).contains("groovylintrc"), "{}", stderr(&o));
+}
+
+#[test]
+fn npm_groovy_lints_configurations_that_are_not_read() {
+    let d = Dir::new("npm-config-unread");
+    d.write("A.groovy", "f();\n");
+    for (name, why) in [
+        (".groovylintrc.js", "as groovyfmt doesn't run JavaScript"),
+        (".groovylintrc.cjs", "as groovyfmt doesn't run JavaScript"),
+        (".groovylintrc.yml", "as groovyfmt reads only the JSON form"),
+        (".groovylintrc", "as groovyfmt reads only the JSON form"),
+    ] {
+        let f = d.write(name, "throw 1\n");
+        let warning = format!(
+            "groovyfmt: warning: {name} is not read, {why}: the rules and the indentation are groovyfmt's defaults, not the project's. Convert it once to .groovylintrc.json, or write a .groovyfmt.toml (an empty one keeps the defaults)."
+        );
+        for args in [&["--lint"][..], &["--check"]] {
+            let o = run(&d.0, args, None);
+            assert_eq!(o.status.code(), Some(i32::from(args[0] == "--lint")));
+            let shown = stderr(&o);
+            assert_eq!(shown.lines().last(), Some(&*warning), "{name}");
+            assert_eq!(shown.matches("is not read").count(), 1);
+        }
+        let o = run(&d.0, &["--lint", "--strict"], None);
+        assert_eq!((o.status.code(), stdout(&o)), (Some(2), String::new()));
+        assert!(stderr(&o).contains("is not read"), "{}", stderr(&o));
+        let o = run(&d.0, &["--lint", "--config", name], None);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(stderr(&o).contains(&format!("not read, {why}")));
+        std::fs::remove_file(f).unwrap();
+    }
+    // one that is broken is an error, as our own is
+    for (bad, why) in [
+        ("{\"rules\": {", "at byte"),
+        ("[]", "not a JSON object"),
+        (&"[".repeat(100_000), "nesting too deep"),
+    ] {
+        d.write(".groovylintrc.json", bad);
+        for args in [&["--lint"][..], &["--check"]] {
+            let o = run(&d.0, args, None);
+            assert_eq!((o.status.code(), stdout(&o)), (Some(2), String::new()));
+            assert!(stderr(&o).contains(why), "{}", stderr(&o));
+        }
+    }
+    // sets of rules that aren't there: said as a warning, and an error with --strict
+    for (text, why) in [
+        (
+            "{\"extends\": \"mine\"}",
+            "extends mine: not an npm-groovy-lint",
+        ),
+        (
+            "{\"codenarcRulesets\": \"../x.groovy\"}",
+            "../x.groovy: not",
+        ),
+        (
+            "{\"codenarcRulesets\": \"https://a.b/x.groovy\"}",
+            "x.groovy: not read, only local files are",
+        ),
+    ] {
+        d.write(".groovylintrc.json", text);
+        let err = stderr(&run(&d.0, &["--lint"], None));
+        let start = err.lines().last().unwrap_or("");
+        assert!(start.starts_with("groovyfmt: warning: "), "{err}");
+        assert!(
+            start.contains("rules are missing") && start.contains(why),
+            "{err}"
+        );
+        let o = run(&d.0, &["--lint", "--strict"], None);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    }
+    // an indentation that `indent` can't take is a setting that isn't used
+    for (n, indent) in [
+        ("2", 2),
+        ("\"2\"", 2),
+        ("0", 4),
+        ("17", 4),
+        ("2.0", 4),
+        ("-2", 4),
+        ("\"02\"", 4),
+        ("[2]", 4),
+        ("true", 4),
+    ] {
+        d.write(
+            ".groovylintrc.json",
+            &format!("{{\"rules\": {{\"Indentation\": {{\"spacesPerIndentLevel\": {n}}}}}}}"),
+        );
+        let o = run(&d.0, &["--stdin"], Some("if (x) {\nf()\n}\n"));
+        let want = format!("if (x) {{\n{}f()\n}}\n", " ".repeat(indent));
+        assert_eq!(stdout(&o), want, "{n}");
+        let err = stderr(&run(&d.0, &["--lint"], None));
+        assert_eq!(err.contains("1 of its settings"), indent == 4, "{n}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn npm_groovy_lints_configuration_stays_in_the_project() {
+    use std::os::unix::fs::symlink;
+    let out = Dir::new("npm-config-outside");
+    out.write("secret.json", "{\"rules\": {\"UnusedImport\": \"error\"}}");
+    out.write("rules.groovy", "ruleset {\n    UnusedImport\n}\n");
+    let d = Dir::new("npm-config-links");
+    d.write("A.groovy", "import a.B\n");
+    let conf = d.0.join(".groovylintrc.json");
+    symlink(out.0.join("secret.json"), &conf).unwrap();
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!((o.status.code(), stdout(&o)), (Some(2), String::new()));
+    assert!(stderr(&o).contains("must point inside the repository"));
+    std::fs::remove_file(&conf).unwrap();
+    // a ruleset it names
+    symlink(out.0.join("rules.groovy"), d.0.join("rules.groovy")).unwrap();
+    d.write(
+        ".groovylintrc.json",
+        "{\"codenarcRulesets\": \"rules.groovy\"}",
+    );
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert_eq!(stdout(&o), "");
+    let err = stderr(&o);
+    assert!(err.contains("outside the input file's directory"), "{err}");
+    // one inside is read
+    std::fs::remove_file(d.0.join("rules.groovy")).unwrap();
+    d.write("rules.groovy", "ruleset {\n    UnusedImport\n}\n");
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert!(stdout(&o).contains("UnusedImport"), "{}", stderr(&o));
+}
+
 #[test]
 fn import_codenarc_arguments_and_exit_status() {
     let d = Dir::new("import-codenarc");

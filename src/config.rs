@@ -24,6 +24,7 @@
 //! gradle_compile_replacement = "implementation" # or "api": lets --fix replace `compile`
 //! ```
 
+use crate::codenarc;
 use crate::format::Style;
 use crate::lint::options::{Options, repeats};
 use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
@@ -87,6 +88,9 @@ pub struct Config {
     /// What `--fix` replaces a removed `compile` dependency with, `implementation` or
     /// `api`; without it, that report isn't fixed (only the build's author knows which).
     pub gradle_compile_replacement: Option<String>,
+    /// What a run says of a configuration for npm-groovy-lint: what it leaves out of `file`,
+    /// or, without a `file`, that there is one it doesn't read.
+    pub notice: Option<String>,
 }
 
 impl Config {
@@ -324,9 +328,53 @@ impl Config {
         Ok((cfg, ignored))
     }
 
-    /// The config file at `path`, of at most `MAX_FILE_BYTES`. An ignored
-    /// `[lint]` name (`parse_noting`) is a warning on stderr, once per file and name.
+    /// The config file at `path`: groovyfmt's own, or by its name one for npm-groovy-lint,
+    /// which is as if `--import-codenarc` had converted it.
     pub fn load(path: &Path) -> Result<Config, String> {
+        let mut cfg = if codenarc::for_npm(path) {
+            let im = codenarc::import(&[path.to_path_buf()])?;
+            let name = shown(path);
+            // the text is made from the rules' own tables, so this is not the file's fault
+            let mut cfg = Config::parse(&im.toml()).map_err(|e| format!("{name}: {e}"))?;
+            if let Some(why) = im.lost().filter(|_| STRICT.load(Ordering::Relaxed)) {
+                return Err(format!("{name}: rules are missing ({why})"));
+            }
+            let level = im.lost().map_or("", |_| "warning: ");
+            cfg.notice = im.unused().map(|left| {
+                let file = shell_word(&name);
+                format!("{level}{name}: {left}; `groovyfmt --import-codenarc {file}` lists them")
+            });
+            cfg
+        } else {
+            Config::load_own(path)?
+        };
+        let abs = normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        cfg.root = abs.parent().map(Path::to_path_buf).unwrap_or_default();
+        cfg.file = Some(path.to_path_buf());
+        cfg.baseline = cfg.baseline.map(|b| cfg.root.join(b));
+        Ok(cfg)
+    }
+
+    /// The defaults, for a configuration at `path` that isn't read, and why. With `--strict`
+    /// that is an error.
+    fn unread(path: &Path, why: &str) -> Result<Config, String> {
+        let name = shown(path);
+        let what = format!("{name} is not read, {why}");
+        let instead = "Convert it once to .groovylintrc.json, or write a .groovyfmt.toml";
+        if STRICT.load(Ordering::Relaxed) {
+            return Err(format!("{what}. {instead}."));
+        }
+        Ok(Config {
+            notice: Some(format!(
+                "warning: {what}: the rules and the indentation are groovyfmt's defaults, not the project's. {instead} (an empty one keeps the defaults)."
+            )),
+            ..Config::default()
+        })
+    }
+
+    /// The `.groovyfmt.toml` at `path`, of at most `MAX_FILE_BYTES`. An ignored
+    /// `[lint]` name (`parse_noting`) is a warning on stderr, once per file and name.
+    fn load_own(path: &Path) -> Result<Config, String> {
         let name = crate::display_path(path);
         let err = |e: &dyn std::fmt::Display| format!("{name}: {e}");
         // no regular-file check: `--config <(...)` is a FIFO; discovery takes only files
@@ -339,7 +387,7 @@ impl Config {
             return Err(err(&"config file is too large (over 10 MB)"));
         }
         let text = String::from_utf8(bytes).map_err(|_| err(&"not UTF-8"))?;
-        let (mut cfg, ignored) = Config::parse_noting(&text).map_err(|e| err(&e))?;
+        let (cfg, ignored) = Config::parse_noting(&text).map_err(|e| err(&e))?;
         // the LSP server reads the config again for each request: say it once
         static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -353,10 +401,6 @@ impl Config {
                 warned.push(w);
             }
         }
-        let abs = normalize(&std::env::current_dir().unwrap_or_default().join(path));
-        cfg.root = abs.parent().map(Path::to_path_buf).unwrap_or_default();
-        cfg.file = Some(path.to_path_buf());
-        cfg.baseline = cfg.baseline.map(|b| cfg.root.join(b));
         Ok(cfg)
     }
 
@@ -383,6 +427,22 @@ impl Config {
             (1..=segs.len()).any(|n| glob(&pat, &segs[..n]))
         })
     }
+}
+
+/// `name` as a word of a command to copy: a directory can have any name in a pull request.
+pub fn shell_word(name: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "_./-:".contains(c);
+    if !name.starts_with('-') && name.chars().all(plain) {
+        return name.into();
+    }
+    format!("'{}'", name.replace('\'', "'\\''"))
+}
+
+/// `path` as a notice names it: from the working directory if it is in there, as discovery's
+/// are absolute.
+fn shown(path: &Path) -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    crate::printable(&crate::display_path(path.strip_prefix(cwd).unwrap_or(path)))
 }
 
 /// Reads a table of options for `rule` into `options`, and says which severity it sets.
@@ -532,7 +592,8 @@ fn wildcard<P, S>(
 }
 
 /// The config governing each path, found once per directory: `fixed` for every path if
-/// set, else the nearest config file at or above the path's directory, else the defaults.
+/// set, else the nearest config file at or above the path's directory, else the nearest one
+/// for npm-groovy-lint (`codenarc::NPM_NAMES`), else the defaults.
 /// `indent` (`--indent`) overrides whichever applies. Paths are resolved lexically against
 /// the working directory, as typed, like `--stdin-filepath`.
 pub struct Resolver {
@@ -542,6 +603,8 @@ pub struct Resolver {
     defaults: Arc<Config>,
     /// The nearest config file at or above each directory looked at.
     found: HashMap<PathBuf, Option<PathBuf>>,
+    /// The same for the configurations of npm-groovy-lint.
+    found_npm: HashMap<PathBuf, Option<PathBuf>>,
     /// Each config file read, by path.
     loaded: HashMap<PathBuf, Arc<Config>>,
 }
@@ -554,6 +617,7 @@ impl Resolver {
             fixed: None,
             defaults: Arc::default(),
             found: HashMap::new(),
+            found_npm: HashMap::new(),
             loaded: HashMap::new(),
         };
         r.fixed = fixed.map(|c| r.finish(c));
@@ -578,6 +642,7 @@ impl Resolver {
         // (config file, the deepest path it decides), nearest first
         let mut chain = Vec::new();
         let (mut dir, mut target) = (abs.parent().map(Path::to_path_buf), abs.clone());
+        // one for npm-groovy-lint has no excludes
         while let Some(file) = dir.and_then(|d| self.find(&d)) {
             let root = file.parent().map(Path::to_path_buf).unwrap_or_default();
             dir = root.parent().map(Path::to_path_buf);
@@ -611,7 +676,7 @@ impl Resolver {
         if let Some(c) = &self.fixed {
             return Ok(c.clone());
         }
-        match self.find(dir) {
+        match self.find(dir).or_else(|| self.find_npm(dir)) {
             Some(file) => self.load(&file),
             None => Ok(self.defaults.clone()),
         }
@@ -631,12 +696,26 @@ impl Resolver {
         found
     }
 
+    fn find_npm(&mut self, dir: &Path) -> Option<PathBuf> {
+        if let Some(found) = self.found_npm.get(dir) {
+            return found.clone();
+        }
+        let found =
+            codenarc::npm_file(dir).or_else(|| dir.parent().and_then(|up| self.find_npm(up)));
+        self.found_npm.insert(dir.to_path_buf(), found.clone());
+        found
+    }
+
     fn load(&mut self, file: &Path) -> Result<Arc<Config>, String> {
         if let Some(c) = self.loaded.get(file) {
             return Ok(c.clone());
         }
         linked_inside(file)?;
-        let cfg = self.finish(Config::load(file)?);
+        let cfg = match codenarc::unread(file) {
+            Some(why) => Config::unread(file, why),
+            None => Config::load(file),
+        };
+        let cfg = self.finish(cfg?);
         self.loaded.insert(file.to_path_buf(), cfg.clone());
         Ok(cfg)
     }

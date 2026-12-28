@@ -1,6 +1,7 @@
 //! The files a run processes: the directory walk, each file's config, and running work
 //! over them on all cores.
 
+use crate::codenarc::NPM_NAMES;
 use crate::config::{self, Config, Resolver};
 use crate::display_path;
 use crate::output::{die, shown};
@@ -99,7 +100,8 @@ pub fn entries(dir: &Path) -> std::io::Result<Vec<(PathBuf, FileType)>> {
 }
 
 /// The config governing the files directly in `dir`, whose `entries` these are: without a
-/// config file of its own, `cfg`, the one that governs its parent.
+/// config file of its own, groovyfmt's or npm-groovy-lint's, `cfg`, the one that governs its
+/// parent.
 pub fn governing(
     entries: &[(PathBuf, FileType)],
     dir: &Path,
@@ -107,8 +109,12 @@ pub fn governing(
     res: &mut Resolver,
 ) -> Result<Arc<Config>, String> {
     let named = |(e, _): &(PathBuf, FileType)| {
-        e.file_name()
-            .is_some_and(|n| config::FILE_NAMES.iter().any(|c| n == *c))
+        let Some(n) = e.file_name() else {
+            return false;
+        };
+        // a look at the first letter: this runs for every file there is
+        matches!(n.as_encoded_bytes().first(), Some(b'.' | b'g' | b'p'))
+            && config::FILE_NAMES.iter().chain(&NPM_NAMES).any(|c| n == *c)
     };
     if entries.iter().any(named) {
         res.inside(dir)
