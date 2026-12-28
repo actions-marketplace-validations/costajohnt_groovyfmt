@@ -2,7 +2,7 @@
 //! It formats, range-formats, publishes parse errors and lint violations, and offers the
 //! `--lint --fix` fixes as code actions, each exactly as the CLI would for the same text and
 //! file path (`--stdin --stdin-filepath`, `--lines`, `--lint`, `--syntax`, `--lint --fix`).
-//! It also finds the definition of a Jenkins shared library step (`nav`).
+//! It also finds the definition and the uses of a Jenkins shared library step (`nav`).
 //!
 //! JSON-RPC 2.0 with `Content-Length` framing, one message at a time; logs go to stderr. The
 //! document text comes only from the client; the file path in its `file:` URI is used only to
@@ -18,13 +18,16 @@ use crate::fix::{self, Fix};
 use crate::format::{Outcome, format};
 use crate::json::{self, Value};
 use crate::report::string as js;
+use crate::walk::par_map;
 use crate::{MAX_FILE_BYTES, lint, nav, syntax};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, sync_channel};
 
 /// A message body larger than this is skipped unread. A 10 MB document escaped as JSON fits.
@@ -34,6 +37,9 @@ const MAX_HEADER_LINE: u64 = 4096;
 const MAX_HEADERS: usize = 32;
 /// Quick fixes offered per code action request; each one re-lints the file.
 const MAX_QUICK_FIXES: usize = 10;
+
+/// Files parsed for one `textDocument/references` request, which nothing can interrupt.
+const MAX_FILES_PARSED: usize = 2_000;
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -342,6 +348,35 @@ struct Doc {
     text: String,
     /// As the client sent it, a JSON integer.
     version: Option<String>,
+}
+
+/// A shared library step that a request is about.
+struct Step<'a> {
+    doc: &'a Doc,
+    target: nav::Target,
+    /// The files that define it.
+    files: Vec<PathBuf>,
+}
+
+/// The text of the file at `path`; none if it can't be read.
+fn read_text(path: &Path) -> String {
+    let text = crate::fileio::read(path).ok().and_then(Result::ok);
+    text.unwrap_or_default()
+}
+
+/// The `spans` of `text` as JSON Locations.
+fn locations(uri: &str, text: &str, spans: &[Range<usize>], utf8: bool) -> Vec<String> {
+    let lines = Lines::new(text, utf8);
+    spans
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"uri\":{},\"range\":{}}}",
+                js(uri),
+                lines.range(s.start, s.end)
+            )
+        })
+        .collect()
 }
 
 /// What applies to a document.
@@ -727,49 +762,148 @@ impl Server {
         Ok(format!("{{{}}}", parts.join(",")))
     }
 
-    /// `textDocument/definition`: where the shared library step, or the method of one, under the
-    /// cursor is defined, as a list of Locations; `null` when it isn't one.
-    fn definition(&self, params: &Value) -> Reply {
+    /// The step, or the method of one, that a request's position is on, with the document and
+    /// the files that define it (at least one).
+    fn step_at(&self, params: &Value) -> Result<Option<Step<'_>>, (i32, String)> {
         let uri = params.get("textDocument").get("uri").str().unwrap_or("");
         let doc = match self.docs.get(uri) {
             Some(d) if d.text.len() as u64 <= MAX_FILE_BYTES => d,
-            _ => return Ok("null".into()),
+            _ => return Ok(None),
         };
         let Some(at) = Lines::new(&doc.text, self.utf8).offset_of(params.get("position")) else {
             return Err((INVALID_PARAMS, "bad position".into()));
         };
-        let Some(target) = nav::target(&doc.path, &doc.text, at) else {
-            return Ok("null".into());
-        };
-        let open: Vec<&Path> = self.docs.values().map(|d| d.path.as_path()).collect();
-        let files = self
-            .projects
-            .step_files(&doc.path, &target.step, &open)
-            .unwrap_or_else(|e| {
+        let open = self.open_paths();
+        let files = |step: &str| {
+            let found = self.projects.step_files(&doc.path, step, &open);
+            found.unwrap_or_else(|e| {
                 log(&e);
                 Vec::new()
-            });
+            })
+        };
+        let is_step = |name: &str| !files(name).is_empty();
+        let Some(target) = nav::target(&doc.path, &doc.text, at, is_step) else {
+            return Ok(None);
+        };
+        let files = files(&target.step);
+        Ok((!files.is_empty()).then_some(Step { doc, target, files }))
+    }
+
+    fn open_paths(&self) -> Vec<&Path> {
+        self.docs.values().map(|d| d.path.as_path()).collect()
+    }
+
+    /// Where `step` is defined, as JSON Locations.
+    fn declared(&self, step: &Step) -> Vec<String> {
+        let method = step.target.method.as_deref();
         let mut out = Vec::new();
-        for f in &files {
+        for f in &step.files {
             let (uri, text) = self.text_of(f);
-            let mut spans = nav::methods(&text, target.method.as_deref().unwrap_or("call"));
-            if spans.is_empty() && target.method.is_none() {
+            let mut spans = nav::methods(&text, method.unwrap_or("call"));
+            if spans.is_empty() && method.is_none() {
                 spans.push(0..0);
             }
-            let lines = Lines::new(&text, self.utf8);
-            out.extend(spans.iter().map(|s| {
-                format!(
-                    "{{\"uri\":{},\"range\":{}}}",
-                    js(&uri),
-                    lines.range(s.start, s.end)
-                )
-            }));
+            out.extend(locations(&uri, &text, &spans, self.utf8));
         }
-        Ok(if out.is_empty() {
+        out
+    }
+
+    /// `textDocument/definition`: where the shared library step, or the method of one, under the
+    /// cursor is defined, as a list of Locations; `null` when it isn't one.
+    fn definition(&self, params: &Value) -> Reply {
+        let found = self
+            .step_at(params)?
+            .map_or(Vec::new(), |s| self.declared(&s));
+        Ok(if found.is_empty() {
             "null".into()
         } else {
-            format!("[{}]", out.join(","))
+            format!("[{}]", found.join(","))
         })
+    }
+
+    /// `textDocument/references`: the uses in the project of the step, or the method of one,
+    /// under the cursor, as a list of Locations; `null` when it isn't one. An error, and not
+    /// some of them, if there are too many files to look in.
+    fn references(&self, params: &Value) -> Reply {
+        let Some(step) = self.step_at(params)? else {
+            return Ok("null".into());
+        };
+        let failed = |e: String| {
+            log(&e);
+            (REQUEST_FAILED, e)
+        };
+        let open_paths = self.open_paths();
+        let mut files = self
+            .projects
+            .files(&step.doc.path, &open_paths)
+            .map_err(failed)?;
+        // a step file that the config excludes is still the step's
+        files.extend(step.files.iter().cloned());
+        files.retain(|f| nav::may_call(f));
+        files.sort();
+        files.dedup();
+        let open: HashMap<&Path, (&String, &Doc)> = self
+            .docs
+            .iter()
+            .map(|(uri, d)| (d.path.as_path(), (uri, d)))
+            .collect();
+        let (projects, utf8, target) = (&self.projects, self.utf8, &step.target);
+        // a call of it by name alone may then be of that step (`nav::target`)
+        let method = target.method.as_deref().unwrap_or("call");
+        let ambiguous = !projects
+            .step_files(&step.doc.path, method, &open_paths)
+            .map_err(failed)?
+            .is_empty();
+        let (parsed, unparsed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let found = par_map(&files, |f| {
+            let (uri, text) = match open.get(f) {
+                Some((uri, d)) => (uri.to_string(), Cow::Borrowed(d.text.as_str())),
+                None => (path_uri(f), Cow::Owned(read_text(f))),
+            };
+            let own = step.files.iter().any(|s| s == f);
+            if text.len() as u64 > MAX_FILE_BYTES
+                || !(own || nav::mentions(&text, &target.step))
+                || parsed.fetch_add(1, Relaxed) >= MAX_FILES_PARSED
+            {
+                return Ok(Vec::new());
+            }
+            let Some(spans) = nav::references(&text, target, own && !ambiguous) else {
+                unparsed.fetch_add(1, Relaxed);
+                return Ok(Vec::new());
+            };
+            // the same name may be another library's step there
+            if spans.is_empty()
+                || !own
+                    && !projects
+                        .step_files(f, &target.step, &open_paths)?
+                        .iter()
+                        .any(|s| step.files.contains(s))
+            {
+                return Ok(Vec::new());
+            }
+            Ok(locations(&uri, &text, &spans, utf8))
+        });
+        if parsed.into_inner() > MAX_FILES_PARSED {
+            return Err(failed(format!(
+                "over {MAX_FILES_PARSED} files mention {}: too many to search",
+                target.step
+            )));
+        }
+        let unparsed = unparsed.into_inner();
+        if unparsed > 0 {
+            log(&format!(
+                "looked for no uses of {} in {unparsed} files that don't parse",
+                target.step
+            ));
+        }
+        let mut out = Vec::new();
+        if params.get("context").get("includeDeclaration") == &Value::Bool(true) {
+            out = self.declared(&step);
+        }
+        for f in found {
+            out.extend(f.map_err(failed)?);
+        }
+        Ok(format!("[{}]", out.join(",")))
     }
 
     /// The URI and text of a project's file, the client's if it has the file open; no text for
@@ -778,8 +912,7 @@ impl Server {
         if let Some((uri, doc)) = self.docs.iter().find(|(_, d)| d.path == path) {
             return (uri.clone(), Cow::Borrowed(&doc.text));
         }
-        let text = crate::fileio::read(path).ok().and_then(Result::ok);
-        (path_uri(path), Cow::Owned(text.unwrap_or_default()))
+        (path_uri(path), Cow::Owned(read_text(path)))
     }
 
     /// `quiet`: a newer change of the document is waiting, whose diagnostics replace this
@@ -828,7 +961,7 @@ impl Server {
             ""
         };
         Ok(format!(
-            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"definitionProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
+            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
             if self.utf8 { "utf-8" } else { "utf-16" },
             env!("CARGO_PKG_VERSION")
         ))
@@ -856,6 +989,7 @@ impl Server {
             "textDocument/formatting" => self.formatting(params, false),
             "textDocument/rangeFormatting" => self.formatting(params, true),
             "textDocument/definition" => self.definition(params),
+            "textDocument/references" => self.references(params),
             "textDocument/codeAction" => self.code_actions(params),
             "codeAction/resolve" => self.resolve(params),
             // for the test of what a panic does, in builds with debug assertions only

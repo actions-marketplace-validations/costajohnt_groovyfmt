@@ -8,7 +8,7 @@ Editors use groovyfmt in one of two ways. A language server client runs `groovyf
 
 - formatting, of the whole file and of a selection
 - parse errors and lint violations as you type
-- go to definition for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
+- go to definition and find references for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
 - the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation
 
 How it treats documents:
@@ -21,7 +21,7 @@ How it treats documents:
 - It never writes a file. The edits go back to the client, which applies them.
 - It honors the config's lint [baseline](lint.md#baseline).
 
-It is a formatter and linter server first. There is no completion, hover or rename, and nothing navigates to classes, methods, fields or variables.
+It is a formatter and linter server first. There is no completion, hover or rename, and nothing navigates to classes, fields, variables or other methods.
 
 ### Jenkins shared library steps
 
@@ -29,6 +29,15 @@ In a repository with a `vars` directory, go to definition on a step's name opens
 
 - On `deployApp`, in `deployApp(...)`, `deployApp env: 'prod'`, `deployApp { }` or `deployApp.rollback()`: every `call` method at the top level of `vars/deployApp.groovy`, or the start of the file if it has none or doesn't parse.
 - On `rollback` in `deployApp.rollback()`: every top-level method of that name in the file.
+
+In the step's own file it also works on a call of one of the file's top-level methods by name (`rollback()`). It has no answer there if a step has that name too.
+
+Find references works from the same places, and from the name of a `call` or other top-level method in a `vars` file:
+
+- For a step: its uses in the project, `deployApp` in `deployApp.rollback()` included, and the calls of `call` in its own file.
+- For another method: `deployApp.rollback()` in the project, and `rollback()` in the step's own file.
+- A use counts when go to definition from it leads to the same file. Files that don't parse are left out, and the server's log says how many.
+- If over 2,000 files hold the step's name, the request fails and the log says so.
 
 Which file defines a step:
 

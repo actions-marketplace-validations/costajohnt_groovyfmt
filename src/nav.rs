@@ -1,4 +1,4 @@
-//! Navigation from a use of a Jenkins shared library step to the file that defines it.
+//! Navigation between the uses of a Jenkins shared library step and the file that defines it.
 //!
 //! `vars/deployApp.groovy` defines the step `deployApp`, so a use needs no type inference,
 //! only the answer to "is this name the step here, or something else of that name?". Where the
@@ -6,9 +6,10 @@
 //! trust. Offsets are bytes of the text; nothing here knows of the Language Server Protocol,
 //! nor reads a file (`lint::Projects::step_files` finds them).
 
-use crate::lint::{MAX_DEPTH, ast::annotations};
+use crate::lint::ast::{annotations, is_comment, params};
+use crate::lint::{MAX_DEPTH, library_step};
 use crate::{parse, preorder_depth, text};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use tree_sitter::Node;
 
@@ -17,16 +18,20 @@ use tree_sitter::Node;
 pub struct Target {
     /// The step: `vars/<step>.groovy` defines it.
     pub step: String,
-    /// The method named, for `rollback` in `deployApp.rollback()`; `None` for the step itself.
+    /// The method named, for `rollback` in `deployApp.rollback()`; `None` for the step itself,
+    /// which is its `call` methods.
     pub method: Option<String>,
 }
 
 /// What the name at the byte offset `at` of `src`, the text of the file at `path`, stands for
-/// if it is a use of a step. Whether there is such a step is for the caller to find out.
-/// `None` for anything else, and in a file that doesn't parse, where a declaration may hide.
-pub fn target(path: &Path, src: &str, at: usize) -> Option<Target> {
-    // a build script runs in Gradle, which has no steps
-    if path.extension().is_some_and(|e| e == "gradle") {
+/// if it is a use of a step, or a method of the step that the file defines. Whether there is
+/// such a step is for the caller to find out. `None` for anything else, and in a file that
+/// doesn't parse, where a declaration may hide.
+///
+/// `is_step` tells whether a name is a step's: a call of the file's own method of that name
+/// may then be of either, by the types of its arguments.
+pub fn target(path: &Path, src: &str, at: usize, is_step: impl Fn(&str) -> bool) -> Option<Target> {
+    if !may_call(path) {
         return None;
     }
     let tree = parse(src);
@@ -40,15 +45,69 @@ pub fn target(path: &Path, src: &str, at: usize) -> Option<Target> {
         .flatten()
         .filter_map(|i| root.descendant_for_byte_range(i, i + 1))
         .find(|n| n.kind() == "identifier")?;
+    let target = |step: &str, method: Option<&str>| Target {
+        step: step.to_string(),
+        method: method.filter(|m| *m != "call").map(str::to_string),
+    };
     let (step, method) = match object(name) {
-        Some(o) => (o, Some(text(name, src).to_string())),
+        Some(o) => (o, Some(text(name, src))),
         None => (name, None),
     };
     let word = word(step, step.parent(), src);
-    uses(root, src, word).contains(&step).then(|| Target {
-        step: word.to_string(),
-        method,
-    })
+    if method.is_none()
+        && library_step(path)
+        && let Some(own) = path.file_stem().and_then(|s| s.to_str())
+        && (declarations(root, src, word).contains(&name)
+            || own_calls(root, src, word).contains(&name) && !is_step(word))
+    {
+        return Some(target(own, Some(word)));
+    }
+    uses(root, src, word, false)
+        .contains(&step)
+        .then(|| target(word, method))
+}
+
+/// Whether the file at `path` can call a step. A build script can't: it runs in Gradle.
+pub fn may_call(path: &Path) -> bool {
+    path.extension().is_none_or(|e| e != "gradle")
+}
+
+/// Whether the word `name` is anywhere in `src`: without it there are no `references`.
+pub fn mentions(src: &str, name: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    src.match_indices(name)
+        .any(|(i, _)| !src[..i].ends_with(in_word) && !src[i + name.len()..].starts_with(in_word))
+}
+
+/// The uses of `target` in a file whose text is `src`, in order: for a step, of the step
+/// itself, also as `deployApp` in `deployApp.rollback()`. `own`: the file is the one defining
+/// it, whose methods call each other by name (and no step has the method's name). `None` if
+/// the file doesn't parse.
+pub fn references(src: &str, target: &Target, own: bool) -> Option<Vec<Range<usize>>> {
+    let tree = parse(src);
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut found = uses(root, src, &target.step, false);
+    if let Some(method) = &target.method {
+        found = found.into_iter().filter_map(member).collect();
+        found.retain(|m| text(*m, src) == method);
+    }
+    if own {
+        found.extend(own_calls(
+            root,
+            src,
+            target.method.as_deref().unwrap_or("call"),
+        ));
+    }
+    let mut out: Vec<_> = found
+        .into_iter()
+        // without the `$` of `"$name"` (`word`)
+        .map(|n| n.end_byte() - word(n, n.parent(), src).len()..n.end_byte())
+        .collect();
+    out.sort_by_key(|r| r.start);
+    Some(out)
 }
 
 /// Where the top-level methods called `name` of a step's file, whose text is `src`, have their
@@ -59,13 +118,98 @@ pub fn methods(src: &str, name: &str) -> Vec<Range<usize>> {
     if root.has_error() {
         return Vec::new();
     }
+    declarations(root, src, name)
+        .iter()
+        .map(Node::byte_range)
+        .collect()
+}
+
+/// The names of the top-level methods called `name`.
+fn declarations<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
     let mut c = root.walk();
     root.named_children(&mut c)
         .filter(|m| m.kind() == "method_declaration")
         .filter_map(|m| m.child_by_field_name("name"))
         .filter(|n| text(*n, src) == name)
-        .map(|n| n.byte_range())
         .collect()
+}
+
+/// The calls of the file's own top-level methods called `name` by that name alone, with as
+/// many arguments as one of them takes. With another number the call is of a step: Groovy
+/// looks for one when no method fits, so `def checkout() { checkout scm }` calls Jenkins's.
+fn own_calls<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
+    let takes: Vec<_> = declarations(root, src, name)
+        .into_iter()
+        .filter_map(|n| n.parent())
+        .map(parameter_counts)
+        .collect();
+    if takes.is_empty() {
+        return Vec::new();
+    }
+    let mut calls = uses(root, src, name, true);
+    calls.retain(|n| {
+        argument_count(*n).is_some_and(|given| match given {
+            Some(given) => takes.iter().any(|t| t.contains(&given)),
+            None => true,
+        })
+    });
+    calls
+}
+
+/// How many arguments the method `m` can be called with.
+fn parameter_counts(m: Node) -> RangeInclusive<usize> {
+    let params = params(m);
+    let optional = params
+        .iter()
+        .filter(|p| p.child_by_field_name("default").is_some())
+        .count();
+    let least = params.len() - optional;
+    let varargs = params
+        .last()
+        .and_then(|p| p.child_by_field_name("type"))
+        .is_some_and(|t| matches!(t.kind(), "varargs_type" | "array_type"));
+    match (varargs, least) {
+        (true, _) => least.saturating_sub(1)..=usize::MAX,
+        // `f()` calls `f(x)` with a null
+        (false, 1) => 0..=params.len(),
+        _ => least..=params.len(),
+    }
+}
+
+/// How many arguments the call of the name `n` has, `Some(None)` if only running it can tell;
+/// `None` if `n` isn't called.
+fn argument_count(n: Node) -> Option<Option<usize>> {
+    let p = n.parent()?;
+    let mut c = p.walk();
+    let (args, closure): (Vec<Node>, usize) = match p.kind() {
+        "method_invocation" if p.child_by_field_name("function") == Some(n) => {
+            let list = p.child_by_field_name("arguments");
+            let args = list.map_or(Vec::new(), |l| l.named_children(&mut c).collect());
+            let closure = p.child_by_field_name("closure").is_some();
+            (args, usize::from(closure))
+        }
+        "command_chain" if p.child_by_field_name("receiver") == Some(n) => {
+            (p.children_by_field_name("argument", &mut c).collect(), 0)
+        }
+        // the grammar reads `rollback x` as two statements
+        "expression_statement" | "return_statement" => {
+            let next = p.next_sibling()?;
+            let argument = next.is_named()
+                && !is_comment(next)
+                && next.start_position().row == p.end_position().row;
+            return argument.then_some(Some(1));
+        }
+        _ => return None,
+    };
+    if args.iter().any(|a| a.kind().starts_with("spread")) {
+        return Some(None);
+    }
+    // named arguments are one map
+    let named = args.iter().any(|a| a.kind() == "named_argument");
+    let others = args
+        .iter()
+        .filter(|a| a.kind() != "named_argument" && !is_comment(**a));
+    Some(Some(others.count() + usize::from(named) + closure))
 }
 
 /// The name `n`, whose parent is `p`, without the `$` that the grammar counts in for `"$name"`.
@@ -93,6 +237,15 @@ fn object(member: Node) -> Option<Node> {
         .filter(|o| o.kind() == "identifier")
 }
 
+/// `rollback` for the `deployApp` of `deployApp.rollback`.
+fn member(of: Node) -> Option<Node> {
+    let p = of.parent()?;
+    ["field", "property", "method", "name"]
+        .iter()
+        .find_map(|f| p.child_by_field_name(f))
+        .filter(|m| object(*m) == Some(of))
+}
+
 /// How a name appears.
 enum Role {
     /// It declares something else of that name, which hides the step in this range.
@@ -109,8 +262,9 @@ enum Role {
 const EVERYWHERE: Range<usize> = 0..usize::MAX;
 
 /// The uses of the step `name` in the file: every read or call of that name, but none that
-/// may be something else.
-fn uses<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
+/// may be something else. `own`: of the file's own methods called `name` instead, which then
+/// hide nothing.
+fn uses<'a>(root: Node<'a>, src: &str, name: &str, own: bool) -> Vec<Node<'a>> {
     let mut up: Vec<Node> = Vec::new();
     let (mut reads, mut assigned, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
     preorder_depth(root, |n, depth| {
@@ -127,6 +281,8 @@ fn uses<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
                 }
                 return false;
             }
+            "identifier" | "quoted_identifier"
+                if own && up.last().is_some_and(|p| p.kind() == "method_declaration") => {}
             "identifier" if word(n, up.last().copied(), src) == name => match role(n, &up, src) {
                 Role::Declares(r) => hidden.push(r),
                 Role::Assigned => assigned.push(n),
@@ -415,7 +571,7 @@ mod tests {
         let i = src.find('^').expect("a cursor");
         let src = src.replacen('^', "", 1);
         assert!(!parse(&src).root_node().has_error(), "{src}");
-        target(Path::new(file), &src, i).map(|t| match t.method {
+        target(Path::new(file), &src, i, |n| n == "taken").map(|t| match t.method {
             Some(m) => format!("{}.{m}", t.step),
             None => t.step,
         })
@@ -611,12 +767,19 @@ mod tests {
 
     #[test]
     fn nothing_in_a_file_that_does_not_parse_or_is_nested_too_deep() {
-        assert_eq!(target(Path::new("a.groovy"), "dep()\nfoo(", 1), None);
+        assert_eq!(
+            target(Path::new("a.groovy"), "dep()\nfoo(", 1, |_| false),
+            None
+        );
         let deep = format!("dep(){}{}", "{->".repeat(6_000), "}".repeat(6_000));
         assert!(!parse(&deep).root_node().has_error());
-        assert_eq!(target(Path::new("a.groovy"), &deep, 1), None, "too deep");
-        assert_eq!(target(Path::new("a.groovy"), "", 0), None);
-        assert_eq!(target(Path::new("a.groovy"), "dep", 99), None);
+        assert_eq!(
+            target(Path::new("a.groovy"), &deep, 1, |_| false),
+            None,
+            "too deep"
+        );
+        assert_eq!(target(Path::new("a.groovy"), "", 0, |_| false), None);
+        assert_eq!(target(Path::new("a.groovy"), "dep", 99, |_| false), None);
         assert!(methods("def call() { }\nfoo(", "call").is_empty());
     }
 
@@ -634,12 +797,121 @@ mod tests {
         assert_eq!(found("A"), []);
     }
 
+    /// The `references` in `src`, with each marked by a `^` in it.
+    fn check_references(step: &str, method: Option<&str>, own: bool, src: &str) {
+        let plain = src.replace('^', "");
+        let want: Vec<usize> = src
+            .match_indices('^')
+            .enumerate()
+            .map(|(k, (i, _))| i - k)
+            .collect();
+        let target = Target {
+            step: step.into(),
+            method: method.map(str::to_string),
+        };
+        let found = references(&plain, &target, own).expect("it parses");
+        let name = method.unwrap_or(step);
+        for r in &found {
+            let t = &plain[r.clone()];
+            assert!(t == name || own && t == "call", "{t}");
+        }
+        let starts: Vec<usize> = found.iter().map(|r| r.start).collect();
+        assert_eq!(starts, want, "{src}");
+    }
+
+    #[test]
+    fn a_steps_references() {
+        check_references(
+            "dep",
+            None,
+            false,
+            "^dep()\nfoo { ^dep a: 1 }\necho \"é $^dep ${^dep()} dep\"\n^dep.rollback()\n\
+             x.dep()\nfoo(dep: ^dep)\ndef f(dep) { dep() }\ndef g() { def dep = ^dep(); dep.x }\n",
+        );
+        check_references("dep", None, false, "dep = 1\ndep()\n");
+        check_references("dep", None, false, "call()\ndef call() { }\n");
+        check_references(
+            "dep",
+            Some("roll"),
+            false,
+            "dep.^roll()\ndep?.^roll 'x'\ndep.&^roll\ndep()\ndep.rolled()\nx.roll()\nroll()\n\
+             def f(dep) { dep.roll() }\ndep.x.roll()\n",
+        );
+        // in the step's own file
+        let own = "def call(a) { ^call(a, 1); ^dep(a); roll(); x.call() }\ndef call(a, b) { roll x }\n\
+                   def roll() { def call = 1; call() }\nclass A { def f() { call() } }\n";
+        check_references("dep", None, true, own);
+        check_references(
+            "dep",
+            Some("roll"),
+            true,
+            "def call() { ^roll(); ^roll x; ^roll 'x'; return ^roll('x') }\ndef roll(x) { dep.^roll() }\n\
+             def roll() { roll }\ndef f(roll) { roll() }\ndef g() { x.roll(); [roll: ^roll()] }\n",
+        );
+        let step = Target {
+            step: "dep".into(),
+            method: None,
+        };
+        assert_eq!(references("dep()\nfoo(", &step, false), None);
+        assert!(mentions("a dep\n", "dep") && mentions("$dep", "dep") && mentions("dep", "dep"));
+        assert!(!mentions("deploy redep dep_ dep1 édep", "dep"));
+    }
+
+    #[test]
+    fn a_step_files_own_methods() {
+        let in_step = |src: &str| at_in("lib/vars/dep.groovy", src);
+        for (src, want) in [
+            ("def ^call() { }", Some("dep")),
+            ("def call(a) { ^call(a, 1) }\ndef call(a, b) { }", Some("dep")),
+            ("def call() { }\ndef ^roll() { }", Some("dep.roll")),
+            ("def call() { ^roll() }\ndef roll() { }", Some("dep.roll")),
+            ("def call() { ^roll x }\ndef roll(x) { }", Some("dep.roll")),
+            // its own method, not the step of that name
+            (
+                "def call() { ^other() }\ndef other() { }",
+                Some("dep.other"),
+            ),
+            ("def call() { ^other() }", Some("other")),
+            ("def call(roll) { ^roll() }\ndef roll() { }", None),
+            ("def call() { ^roll }\ndef roll() { }", None),
+            // which may be the step of that name
+            ("def call() { ^taken() }\ndef taken() { }", None),
+            ("def ^taken() { }", Some("dep.taken")),
+            // by the number of arguments
+            ("def ^roll(a) { roll(1, 2) }", Some("dep.roll")),
+            ("def roll() { ^roll x }", None),
+            ("def roll() { ^roll a: 1 }", None),
+            ("def roll(a) { ^roll(a: 1, b: 2) }", Some("dep.roll")),
+            ("def roll(a, b) { ^roll(a: 1, b: 2) }", None),
+            ("def roll(a, b = 1) { ^roll(1) }", Some("dep.roll")),
+            ("def roll(a, b) { ^roll(1) }", None),
+            ("def roll(a, b) { ^roll(1) { x } }", Some("dep.roll")),
+            ("def roll(a) { ^roll() }", Some("dep.roll")),
+            ("def roll(a, b) { ^roll() }", None),
+            ("def roll(a, b) { ^roll(*x) }", Some("dep.roll")),
+            ("def roll(String... a) { ^roll(1, 2, 3) }", Some("dep.roll")),
+            (
+                "def roll(a, b) { }\ndef roll() { ^roll() }",
+                Some("dep.roll"),
+            ),
+            ("class A { def ^call() { } }", None),
+            ("def call() { x.^call() }", Some("x")),
+        ] {
+            assert_eq!(in_step(src).as_deref(), want, "{src}");
+        }
+        assert_eq!(at("def ^call() { }"), None);
+        assert_eq!(at("dep.^call()").as_deref(), Some("dep"));
+    }
+
     #[test]
     fn many_uses_take_linear_time() {
         let mut src = "def dep = 1\nfoo { dep -> dep() }\n".repeat(20_000);
         src.push_str("dep()\n");
         let t = std::time::Instant::now();
-        assert_eq!(target(Path::new("a.groovy"), &src, src.len() - 5), None);
+        assert_eq!(
+            target(Path::new("a.groovy"), &src, src.len() - 5, |_| false),
+            None
+        );
         assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
     }
 }

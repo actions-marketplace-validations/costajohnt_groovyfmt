@@ -51,14 +51,13 @@ pub struct Projects {
     /// Each project's files' own classes, with each file's `Stamp` when read. Kept by `clear`,
     /// so after a save only the files that changed are parsed again.
     parsed: Mutex<HashMap<PathBuf, Arc<Parsed>>>,
-    /// Each project's shared library steps (`jenkins::library_step`); `None` past the walk's
-    /// caps
-    steps: Mutex<HashMap<PathBuf, Arc<OnceLock<Steps>>>>,
+    /// Each project's files; `None` past the walk's caps
+    files: Mutex<HashMap<PathBuf, Arc<OnceLock<Files>>>>,
     /// Each directory's Gradle wrapper version and `.gradle` scripts
     gradle: super::gradle::Cache,
 }
 
-type Steps = Option<Vec<PathBuf>>;
+type Files = Option<Vec<PathBuf>>;
 
 type Parsed = HashMap<PathBuf, (Stamp, Arc<Classes>)>;
 
@@ -113,7 +112,7 @@ impl Projects {
             cache: Mutex::default(),
             classes: Mutex::default(),
             parsed: Mutex::default(),
-            steps: Mutex::default(),
+            files: Mutex::default(),
             gradle: Default::default(),
         }
     }
@@ -125,7 +124,7 @@ impl Projects {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.gradle.clear();
     }
 
@@ -160,30 +159,36 @@ impl Projects {
                 return Ok(vec![f]);
             }
         }
-        let cell = cell(&self.steps, &root);
-        let steps = cell.get_or_init(|| {
+        let mut found = self.files(path, open)?;
+        found.retain(|f| {
+            super::jenkins::library_step(f) && f.file_name().is_some_and(|n| n == &*script)
+        });
+        Ok(found)
+    }
+
+    /// The files of the project of the file at `path`, in order, with the `open` ones of it. An
+    /// error if it is too large to search.
+    pub fn files(&self, path: &Path, open: &[&Path]) -> Result<Vec<PathBuf>, String> {
+        let file = config::normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        let Some(root) = root_of(&file) else {
+            return Ok(Vec::new());
+        };
+        let cell = cell(&self.files, &root);
+        let files = cell.get_or_init(|| {
             let mut res = Resolver::new(self.fixed.clone(), None);
             let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
             walk(&root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
-            files.retain(|f| super::jenkins::library_step(f));
             (!capped).then_some(files)
         });
-        let Some(steps) = steps else {
-            return Err(format!(
-                "{} is too large to search for steps",
-                root.display()
-            ));
+        let Some(files) = files else {
+            return Err(format!("{} is too large to search", root.display()));
         };
-        let mut found: Vec<PathBuf> = open
-            .iter()
-            .filter(|f| f.starts_with(&root) && super::jenkins::library_step(f))
-            .map(|f| f.to_path_buf())
-            .chain(steps.iter().cloned())
-            .filter(|f| f.file_name().is_some_and(|n| n == &*script))
-            .collect();
-        found.sort();
-        found.dedup();
-        Ok(found)
+        let mut all = files.clone();
+        let open = open.iter().filter(|f| f.starts_with(&root));
+        all.extend(open.map(|f| f.to_path_buf()));
+        all.sort();
+        all.dedup();
+        Ok(all)
     }
 
     /// For SpockUnassertedCondition and the other Spock rules (see `spock::class`): whether

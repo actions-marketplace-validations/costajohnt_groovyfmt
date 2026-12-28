@@ -120,7 +120,7 @@ pub(super) fn unparen(mut n: Node) -> Node {
     n
 }
 
-pub(super) fn is_comment(n: Node) -> bool {
+pub(crate) fn is_comment(n: Node) -> bool {
     n.kind().contains("comment")
 }
 
@@ -211,7 +211,7 @@ pub(crate) fn annotations<'a>(src: &'a str, n: Node) -> Vec<&'a str> {
 }
 
 /// A method's parameters.
-pub(super) fn params(m: Node) -> Vec<Node> {
+pub(crate) fn params(m: Node) -> Vec<Node> {
     m.child_by_field_name("parameters")
         .map_or_else(Vec::new, |p| {
             let mut c = p.walk();

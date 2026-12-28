@@ -68,6 +68,7 @@ mod general;
 mod gradle;
 mod imports;
 mod jenkins;
+pub(crate) use jenkins::library_step;
 mod spock;
 mod suppress;
 mod unused;
