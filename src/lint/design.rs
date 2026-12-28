@@ -1,6 +1,5 @@
 //! CodeNarc rules on how a class and its methods are declared, from its `design`, `naming`,
-//! `basic` and `groovyism` rulesets. PackageNameMatchesFilePath isn't here: it does nothing
-//! until it is given the project's groupId, which groovyfmt has no setting for.
+//! `basic` and `groovyism` rulesets.
 //!
 //! Types are judged by name, as CodeNarc does before it resolves them. Where a rule differs
 //! otherwise the function's comment says so.

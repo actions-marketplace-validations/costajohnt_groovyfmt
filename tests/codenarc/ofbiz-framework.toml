@@ -152,6 +152,16 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = true
+AbstractClassName = true
+ClassName = true
+FieldName = true
+InterfaceName = true
+MethodName = true
+PackageName = true
+PackageNameMatchesFilePath = true
+ParameterName = true
+PropertyName = true
+VariableName = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -174,13 +184,12 @@ IfStatementBraces = true
 WhileStatementBraces = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (174):
-#   AbstractClassName, AbstractClassWithPublicConstructor,
-#   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, ChainedTest, ClassName, ClassSize, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
-#   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
+# Enabled in the source, no groovyfmt equivalent yet (164):
+#   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest, ClassSize,
+#   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
 #   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
@@ -189,31 +198,29 @@ WhileStatementBraces = true
 #   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, FieldTypeRequired,
-#   FinalClassWithProtectedMember, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
-#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
-#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
-#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
-#   GrailsServletContextReference, GrailsStatelessService, IfStatementCouldBeTernary,
-#   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
-#   IllegalString, IllegalSubclass, ImplementationAsType, InterfaceName,
-#   InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
-#   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicNonTestMethod,
-#   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
-#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
-#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
+#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
+#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
+#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
+#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
+#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
+#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
+#   ImplementationAsType, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
+#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
+#   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
+#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
 #   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount, MethodName,
+#   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount,
 #   MethodParameterTypeRequired, MethodReturnTypeRequired, MisorderedStaticImports,
 #   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoWildcardImports,
-#   NonFinalSubclassOfSensitiveInterface, PackageName, PackageNameMatchesFilePath,
-#   ParameterName, Println, PrivateFieldCouldBeFinal, PropertyName, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
-#   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
+#   NonFinalSubclassOfSensitiveInterface, Println, PrivateFieldCouldBeFinal,
+#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
+#   RequiredString, SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
 #   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
 #   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
 #   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
@@ -234,7 +241,7 @@ WhileStatementBraces = true
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableName, VariableTypeRequired, VolatileLongOrDoubleField
+#   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

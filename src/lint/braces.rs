@@ -289,9 +289,17 @@ pub(super) fn check(
     let style = Style::new(options);
     // where the statements without braces around the node end
     let mut open = Vec::new();
+    // where the class bodies around the node end, and the kind of what each is the body of,
+    // with an enum's name
+    let mut bodies: Vec<(usize, &str, &str)> = Vec::new();
+    let mut owner = ("", "");
     for (&n, (kind, _)) in lines.nodes.iter().zip(kinds) {
         while open.pop_if(|end| *end <= n.start_byte()).is_some() {}
+        while bodies.pop_if(|b| b.0 <= n.start_byte()).is_some() {}
+        let reports = v.len();
         match *kind {
+            "class_body" | "enum_body" => bodies.push((n.end_byte(), owner.0, owner.1)),
+            "enum_constant" | "object_creation_expression" => owner = (*kind, ""),
             "if_statement" => if_else(lines, n, &style, &mut open, v),
             "for_statement" | "for_in_statement" | "while_statement" => {
                 let Some((before, body)) = body(n, "body") else {
@@ -315,20 +323,38 @@ pub(super) fn check(
                 let Some((before, body)) = body(n, "body") else {
                     continue;
                 };
+                let within = bodies.last().map_or(("", ""), |b| (b.1, b.2));
+                // the grammar reads some constants with a body as a constructor
+                if *kind == "constructor_declaration"
+                    && within.0 == "enum_declaration"
+                    && within.1 != super::themes::name_of(lines.src, n)
+                {
+                    bodies.push((body.end_byte(), "enum_constant", ""));
+                    continue;
+                }
                 let several = n.start_position().row < before.end_position().row;
                 if !(style.method && style.long_methods && several) {
                     let name = n.child_by_field_name("name").unwrap_or(n);
                     let same = Some(style.method);
                     place(lines, name, before, body, "BracesForMethod", same, v);
                 }
+                // Groovy 2 wants the brace of a constant's method on its line
+                if within.0 == "enum_constant" && !style.method {
+                    v[reports..].iter_mut().for_each(|r| r.fix = None);
+                }
             }
             k if super::themes::is_type(k) || k == "annotation_type_declaration" => {
+                owner = (k, super::themes::name_of(lines.src, n));
                 if let Some((before, body)) = body(n, "body")
                     && (style.class || k != "annotation_type_declaration")
                 {
                     let name = n.child_by_field_name("name").unwrap_or(n);
                     let same = Some(style.class);
                     place(lines, name, before, body, "BracesForClass", same, v);
+                }
+                // in a class, Groovy 3+ reads `trait A` as a field where a line ends after it
+                if k == "trait_declaration" && !bodies.is_empty() {
+                    v[reports..].iter_mut().for_each(|r| r.fix = None);
                 }
             }
             _ => {}
@@ -718,6 +744,43 @@ mod tests {
             fixed_with(allow, long, &rules).as_deref(),
             Some("def f(a,\n      b)\n{\n}\ndef g(a) {\n}\n")
         );
+    }
+
+    #[test]
+    fn a_brace_that_would_change_what_the_code_is_stays() {
+        let class = "BracesForClass = { sameLine = false }";
+        let method = "BracesForMethod = { sameLine = false }";
+        let moves = |toml: &str, src: &str| {
+            let rule = toml.split(' ').next().unwrap();
+            let cfg = crate::config::Config::parse(&format!("[lint]\n{toml}")).unwrap();
+            let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+            let path = std::path::Path::new("A.groovy");
+            let vs = crate::lint::lint_opt_in(path, src, None, &cx).unwrap();
+            let vs = vs.iter().filter(|v| v.rule == rule);
+            vs.map(|v| v.fix.is_some()).collect::<Vec<_>>()
+        };
+        // a field `B` of the type `trait` on Groovy 3+, either way
+        assert_eq!(moves(class, "class A {\n  trait B { }\n}\n"), [true, false]);
+        assert_eq!(
+            moves("BracesForClass = true", "class A {\n  trait B\n  { }\n}\n"),
+            [false]
+        );
+        assert_eq!(
+            moves(class, "trait B { }\nclass A { class C { } }\n"),
+            [true; 3]
+        );
+        // Groovy 2.4 doesn't parse it in a constant
+        assert_eq!(
+            moves(
+                method,
+                "enum A {\n  B { int f() { new C() { int g() { 1 } } } };\n  int h() { 1 }\n}\n"
+            ),
+            [false, true, true]
+        );
+        // two constants, of which the grammar reads the second as a constructor
+        let src = "enum F {\n  G() { def a = 1\n    int f() { 1 }\n  },\n  H() { def a = 1\n    int f() { 1 }\n  }\n}\n";
+        assert_eq!(moves(method, src), [false, false]);
+        assert_eq!(moves(method, "enum F { G; F() { } }\n"), [true]);
     }
 
     #[test]
