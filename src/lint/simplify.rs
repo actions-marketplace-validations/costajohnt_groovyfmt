@@ -5,9 +5,9 @@
 //! would be lost. What was run on Groovy 2.4, 3, 4 and 5 is in the tests.
 
 use super::ast::{is_path, operator, unparen};
-use super::options::{Opt, Preset, RuleOptions};
-use super::shorter::number_type;
-use super::themes::{Cx, arguments, block_statements, called, name_of};
+use super::options::RuleOptions;
+use super::shorter::{MOST_CODE, in_place, number_type};
+use super::themes::{Cx, arguments, block_statements, called, closure_parameters};
 use super::unnecessary::{IMPLICIT_ELSE, is_answer, last_statement, next_statement};
 use super::{Edit, Rule, Violation, at, has_interpolation};
 use crate::text;
@@ -121,10 +121,6 @@ pub(super) const OPTIONS: &[RuleOptions] = &[RuleOptions {
     options: &[IMPLICIT_ELSE],
 }];
 
-/// The most code a fix moves. Statements nested in one another would otherwise each have a
-/// copy of all that is in them.
-const MOST_CODE: usize = 4000;
-
 /// Every rule here, on one node.
 pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Violation>) {
     match kind {
@@ -158,7 +154,11 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
 }
 
 /// A fix that puts `with` in the place of `range`, unless that is long or has a comment.
-pub(super) fn moved(cx: &Cx, range: std::ops::Range<usize>, with: impl FnOnce() -> String) -> Option<Edit> {
+pub(super) fn moved(
+    cx: &Cx,
+    range: std::ops::Range<usize>,
+    with: impl FnOnce() -> String,
+) -> Option<Edit> {
     (range.len() <= MOST_CODE && !cx.has_comment(range.clone())).then(|| Edit {
         with: with(),
         range,
@@ -189,7 +189,10 @@ fn joinable<'s>(src: &'s str, n: Node) -> Option<(char, &'s str)> {
 
 /// The literal that joins `all`, when it is sure to be the same string.
 fn joined(src: &str, all: &[Node]) -> Option<String> {
-    let parts: Vec<(char, &str)> = all.iter().map(|n| joinable(src, *n)).collect::<Option<_>>()?;
+    let parts: Vec<(char, &str)> = all
+        .iter()
+        .map(|n| joinable(src, *n))
+        .collect::<Option<_>>()?;
     let quote = parts.first()?.0;
     if parts.iter().any(|(q, _)| *q != quote) {
         return None;
@@ -239,7 +242,10 @@ fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     let first = all[0];
     if first.kind() == "string_literal"
         && !has_interpolation(first)
-        && matches!(text(first, cx.src), "''" | "\"\"" | "''''''" | "\"\"\"\"\"\"")
+        && matches!(
+            text(first, cx.src),
+            "''" | "\"\"" | "''''''" | "\"\"\"\"\"\""
+        )
     {
         v.push(at(
             sum,
@@ -254,9 +260,8 @@ fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
         let range = first.start_byte()..all[count - 1].end_byte();
         let with = joined(cx.src, &all[..count]);
         v.push(Violation {
-            fix: with.and_then(|with| {
-                (!cx.has_comment(range.clone())).then_some(Edit { range, with })
-            }),
+            fix: with
+                .and_then(|with| (!cx.has_comment(range.clone())).then_some(Edit { range, with })),
             ..at(
                 sum,
                 "ConsecutiveStringConcatenation",
@@ -300,7 +305,11 @@ fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
             .is_some_and(|t| is_builder(text(t, cx.src))),
         "identifier" => {
             let name = text(root, cx.src);
-            cx.sees_declaration(name) && cx.shorter().is_made_as(cx, name, is_builder)
+            cx.sees_declaration(name)
+                && cx
+                    .shorter()
+                    .declared_as(cx, name)
+                    .is_some_and(|t| is_builder(t.trim_start_matches("new ")))
         }
         _ => false,
     };
@@ -311,12 +320,13 @@ fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
         if count >= 2 {
             let range = args[0].start_byte()..args[count - 1].end_byte();
             let with = joined(cx.src, &args[..count]).filter(|_| sure);
+            let last = calls[from + count - 1].0;
             v.push(Violation {
-                fix: with.and_then(|with| {
-                    (!cx.has_comment(range.clone())).then_some(Edit { range, with })
-                }),
+                fix: with
+                    .filter(|_| !cx.has_comment(range.clone()))
+                    .and_then(|with| in_place(cx, last, Edit { range, with })),
                 ..at(
-                    calls[from + count - 1].0,
+                    last,
                     "ConsecutiveLiteralAppends",
                     "One append with one constant does the same".into(),
                 )
@@ -359,7 +369,10 @@ fn is_negated(n: Node) -> bool {
 /// `n` with its condition the other way round and the two parts after it swapped.
 fn swapped(cx: &Cx, n: Node, condition: Node, a: Node, b: Node) -> Option<Edit> {
     let src = cx.src;
-    let gaps = [condition.end_byte()..a.start_byte(), a.end_byte()..b.start_byte()];
+    let gaps = [
+        condition.end_byte()..a.start_byte(),
+        a.end_byte()..b.start_byte(),
+    ];
     if gaps.iter().any(|g| cx.has_comment(g.clone())) || cx.has_comment(condition.byte_range()) {
         return None;
     }
@@ -507,8 +520,10 @@ fn returned(s: Node, answer: bool) -> Option<Node> {
 /// IfStatementCouldBeTernary.
 fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let part = |f| n.child_by_field_name(f);
-    let (Some(condition), Some(a)) = (part("condition"), part("consequence").and_then(|s| returned(s, false)))
-    else {
+    let (Some(condition), Some(a)) = (
+        part("condition"),
+        part("consequence").and_then(|s| returned(s, false)),
+    ) else {
         return;
     };
     let (end, b) = match part("alternative") {
@@ -516,9 +531,10 @@ fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         None => {
             let next = next_statement(cx, n).filter(|s| {
                 let last = cx.parent(*s).and_then(last_statement) == Some(*s);
-                last && cx
-                        .options
-                        .bool("IfStatementCouldBeTernary", "checkLastStatementImplicitElse")
+                last && cx.options.bool(
+                    "IfStatementCouldBeTernary",
+                    "checkLastStatementImplicitElse",
+                )
             });
             let Some(next) = next else { return };
             (next, returned(next, is_answer(cx, next)))
@@ -555,7 +571,11 @@ fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             .then(|| {
                 moved(cx, n.start_byte()..end.end_byte(), || {
                     let c = text(condition, cx.src);
-                    let c = if bare { c.to_string() } else { format!("({c})") };
+                    let c = if bare {
+                        c.to_string()
+                    } else {
+                        format!("({c})")
+                    };
                     format!("return {c} ? {} : {}", text(a, cx.src), text(b, cx.src))
                 })
             })
@@ -600,11 +620,9 @@ fn inverted_if<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
 /// CouldBeElvis.
 fn could_be_elvis(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let part = |f| n.child_by_field_name(f);
-    let (Some(condition), Some(body), None) = (
-        part("condition"),
-        part("consequence"),
-        part("alternative"),
-    ) else {
+    let (Some(condition), Some(body), None) =
+        (part("condition"), part("consequence"), part("alternative"))
+    else {
         return;
     };
     if !is_negated(condition) {
@@ -680,8 +698,8 @@ fn nested_collect(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     else {
         return;
     };
-    let ps = super::ast::params(*closure);
-    let name = ps.first().map_or("it", |p| name_of(cx.src, *p));
+    let parameters = closure_parameters(cx.src, *closure);
+    let name = parameters.first().copied().unwrap_or("it");
     for s in block_statements(*closure) {
         let inner = s
             .named_child(0)
@@ -744,7 +762,15 @@ mod tests {
         );
         let rule = "AddEmptyString";
         reports_only(rule, &["x = '' + a\n", "x = \"\" + a + b\n"]);
-        silent(rule, &["x = a + ''\n", "x = ' ' + a\n", "x = '' - a\n", "x = \"$a\" + b\n"]);
+        silent(
+            rule,
+            &[
+                "x = a + ''\n",
+                "x = ' ' + a\n",
+                "x = '' - a\n",
+                "x = \"$a\" + b\n",
+            ],
+        );
     }
 
     #[test]
@@ -773,7 +799,10 @@ mod tests {
             ],
         );
         assert_eq!(
-            lines("x.append('a').append('b').append(c).append('d').append('e')\n", rule),
+            lines(
+                "x.append('a').append('b').append(c).append('d').append('e')\n",
+                rule
+            ),
             [1, 1]
         );
         silent(
@@ -798,7 +827,10 @@ mod tests {
                 ("x = a != b ? c : d\n", "x = a == b ? d : c\n"),
                 ("x = !a ? 1 : f(2)\n", "x = a ? f(2) : 1\n"),
                 ("x = (!a.b()) ? c + 1 : d\n", "x = (a.b()) ? d : c + 1\n"),
-                ("x = !(a && b)\n    ? c\n    : d\n", "x = (a && b)\n    ? d\n    : c\n"),
+                (
+                    "x = !(a && b)\n    ? c\n    : d\n",
+                    "x = (a && b)\n    ? d\n    : c\n",
+                ),
             ],
         );
         reports_only(
@@ -825,7 +857,10 @@ mod tests {
             ],
         );
         reports_only(rule, &["x = a() ? a() : b\n", "x = a ? a : b ? c : d\n"]);
-        silent(rule, &["x = a ? b : a\n", "x = a.b ? a.b : c\n", "x = !a ? a : b\n"]);
+        silent(
+            rule,
+            &["x = a ? b : a\n", "x = a.b ? a.b : c\n", "x = !a ? a : b\n"],
+        );
     }
 
     #[test]
@@ -834,7 +869,10 @@ mod tests {
         fixes(
             rule,
             &[
-                ("if (null == a.b()) { c() }\n", "if (a.b() == null) { c() }\n"),
+                (
+                    "if (null == a.b()) { c() }\n",
+                    "if (a.b() == null) { c() }\n",
+                ),
                 (
                     "def f(String a) { 'b' == a }\n",
                     "def f(String a) { a == 'b' }\n",
@@ -843,11 +881,20 @@ mod tests {
         );
         reports_only(
             rule,
-            &["x = 1 == a\n", "def f(a) { 'b' == a }\n", "x = null == a + b\n"],
+            &[
+                "x = 1 == a\n",
+                "def f(a) { 'b' == a }\n",
+                "x = null == a + b\n",
+            ],
         );
         silent(
             rule,
-            &["x = a == null\n", "x = null != a\n", "x = \"$a\" == b\n", "x = 1 < a\n"],
+            &[
+                "x = a == null\n",
+                "x = null != a\n",
+                "x = \"$a\" == b\n",
+                "x = 1 < a\n",
+            ],
         );
         let rule = "InvertedIfElse";
         fixes(
@@ -859,7 +906,10 @@ mod tests {
         );
         reports_only(
             rule,
-            &["if (!a) b()\nelse { c() }\n", "if (!a) { b() } /* c */ else { d() }\n"],
+            &[
+                "if (!a) b()\nelse { c() }\n",
+                "if (!a) { b() } /* c */ else { d() }\n",
+            ],
         );
         silent(
             rule,
@@ -971,7 +1021,10 @@ mod tests {
         let rule = "UseCollectMany";
         reports_only(
             rule,
-            &["x = a.collect { it.b }.flatten()\n", "x = a.collect(b).flatten()\n"],
+            &[
+                "x = a.collect { it.b }.flatten()\n",
+                "x = a.collect(b).flatten()\n",
+            ],
         );
         silent(
             rule,
@@ -1015,10 +1068,14 @@ mod tests {
         for (what, open, close) in [
             ("if in if", "if (!a) { b = null == c\n", "} else { d() }\n"),
             ("else in else", "if (a) { return 1 } else {\n", "}\n"),
-            ("closures", "a.collect { it.collect { !a ? b : (\n", "1) } }.flatten()\n"),
+            (
+                "closures",
+                "a.collect { it.collect { !a ? b : (c +\n",
+                ") } }.flatten()\n",
+            ),
         ] {
             let run = |n: usize| {
-                let src = format!("def f() {{\n{}{}}}\n", open.repeat(n), close.repeat(n));
+                let src = format!("def f() {{\n{}d\n{}}}\n", open.repeat(n), close.repeat(n));
                 std::hint::black_box(walk(&src));
             };
             crate::scaling::assert_scales_up_to(what, run, 25, 400, 4, 8);

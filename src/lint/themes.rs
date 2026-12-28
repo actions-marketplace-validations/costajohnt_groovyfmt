@@ -7,8 +7,7 @@ use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    logging, security, serialization, shorter, simplify,
-    unnecessary,
+    logging, security, serialization, shorter, simplify, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -183,7 +182,9 @@ const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 const NEED_MORE: On = RETURNS
     .and(BOOLEANS)
     .and(DECLARATIONS)
-    .and(UNNECESSARY).and(SHORTER).and(SIMPLIFY)
+    .and(UNNECESSARY)
+    .and(SHORTER)
+    .and(SIMPLIFY)
     .and(On::of(&[
         "MultipleUnaryOperators",
         "GStringAsMapKey",
@@ -467,8 +468,31 @@ impl<'t> Type<'t> {
     }
 }
 
+/// Adds the names of the variables and parameters that `n` itself declares.
+fn declared<'s>(src: &'s str, n: Node<'s>, names: &mut HashSet<&'s str>) {
+    match n.kind() {
+        "local_variable_declaration" | "multi_assignment_declaration" => {
+            let all = super::unused::declarators(src, n);
+            names.extend(all.into_iter().map(|(name, _)| name));
+        }
+        "formal_parameter"
+        | "closure_parameter"
+        | "catch_formal_parameter"
+        | "resource"
+        | "type_pattern"
+        | "instanceof_expression" => {
+            names.insert(name_of(src, n));
+        }
+        "for_in_statement" => {
+            let all = ["variable", "index"].map(|f| n.child_by_field_name(f));
+            names.extend(all.into_iter().flatten().map(|v| text(v, src)));
+        }
+        _ => {}
+    }
+}
+
 /// The names of a closure's parameters, `it` when it lists none.
-fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
+pub(super) fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
     let mut c = closure.walk();
     let list = closure
         .named_children(&mut c)
@@ -600,9 +624,7 @@ impl<'t> Cx<'t, '_> {
     pub fn own_field(&self, name: &str) -> bool {
         self.class().is_some_and(|c| {
             let mut all = self.file.types.borrow_mut();
-            let class = all
-                .entry(c.id())
-                .or_insert_with(|| Type::new(self.src, c));
+            let class = all.entry(c.id()).or_insert_with(|| Type::new(self.src, c));
             class.fields.contains_key(name)
         })
     }
@@ -613,7 +635,7 @@ impl<'t> Cx<'t, '_> {
         self.has_method(name)
             && self.class().is_some_and(|c| {
                 members(c).iter().any(|m| {
-                    m.kind() == "method_declaration"
+                    is_function(m.kind())
                         && name_of(self.src, *m) == name
                         && has_modifier(*m, "static")
                 })
@@ -647,13 +669,7 @@ impl<'t> Cx<'t, '_> {
         let names = self.file.script_names.get_or_init(|| {
             let mut names = HashSet::new();
             crate::preorder(self.tree.root(), |x| {
-                if matches!(
-                    x.kind(),
-                    "local_variable_declaration" | "multi_assignment_declaration"
-                ) {
-                    let all = super::unused::declarators(self.src, x);
-                    names.extend(all.into_iter().map(|(name, _)| name));
-                }
+                declared(self.src, x, &mut names);
                 !is_type(x.kind()) && x.kind() != "method_declaration"
             });
             names
@@ -862,27 +878,10 @@ impl<'t> Cx<'t, '_> {
         let names = all.entry(n.id()).or_insert_with(|| {
             let mut names = HashSet::new();
             crate::preorder(n, |x| {
-                match x.kind() {
-                    "local_variable_declaration" | "multi_assignment_declaration" => {
-                        let all = super::unused::declarators(self.src, x);
-                        names.extend(all.into_iter().map(|(name, _)| name));
-                    }
-                    "formal_parameter"
-                    | "closure_parameter"
-                    | "catch_formal_parameter"
-                    | "resource"
-                    | "type_pattern"
-                    | "instanceof_expression" => {
-                        names.insert(name_of(self.src, x));
-                    }
-                    "for_in_statement" => {
-                        let all = ["variable", "index"].map(|f| x.child_by_field_name(f));
-                        names.extend(all.into_iter().flatten().map(|v| text(v, self.src)));
-                    }
-                    // has its own
-                    "method_declaration" if x != n => return false,
-                    _ => {}
+                if x.kind() == "method_declaration" && x != n {
+                    return false; // has its own
                 }
+                declared(self.src, x, &mut names);
                 true
             });
             names
