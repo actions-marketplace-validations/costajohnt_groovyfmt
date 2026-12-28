@@ -690,6 +690,7 @@ mod tests {
         "class A {\n\n  def x = [1,\n    2]\n  def f() {\n\n    for (a in b) if (a) c({ d }) else { return [a: 1,\n      b: 2] };\n\n  }\n\n}\n",
         "class A { A() { }; int f() { try { a() } catch (E e) { throw e } finally { b({ c }) } } }\n",
         "import b.C\nclass A {\n  public def f(File x, List<String> xs) {\n    def String s = new String(\"a\".toString());\n    if (x != null && x.getName()) xs.each() { return new Integer('5') }\n    g(b.C.class, { (int) 1 })\n    return xs[xs.size() - 1]\n  }\n}\n",
+        "def f(String a, StringBuilder b, c) {\n  if (!a) { b.append('a').append('b') } else { d() }\n  if (!(c in a)) { c = c ? c : 1 } else { d() }\n  if (!c) c = 2\n  if (null == c) { return 'a' + 'b' } else { return 'c' }\n}\n",
         "def f(x) {\n  while (a) xs.each { y -> y.b({ c })\n    if (y != null && y.z) d() else if (e) g() }\n  return x == null ? false : true\n}\n",
     ];
 
