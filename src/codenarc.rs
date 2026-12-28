@@ -33,6 +33,53 @@ const MAX_FILES: usize = 256;
 const MAX_TOTAL_BYTES: u64 = 16 << 20;
 const NAMESPACE: &str = "http://codenarc.org/ruleset/1.0";
 
+/// The file names npm-groovy-lint finds a configuration by, in its order: the first one in a
+/// directory counts, and a `package.json` only with a `groovylintConfig`.
+pub const NPM_NAMES: [&str; 7] = [
+    ".groovylintrc.json",
+    ".groovylintrc.js",
+    ".groovylintrc.cjs",
+    ".groovylintrc.yml",
+    ".groovylintrc.yaml",
+    ".groovylintrc",
+    PACKAGE,
+];
+const PACKAGE: &str = "package.json";
+const PACKAGE_KEY: &str = "groovylintConfig";
+
+/// Why a configuration for npm-groovy-lint at `path` isn't read, for one of its forms that
+/// groovyfmt doesn't read.
+pub fn unread(path: &Path) -> Option<&'static str> {
+    if ["js", "cjs", "mjs"].iter().any(|e| has_ext(path, e)) {
+        Some("as groovyfmt doesn't run JavaScript")
+    } else if ["yml", "yaml"].iter().any(|e| has_ext(path, e))
+        || path.file_name().is_some_and(|n| n == ".groovylintrc")
+    {
+        Some("as groovyfmt reads only the JSON form")
+    } else {
+        None
+    }
+}
+
+/// Whether `path`, not one of groovyfmt's own names, is a configuration for npm-groovy-lint.
+pub fn for_npm(path: &Path) -> bool {
+    has_ext(path, "json") || unread(path).is_some()
+}
+
+/// The configuration npm-groovy-lint would use in `dir`, if there is one.
+pub fn npm_file(dir: &Path) -> Option<PathBuf> {
+    NPM_NAMES.iter().map(|n| dir.join(n)).find(|p| {
+        // one that can't be read or parsed is passed over, as npm-groovy-lint does
+        p.is_file()
+            && (!p.ends_with(PACKAGE)
+                || read(p).is_ok_and(|s| {
+                    s.contains(PACKAGE_KEY)
+                        && crate::json::parse(&strip_json_comments(&s))
+                            .is_ok_and(|v| !v.get(PACKAGE_KEY).is_null())
+                }))
+    })
+}
+
 /// The CodeNarc formatting rules groovyfmt's formatter covers, and how. Only rules whose
 /// violations formatting removes are here (checked against the formatter, not assumed from
 /// the names); the others count as rules groovyfmt has no equivalent for.
@@ -79,6 +126,11 @@ const SPACING: &str = "normalize_spacing = true";
 const MAP_COLON: &str = "SpaceAroundMapEntryColon";
 const MAP_COLON_DIFFERS: &str =
     "normalize_spacing writes `key: value`, where the source asks for `key:value`";
+
+/// Whether the formatter covers a rule only with `normalize_spacing`, or not even then.
+fn spaces(how: &str) -> bool {
+    how == SPACING || how == MAP_COLON_DIFFERS
+}
 
 /// A rule as CodeNarc would hold it after reading the configuration: CodeNarc runs each
 /// instance, so a rule is on when any instance of it is.
@@ -175,6 +227,8 @@ pub struct Import {
     props: BTreeSet<(String, String, String)>,
     /// What couldn't be read or interpreted, as `file:line: what`.
     notes: Vec<String>,
+    /// The sets of rules that couldn't be read, among the notes.
+    lost: Vec<String>,
     /// Rulesets read, for `-v`.
     rulesets: Vec<String>,
     /// The input files as named, for the header.
@@ -222,6 +276,20 @@ impl Merged {
     }
 }
 
+/// What becomes of a configuration (`Import::carry`).
+struct Carried {
+    indent: Option<usize>,
+    /// The lines of the `[lint]` table.
+    lint: String,
+    /// Rules that are on and that groovyfmt doesn't have, and those that need types.
+    missing: Vec<String>,
+    typed: Vec<String>,
+    /// Rules that are on and that the formatter covers, and how.
+    formatter: Vec<(&'static str, &'static str)>,
+    /// Settings that aren't carried over, and why.
+    left: Vec<String>,
+}
+
 /// Reads each file in turn. An error is a file that can't be read or isn't a configuration
 /// this understands; what can't be carried over from one that is goes in the report.
 pub fn import(files: &[PathBuf]) -> Result<Import, String> {
@@ -230,6 +298,7 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
         defines_set: false,
         props: BTreeSet::new(),
         notes: Vec::new(),
+        lost: Vec::new(),
         rulesets: Vec::new(),
         inputs: files.iter().map(|f| printable(&display_path(f))).collect(),
         root: PathBuf::new(),
@@ -378,14 +447,18 @@ impl Import {
         }
         self.reading.push(real.to_path_buf());
         let name = shown.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let r = if has_ext(shown, "xml") {
+        let r = if let Some(why) = unread(shown) {
+            Err(format!("not read, {why}"))
+        } else if has_ext(shown, "xml") {
             xml(src).and_then(|root| self.xml_ruleset(shown, &root))
-        } else if has_ext(shown, "json") || name.starts_with(".groovylintrc") {
-            if !has_ext(shown, "json") {
-                Err("only .groovylintrc.json is read, not the .js or YAML forms".into())
-            } else {
-                self.groovylintrc(shown, src)
-            }
+        } else if has_ext(shown, "json") {
+            crate::json::parse(&strip_json_comments(src)).and_then(|v| match name {
+                PACKAGE => match v.get(PACKAGE_KEY) {
+                    crate::json::Value::Null => Err(format!("has no `{PACKAGE_KEY}`")),
+                    v => self.groovylintrc(shown, v),
+                },
+                _ => self.groovylintrc(shown, &v),
+            })
         } else {
             self.dsl(shown, src)
         };
@@ -409,6 +482,12 @@ impl Import {
 
     fn note(&mut self, file: &Path, line: usize, what: impl std::fmt::Display) {
         self.push_note(format!("{}: {what}", place(file, line)));
+    }
+
+    /// `note`, on a whole set of rules that is missing for it.
+    fn lose(&mut self, file: &Path, line: usize, what: String) {
+        self.lost.push(printable(&shorten_to(&what, 160)));
+        self.note(file, line, what);
     }
 
     /// The rules of the ruleset at `path`, referenced from `from`: one CodeNarc bundles, or a
@@ -445,7 +524,7 @@ impl Import {
                     .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
         });
         if scheme {
-            self.note(
+            self.lose(
                 from,
                 line,
                 format!("{path}: not read, only local files are"),
@@ -459,7 +538,7 @@ impl Import {
                 .next()
                 .is_some_and(|c| matches!(c, std::path::Component::Prefix(_)))
         {
-            self.note(from, line, format!("{path}: not read, an absolute path"));
+            self.lose(from, line, format!("{path}: not read, an absolute path"));
             return None;
         }
         // relative to the referencing file's directory, or to a directory above it (CodeNarc
@@ -493,7 +572,7 @@ impl Import {
             return match r {
                 Ok(v) => Some(v),
                 Err(e) => {
-                    self.note(from, line, format!("{path}: {e}"));
+                    self.lose(from, line, format!("{path}: {e}"));
                     None
                 }
             };
@@ -503,7 +582,7 @@ impl Import {
         } else {
             "not found (a ruleset on the classpath, or a path relative to another directory)"
         };
-        self.note(from, line, format!("{path}: {why}"));
+        self.lose(from, line, format!("{path}: {why}"));
         None
     }
 
@@ -856,9 +935,8 @@ impl Import {
     /// `.groovylintrc.json`, as npm-groovy-lint reads it: `extends` presets, then `rules`,
     /// where a rule is off as "off" or with `enabled: false`, `disabled: true` or
     /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`.
-    fn groovylintrc(&mut self, file: &Path, src: &str) -> Result<Vec<Inst>, String> {
-        let v = crate::json::parse(&strip_json_comments(src))?;
-        let crate::json::Value::Obj(top) = &v else {
+    fn groovylintrc(&mut self, file: &Path, v: &crate::json::Value) -> Result<Vec<Inst>, String> {
+        let crate::json::Value::Obj(top) = v else {
             return Err("not a .groovylintrc.json (not a JSON object)".into());
         };
         let shown = printable(&display_path(file));
@@ -891,7 +969,7 @@ impl Import {
         };
         for e in ext {
             if !self.preset(e, &mut rules, 0) {
-                self.note(
+                self.lose(
                     file,
                     0,
                     format!("extends {e}: not an npm-groovy-lint {NPM_GROOVY_LINT_VERSION} preset"),
@@ -1144,16 +1222,23 @@ impl Import {
         after.is_some_and(|(_, _, v)| v.contains("\\s") || v.contains(' '))
     }
 
-    /// The `.groovyfmt.toml` text: suggested formatter settings, the `[lint]` table, and
-    /// the report of what isn't carried over, as comments.
-    pub fn toml(&self) -> String {
-        let states = self.states();
-        let on: Vec<&str> = states
+    /// The spaces of a level that the source sets for Indentation, if `indent` can take them.
+    fn indent(&self) -> Option<usize> {
+        let last = self
+            .insts
             .iter()
-            .filter(|(_, on)| **on)
-            .map(|(n, _)| *n)
-            .collect();
-        let fmt: Vec<(&str, &str)> = FORMATTER
+            .rfind(|i| i.on && i.name == "Indentation")?;
+        let Some(Val::Lit(n)) = last.props.get("spacesPerIndentLevel") else {
+            return None;
+        };
+        (1..=16).find(|i| i.to_string() == *n)
+    }
+
+    /// The rules and settings of the source, sorted by what groovyfmt does with them.
+    fn carry(&self) -> Carried {
+        let states = self.states();
+        let on = || states.iter().filter(|(_, on)| **on).map(|(n, _)| *n);
+        let formatter: Vec<(&'static str, &'static str)> = FORMATTER
             .iter()
             .filter(|(n, _)| states.get(n) == Some(&true))
             .map(|&(n, how)| match n {
@@ -1161,52 +1246,96 @@ impl Import {
                 _ => (n, how),
             })
             .collect();
-        let typed: Vec<&str> = on.iter().copied().filter(|n| needs_types(n)).collect();
-        let missing: Vec<&str> = on
-            .iter()
-            .copied()
-            .filter(|n| !ours(n) && !needs_types(n) && !fmt.iter().any(|(f, _)| f == n))
-            .collect();
-
-        let mut o = format!(
-            "# groovyfmt --import-codenarc {}\n# (CodeNarc {CODENARC_VERSION} rulesets, npm-groovy-lint {NPM_GROOVY_LINT_VERSION} presets)\n",
-            self.inputs.join(" ")
-        );
-        // formatter settings go before [lint]; commented out, since they reformat files
-        let indent = self
-            .props
-            .iter()
-            .find(|(r, p, v)| {
-                r == "Indentation"
-                    && p == "spacesPerIndentLevel"
-                    && v.parse::<u8>().is_ok_and(|n| (1..=16).contains(&n))
-            })
-            .filter(|_| states.get("Indentation") == Some(&true));
-        let spacing = fmt.iter().any(|(_, how)| *how == SPACING);
-        if indent.is_some() || spacing {
-            o += "\n# The formatter covers some formatting rules the source enables with these settings:\n";
-            if let Some(n) = indent.and_then(|(_, _, n)| n.parse::<u8>().ok()) {
-                o += &format!("# indent = {n}\n");
-            }
-            if spacing {
-                o += &format!("# {SPACING}\n");
-            }
-        }
-        o += "\n[lint]\n";
-        let mut left = Vec::new();
+        let names = |f: &dyn Fn(&str) -> bool| on().filter(|n| f(n)).map(String::from).collect();
+        let typed = names(&needs_types);
+        let missing =
+            names(&|n| !ours(n) && !needs_types(n) && !formatter.iter().any(|(f, _)| *f == n));
+        let (mut lint, mut left) = (String::new(), Vec::new());
         for r in crate::lint::RULES {
             if let Some(&on) = states.get(r.name) {
                 if on {
                     let (to, not) = self.setting(r.name);
                     left.extend(not);
-                    o += &format!("{} = {to}\n", r.name);
+                    lint += &format!("{} = {to}\n", r.name);
                 } else {
-                    o += &format!("{} = false\n", r.name);
+                    lint += &format!("{} = false\n", r.name);
                 }
             } else if self.defines_set && known(r.name) {
-                o += &format!("{} = false\n", r.name);
+                lint += &format!("{} = false\n", r.name);
             }
         }
+        // of the rules that aren't carried over, only the formatter's have a use for them
+        let indent = self.indent();
+        left.extend(
+            self.props
+                .iter()
+                .filter(|(r, _, _)| r != MAP_COLON || !self.spaced_colon())
+                .filter(|(r, p, _)| p != "priority" && formatter.iter().any(|(f, _)| f == r))
+                .filter(|(_, p, _)| indent.is_none() || p != "spacesPerIndentLevel")
+                .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v))),
+        );
+        Carried {
+            indent,
+            lint,
+            missing,
+            typed,
+            formatter,
+            left,
+        }
+    }
+
+    /// The first set of rules that couldn't be read, if any.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.first().map(String::as_str)
+    }
+
+    /// One line on what a run with this configuration leaves out; `None` when that is nothing.
+    pub fn unused(&self) -> Option<String> {
+        let c = self.carry();
+        // of the rules the formatter covers, those that take a setting which isn't made
+        let spacing = c.formatter.iter().filter(|(_, how)| spaces(how)).count();
+        let rules = c.missing.len() + c.typed.len() + spacing;
+        let mut parts = Vec::new();
+        for (n, what) in [
+            (rules, "of its rules"),
+            (c.left.len(), "of its settings"),
+            (self.notes.len(), "other parts of it"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
+        let last = parts.pop()?;
+        let parts = match parts.is_empty() {
+            true => last,
+            false => format!("{} and {last}", parts.join(", ")),
+        };
+        Some(match self.lost() {
+            None => format!("{parts} not used"),
+            Some(one) => format!("rules are missing ({one}); {parts} not used"),
+        })
+    }
+
+    /// The `.groovyfmt.toml` text: formatter settings, the `[lint]` table, and the report of
+    /// what isn't carried over, as comments.
+    pub fn toml(&self) -> String {
+        let states = self.states();
+        let c = self.carry();
+        let mut o = format!(
+            "# groovyfmt --import-codenarc {}\n# (CodeNarc {CODENARC_VERSION} rulesets, npm-groovy-lint {NPM_GROOVY_LINT_VERSION} presets)\n",
+            self.inputs.join(" ")
+        );
+        // formatter settings go before [lint]
+        if let Some(n) = c.indent {
+            o += &format!("\nindent = {n}\n");
+        }
+        // commented out, since it changes far more than the source's own tools would
+        if c.formatter.iter().any(|(_, how)| *how == SPACING) {
+            o += "\n# The formatter covers some formatting rules the source enables with this setting:\n";
+            o += &format!("# {SPACING}\n");
+        }
+        o += "\n[lint]\n";
+        o += &c.lint;
         if self.defines_set {
             o += "# groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.\n";
         }
@@ -1220,26 +1349,19 @@ impl Import {
         };
         list(
             "Enabled in the source, no groovyfmt equivalent yet",
-            missing.iter().map(|s| s.to_string()).collect(),
+            c.missing,
         );
         list(
             "Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope",
-            typed.iter().map(|s| s.to_string()).collect(),
+            c.typed,
         );
         list(
             "Formatting rules groovyfmt's formatter covers",
-            fmt.iter().map(|(n, how)| format!("{n}: {how}")).collect(),
+            (c.formatter.iter())
+                .map(|(n, how)| format!("{n}: {how}"))
+                .collect(),
         );
-        // of the rules that aren't carried over, only the formatter's have a use for them
-        left.extend(
-            self.props
-                .iter()
-                .filter(|(r, _, _)| r != MAP_COLON || !self.spaced_colon())
-                .filter(|(r, p, _)| p != "priority" && fmt.iter().any(|(f, _)| f == r))
-                .filter(|(_, p, _)| indent.is_none() || p != "spacesPerIndentLevel")
-                .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v))),
-        );
-        list("Rule properties not carried over", left);
+        list("Rule properties not carried over", c.left);
         if !self.defines_set {
             // codenarc.properties alone: it doesn't say which rules run
             let other = self
@@ -1309,9 +1431,13 @@ fn wrap(items: &[String]) -> String {
 
 /// A value on one line, at most 60 characters.
 fn shorten(v: &str) -> String {
+    shorten_to(v, 60)
+}
+
+fn shorten_to(v: &str, most: usize) -> String {
     let one: String = v.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > 60 {
-        format!("{}...", one.chars().take(57).collect::<String>())
+    if one.chars().count() > most {
+        format!("{}...", one.chars().take(most - 3).collect::<String>())
     } else {
         one
     }
@@ -2027,7 +2153,7 @@ mod tests {
             t.contains("DuplicateImport.enabled = flag: not a literal"),
             "{t}"
         );
-        assert!(t.contains("# indent = 2\n"), "{t}");
+        assert!(t.contains("\nindent = 2\n"), "{t}");
         assert!(
             t.contains("TrailingWhitespace: trailing whitespace is always removed"),
             "{t}"
@@ -2074,7 +2200,7 @@ mod tests {
             t.contains("\nUnnecessaryGString = true\n"),
             "a warning: {t}"
         );
-        assert!(t.contains("# indent = 2"), "{t}");
+        assert!(t.contains("\nindent = 2\n"), "{t}");
         assert!(t.contains("rules.NoSuch: not a CodeNarc"), "{t}");
         assert!(t.contains("env: not about rules"), "{t}");
         // jenkinsfile extends recommended and turns rules off

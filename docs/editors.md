@@ -13,7 +13,7 @@ Editors use groovyfmt in one of two ways. A language server client runs `groovyf
 
 How it treats documents:
 
-- Each document gets the config `--stdin-filepath` would find for its path, read again on every request, so an edited `.groovyfmt.toml` applies right away.
+- Each document gets the config `--stdin-filepath` would find for its path, read again on every request, so an edited `.groovyfmt.toml` applies right away. Without one, that is a `.groovylintrc.json` ([npm-groovy-lint's configuration](configuration.md#npm-groovy-lints-configuration)). What of it isn't used goes to the client's log once, and one that isn't read (`.groovylintrc.js`) is shown as a warning.
 - An excluded file gets no diagnostics and no edits.
 - A buffer that doesn't parse gets its parse errors and no edits.
 - `--config` and `--indent` apply as on the command line.

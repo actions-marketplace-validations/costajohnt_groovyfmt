@@ -41,7 +41,8 @@ node_modules, build (except a package named build under a src directory within
 its project), and anything matching the config file's `exclude` patterns
 (which also apply to files named here).
 Each file uses the nearest .groovyfmt.toml / groovyfmt.toml in its directory or
-above it; a nested config replaces its parent's, nothing is merged.
+above it; a nested config replaces its parent's, nothing is merged. Without one, it
+uses the nearest .groovylintrc.json, npm-groovy-lint's configuration.
 
 Modes:
       (default)            Format files in place
@@ -475,8 +476,24 @@ fn report<'a>(cfgs: impl IntoIterator<Item = &'a Config>) {
         if seen.insert(&c.file) {
             match &c.file {
                 Some(p) => eprintln!("config: {}", shown(p)),
+                None if c.notice.is_some() => {
+                    eprintln!("config: none that is read, using defaults")
+                }
                 None => eprintln!("config: none found, using defaults"),
             }
+        }
+    }
+}
+
+/// What to say of each configuration for npm-groovy-lint in play, once: that it isn't read, or
+/// for a run that lints, what of it isn't used. On stderr, last, where it is seen.
+fn notices<'a>(cfgs: impl IntoIterator<Item = &'a Config>, lints: bool) {
+    let mut seen = HashSet::new();
+    for c in cfgs {
+        if let Some(n) = c.notice.as_ref().filter(|_| lints || c.file.is_none())
+            && seen.insert(n)
+        {
+            eprintln!("groovyfmt: {n}");
         }
     }
 }
@@ -502,8 +519,15 @@ fn main() {
     }
     let mut res = resolver(&a);
     let code = match a.mode {
-        Mode::Rules => rules(&one_config(&mut res, &a)),
-        Mode::Explain(ref rule) => explain(rule, &one_config(&mut res, &a)),
+        Mode::Rules | Mode::Explain(_) => {
+            let cfg = one_config(&mut res, &a);
+            let code = match a.mode {
+                Mode::Explain(ref rule) => explain(rule, &cfg),
+                _ => rules(&cfg),
+            };
+            notices([&*cfg], true);
+            code
+        }
         Mode::Stdin => stdin(&mut res, &a),
         Mode::Lint if a.stdin => lint_stdin(&mut res, &a),
         // the --config file, read once; any other config is read afresh for each request
@@ -574,6 +598,10 @@ fn main() {
                 Mode::Tree => tree(&files),
                 _ => fmt(&files, &links, &cfgs, &a),
             };
+            let lints = matches!(a.mode, Mode::Lint | Mode::LintStats);
+            if lints || matches!(a.mode, Mode::Write | Mode::Check) {
+                notices(files.iter().map(|f| &*cfgs[f]), lints);
+            }
             if nothing { code.max(1) } else { code }
         }
     };
@@ -642,6 +670,18 @@ fn explain(name: &str, cfg: &Config) -> i32 {
         bad = indent(r.bad),
         good = indent(r.good),
     ));
+    let other = cfg
+        .file
+        .as_ref()
+        .filter(|f| groovyfmt::codenarc::for_npm(f));
+    if let Some(f) = other {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let f = shown(f.strip_prefix(cwd).unwrap_or(f));
+        print_raw(&format!(
+            "\nThe settings here come from {f}, which a .groovyfmt.toml replaces. To start from them:\n    groovyfmt --import-codenarc {} > .groovyfmt.toml\n",
+            config::shell_word(&f)
+        ));
+    }
     0
 }
 
@@ -723,7 +763,7 @@ fn lint_stdin(res: &mut Resolver, a: &Args) -> i32 {
         cfgs.insert(path.clone(), one_config(res, a));
         files.push(path);
     }
-    lint_files(
+    let code = lint_files(
         &files,
         &HashMap::new(),
         &cfgs,
@@ -731,7 +771,9 @@ fn lint_stdin(res: &mut Resolver, a: &Args) -> i32 {
         None,
         res.fixed(),
         Some(&src),
-    )
+    );
+    notices(cfgs.values().map(|c| &**c), true);
+    code
 }
 
 fn stdin(res: &mut Resolver, a: &Args) -> i32 {
@@ -745,6 +787,7 @@ fn stdin(res: &mut Resolver, a: &Args) -> i32 {
     let src = String::from_utf8(src)
         .unwrap_or_else(|_| die("reading stdin: stream did not contain valid UTF-8"));
     let formatted = format_some(&src, &cfg.style, &a.lines);
+    notices([&*cfg], false);
     if let Some(why) = groovyfmt::wrap::take_fallback().filter(|_| a.verbose) {
         let name = path.map_or_else(|| "<stdin>".to_string(), shown);
         eprintln!("not wrapped {name}: {why}");

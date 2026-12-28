@@ -18,7 +18,7 @@ It adds two linters:
 
 Lint findings fail the run. Formatting differences are a warning, MegaLinter's default for formatters. If you use `ENABLE_LINTERS`, add the keys you want to it. MegaLinter's own `GROOVY_NPM_GROOVY_LINT` keeps running beside them unless you disable it.
 
-- **Configuration:** groovyfmt finds the nearest `.groovyfmt.toml` for each file, as on the [command line](../docs/configuration.md).
+- **Configuration:** groovyfmt finds the nearest `.groovyfmt.toml` for each file, as on the [command line](../docs/configuration.md). Without one it uses the project's `.groovylintrc.json`, the file `GROOVY_NPM_GROOVY_LINT` uses ([how](../docs/configuration.md#npm-groovy-lints-configuration)); this needs a groovyfmt after 0.33.0. MegaLinter also looks for that file in `.github/linters` and `.config`, and has a default of its own; groovyfmt uses none of these. To use one, name it: `GROOVY_GROOVYFMT_ARGUMENTS: "--config .github/linters/.groovylintrc.json"`.
 - **Files that don't parse** are skipped and don't fail the run. To make them fail, set `GROOVY_GROOVYFMT_ARGUMENTS: "--strict"`.
 - **Nextflow** files (`.nf`) are not supported.
 - **Install:** the plugin downloads the release binary for x64 or arm64 Linux and checks it against a SHA-256 written in the descriptor. MegaLinter's native mode installs nothing for plugins, so install groovyfmt yourself there.
