@@ -213,6 +213,21 @@ UnnecessaryPublicModifier = true
 UnnecessaryReturnKeyword = false
 UnnecessaryTernaryExpression = true
 UnnecessaryTransientModifier = true
+ClassJavadoc = false
+ClosureAsLastMethodParameter = true
+CompileStatic = false
+FieldTypeRequired = false
+ImplicitReturnStatement = false
+MethodParameterTypeRequired = false
+MethodReturnTypeRequired = false
+MisorderedStaticImports = { comesBefore = false }
+NoDef = false
+NoWildcardImports = false
+VariableTypeRequired = false
+DuplicateListLiteral = { doNotApplyToFileNames = "*Spec.groovy, Page.groovy" }
+DuplicateMapLiteral = { doNotApplyToFileNames = "*Spec.groovy" }
+DuplicateNumberLiteral = { doNotApplyToFileNames = "*Spec.groovy, Crawler.groovy, DefaultNavigator.groovy" }
+DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDriverWithExpectations.groovy, Configuration.groovy, Page.groovy, BindingUpdater.groovy, TextMatchingSupport.groovy, DefaultNavigator.groovy" }
 UnnecessaryBigDecimalInstantiation = true
 UnnecessaryBigIntegerInstantiation = true
 UnnecessaryBooleanInstantiation = true
@@ -248,12 +263,10 @@ UseCollectMany = true
 UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (62):
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
-#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, CouldBeElvis, CouldBeSwitchStatement,
-#   DuplicateListLiteral, DuplicateMapLiteral, DuplicateNumberLiteral,
-#   DuplicateStringLiteral, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+# Enabled in the source, no groovyfmt equivalent yet (56):
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
+#   CouldBeSwitchStatement, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
 #   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
@@ -265,12 +278,12 @@ UseCollectNested = true
 #   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
-#   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   MisorderedStaticImports, NoDouble, NoFloat, NoJavaUtilDate, OneTopLevelClass,
-#   ParameterReassignment, PublicMethodsBeforeNonPublicMethods,
-#   SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter, StatelessClass,
-#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   TernaryCouldBeElvis, UseCollectMany, UseCollectNested
+#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, NoDouble, NoFloat,
+#   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
+#   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
+#   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
+#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis, UseCollectMany,
+#   UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

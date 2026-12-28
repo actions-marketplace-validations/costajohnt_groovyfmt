@@ -4,6 +4,7 @@
 
 ### Added
 
+- 15 CodeNarc rules, all off by default: 11 on types and conventions (`NoDef`, `VariableTypeRequired`, `CompileStatic`, `NoWildcardImports` and others), 3 of them with a fix (`ClosureAsLastMethodParameter`, `ImplicitReturnStatement`, `MisorderedStaticImports`), and 4 on literals written more than once (`DuplicateStringLiteral` and others). They have CodeNarc's options.
 - 9 CodeNarc rules on braces, all off by default and all with a fix: `IfStatementBraces`, `ElseBlockBraces`, `ForStatementBraces` and `WhileStatementBraces` add missing braces; `BracesForClass`, `BracesForMethod`, `BracesForIfElse`, `BracesForForLoop` and `BracesForTryCatchFinally` move a brace to the line the options ask for.
 - 11 CodeNarc rules on layout, all off by default: `ClassStartsWithBlankLine`, `BlockEndsWithBlankLine`, `MissingBlankLineAfterImports`, `TrailingComma` and others. The options CodeNarc has for them work: `ClassStartsWithBlankLine = { blankLineRequired = false }`. `--fix` fixes all but `NoTabCharacter`, and never against the formatter: after either has run, the other changes nothing back.
 - `--import-codenarc` lists SpaceAfterNotOperator, SpaceAfterSemicolon and SpaceAroundMapEntryColon as rules the formatter covers with `normalize_spacing`.
@@ -23,6 +24,7 @@
 
 ### Fixed
 
+- `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 
 ## 0.33.0 (2026-12-28)

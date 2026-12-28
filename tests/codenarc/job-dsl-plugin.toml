@@ -213,6 +213,21 @@ UnnecessaryPublicModifier = true
 UnnecessaryReturnKeyword = true
 UnnecessaryTernaryExpression = true
 UnnecessaryTransientModifier = true
+ClassJavadoc = false
+ClosureAsLastMethodParameter = true
+CompileStatic = false
+FieldTypeRequired = true
+ImplicitReturnStatement = false
+MethodParameterTypeRequired = false
+MethodReturnTypeRequired = false
+MisorderedStaticImports = { comesBefore = false }
+NoDef = false
+NoWildcardImports = true
+VariableTypeRequired = false
+DuplicateListLiteral = false
+DuplicateMapLiteral = false
+DuplicateNumberLiteral = false
+DuplicateStringLiteral = false
 UnnecessaryBigDecimalInstantiation = true
 UnnecessaryBigIntegerInstantiation = true
 UnnecessaryBooleanInstantiation = true
@@ -248,34 +263,33 @@ UseCollectMany = true
 UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (82):
+# Enabled in the source, no groovyfmt equivalent yet (78):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, ChainedTest, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis, CoupledTestCase,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod, ExplicitCallToDivMethod,
-#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
-#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
-#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
-#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
-#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
-#   GetterMethodCouldBeProperty, ImplementationAsType, InvertedCondition, InvertedIfElse,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
-#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
-#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, MisorderedStaticImports,
-#   NestedForLoop, NoJavaUtilDate, NoScriptBindings, NoWildcardImports,
-#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
-#   OptionalField, OptionalMethodParameter, ParameterReassignment, Println,
-#   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessClass,
-#   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
-#   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VolatileLongOrDoubleField
+#   AssignCollectionUnique, ChainedTest, CloseWithoutCloseable, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CoupledTestCase, ExplicitArrayListInstantiation,
+#   ExplicitCallToAndMethod, ExplicitCallToDivMethod, ExplicitCallToGetAtMethod,
+#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod, ExplicitCallToModMethod,
+#   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
+#   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
+#   ExplicitCallToXorMethod, ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
+#   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
+#   ExplicitStackInstantiation, ExplicitTreeSetInstantiation,
+#   FinalClassWithProtectedMember, GetterMethodCouldBeProperty, ImplementationAsType,
+#   InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
+#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   NestedForLoop, NoJavaUtilDate, NoScriptBindings, NonFinalSubclassOfSensitiveInterface,
+#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
+#   OptionalMethodParameter, ParameterReassignment, Println, PrivateFieldCouldBeFinal,
+#   PublicMethodsBeforeNonPublicMethods, StatelessClass, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, SwallowThreadDeath, SystemErrPrint, SystemOutPrint,
+#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
+#   VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass
