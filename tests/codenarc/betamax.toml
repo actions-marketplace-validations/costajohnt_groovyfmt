@@ -56,108 +56,148 @@ ClassNameSameAsFilename = true
 UnusedPrivateField = true
 UnusedPrivateMethod = true
 UnusedVariable = true
+CatchArrayIndexOutOfBoundsException = true
+CatchError = true
+CatchException = true
+CatchIllegalMonitorStateException = true
+CatchIndexOutOfBoundsException = true
+CatchNullPointerException = true
+CatchRuntimeException = true
+CatchThrowable = true
+ThrowError = true
+ThrowException = true
+ThrowNullPointerException = true
+ThrowRuntimeException = true
+ThrowThrowable = true
+ConfusingClassNamedException = true
+ExceptionExtendsError = true
+ExceptionExtendsThrowable = true
+ReturnNullFromCatchBlock = true
+BusyWait = true
+DoubleCheckedLocking = true
+InconsistentPropertyLocking = true
+InconsistentPropertySynchronization = true
+NestedSynchronization = true
+StaticCalendarField = true
+StaticConnection = true
+StaticDateFormatField = true
+StaticMatcherField = true
+StaticSimpleDateFormatField = true
+SynchronizedMethod = true
+SynchronizedOnBoxedPrimitive = true
+SynchronizedOnGetClass = true
+SynchronizedOnReentrantLock = true
+SynchronizedOnString = true
+SynchronizedOnThis = true
+SynchronizedReadObjectMethod = true
+ThisReferenceEscapesConstructor = true
+ThreadGroup = true
+ThreadLocalNotStaticFinal = true
+ThreadYield = true
+UseOfNotifyMethod = true
+VolatileArrayField = true
+WaitOutsideOfWhileLoop = true
+FileCreateTempFile = true
+GrailsMassAssignment = true
+InsecureRandom = true
+NonFinalPublicField = true
+ObjectFinalize = true
+PublicFinalizeMethod = true
+SystemExit = true
+UnsafeArrayDeclaration = true
+EnumCustomSerializationIgnored = true
+SerialPersistentFields = true
+SerialVersionUID = true
+SerializableClassMustDefineSerialVersionUID = true
+LoggerForDifferentClass = true
+LoggerWithWrongModifiers = true
+LoggingSwallowsStacktrace = true
+MultipleLoggers = true
+PrintStackTrace = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (300):
+# Enabled in the source, no groovyfmt equivalent yet (242):
 #   AbcMetric, AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, AssignmentToStaticFieldFromInstanceMethod,
 #   BlankLineBeforePackage, BlockEndsWithBlankLine, BlockStartsWithBlankLine,
 #   BooleanGetBoolean, BooleanMethodReturnsNull, BracesForClass, BracesForForLoop,
 #   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
-#   BuilderMethodWithSideEffects, BusyWait, CatchArrayIndexOutOfBoundsException,
-#   CatchError, CatchException, CatchIllegalMonitorStateException,
-#   CatchIndexOutOfBoundsException, CatchNullPointerException, CatchRuntimeException,
-#   CatchThrowable, ChainedTest, ClassEndsWithBlankLine, ClassForName, ClassName,
-#   ClassNameSameAsSuperclass, ClassSize, ClassStartsWithBlankLine, CloneableWithoutClone,
-#   CloseWithoutCloseable, ClosureAsLastMethodParameter,
+#   BuilderMethodWithSideEffects, ChainedTest, ClassEndsWithBlankLine, ClassForName,
+#   ClassName, ClassNameSameAsSuperclass, ClassSize, ClassStartsWithBlankLine,
+#   CloneableWithoutClone, CloseWithoutCloseable, ClosureAsLastMethodParameter,
 #   ClosureStatementOnOpeningLineOfMultipleLineClosure, CollectAllIsDeprecated,
-#   CompareToWithoutComparable, CompileStatic, ConfusingClassNamedException,
-#   ConfusingMethodName, ConfusingMultipleReturns, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, CrapMetric,
-#   CyclomaticComplexity, DirectConnectionManagement, DoubleCheckedLocking,
-#   DuplicateListLiteral, DuplicateMapLiteral, DuplicateNumberLiteral,
-#   DuplicateStringLiteral, ElseBlockBraces, EmptyClass, EmptyMethod,
-#   EmptyMethodInAbstractClass, EnumCustomSerializationIgnored, ExceptionExtendsError,
-#   ExceptionExtendsThrowable, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
-#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
-#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
-#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitGarbageCollection,
-#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
+#   CompareToWithoutComparable, CompileStatic, ConfusingMethodName,
+#   ConfusingMultipleReturns, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
+#   CouldBeSwitchStatement, CoupledTestCase, CrapMetric, CyclomaticComplexity,
+#   DirectConnectionManagement, DuplicateListLiteral, DuplicateMapLiteral,
+#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces, EmptyClass,
+#   EmptyMethod, EmptyMethodInAbstractClass, ExplicitArrayListInstantiation,
+#   ExplicitCallToAndMethod, ExplicitCallToCompareToMethod, ExplicitCallToDivMethod,
+#   ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod,
+#   ExplicitCallToMinusMethod, ExplicitCallToModMethod, ExplicitCallToMultiplyMethod,
+#   ExplicitCallToOrMethod, ExplicitCallToPlusMethod, ExplicitCallToPowerMethod,
+#   ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod,
+#   ExplicitGarbageCollection, ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
 #   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldName,
-#   FieldTypeRequired, FileCreateTempFile, FinalClassWithProtectedMember,
-#   ForStatementBraces, GStringAsMapKey, GStringExpressionWithinString,
-#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
-#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
-#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
-#   GrailsMassAssignment, GrailsPublicControllerMethod, GrailsServletContextReference,
-#   GrailsStatelessService, GroovyLangImmutable, HardCodedWindowsFileSeparator,
-#   HardCodedWindowsRootDirectory, HashtableIsObsolete, IfStatementBraces,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, ImplicitClosureParameter, ImplicitReturnStatement,
-#   ImportFromSunPackages, InconsistentPropertyLocking,
-#   InconsistentPropertySynchronization, InsecureRandom, Instanceof, InterfaceName,
+#   FieldTypeRequired, FinalClassWithProtectedMember, ForStatementBraces, GStringAsMapKey,
+#   GStringExpressionWithinString, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
+#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
+#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
+#   GrailsServletContextReference, GrailsStatelessService, GroovyLangImmutable,
+#   HardCodedWindowsFileSeparator, HardCodedWindowsRootDirectory, HashtableIsObsolete,
+#   IfStatementBraces, IfStatementCouldBeTernary, IllegalClassMember,
+#   IllegalClassReference, IllegalPackageReference, IllegalRegex, IllegalString,
+#   IllegalSubclass, ImplementationAsType, ImplicitClosureParameter,
+#   ImplicitReturnStatement, ImportFromSunPackages, Instanceof, InterfaceName,
 #   InterfaceNameSameAsSuperInterface, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
 #   JUnitLostTest, JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty,
 #   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
 #   JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
 #   JUnitUnnecessaryThrowsException, JdbcConnectionReference, JdbcResultSetReference,
-#   JdbcStatementReference, LineLength, LocaleSetDefault, LoggerForDifferentClass,
-#   LoggerWithWrongModifiers, LoggingSwallowsStacktrace, LongLiteralWithLowerCaseL,
+#   JdbcStatementReference, LineLength, LocaleSetDefault, LongLiteralWithLowerCaseL,
 #   MethodCount, MethodName, MethodParameterTypeRequired, MethodReturnTypeRequired,
 #   MethodSize, MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, MultipleLoggers, MultipleUnaryOperators,
-#   NestedBlockDepth, NestedForLoop, NestedSynchronization, NoDef, NoDouble, NoFloat,
-#   NoJavaUtilDate, NoScriptBindings, NoTabCharacter, NoWildcardImports,
-#   NonFinalPublicField, NonFinalSubclassOfSensitiveInterface, ObjectFinalize,
+#   MissingBlankLineBeforeAnnotatedField, MultipleUnaryOperators, NestedBlockDepth,
+#   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoScriptBindings,
+#   NoTabCharacter, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
 #   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
 #   OptionalMethodParameter, PackageName, PackageNameMatchesFilePath,
 #   ParameterAssignmentInFilterClosure, ParameterCount, ParameterName,
-#   ParameterReassignment, PrintStackTrace, Println, PrivateFieldCouldBeFinal,
-#   PropertyName, PublicFinalizeMethod, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
-#   ReturnNullFromCatchBlock, ReturnsNullInsteadOfEmptyArray,
-#   ReturnsNullInsteadOfEmptyCollection, SerialPersistentFields, SerialVersionUID,
-#   SerializableClassMustDefineSerialVersionUID, SimpleDateFormatMissingLocale,
-#   SpaceAfterNotOperator, SpaceAfterSemicolon, SpaceAroundMapEntryColon, StatelessClass,
-#   StatelessSingleton, StaticCalendarField, StaticConnection, StaticDateFormatField,
-#   StaticFieldsBeforeInstanceFields, StaticMatcherField,
-#   StaticMethodsBeforeInstanceMethods, StaticSimpleDateFormatField, SwallowThreadDeath,
-#   SynchronizedMethod, SynchronizedOnBoxedPrimitive, SynchronizedOnGetClass,
-#   SynchronizedOnReentrantLock, SynchronizedOnString, SynchronizedOnThis,
-#   SynchronizedReadObjectMethod, SystemErrPrint, SystemExit, SystemOutPrint,
-#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, ThisReferenceEscapesConstructor,
-#   ThreadGroup, ThreadLocalNotStaticFinal, ThreadYield, ThrowError, ThrowException,
-#   ThrowNullPointerException, ThrowRuntimeException, ThrowThrowable, TrailingComma,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanExpression, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryCollectionCall,
-#   UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
-#   UnnecessaryFail, UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryGetter, UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
+#   ParameterReassignment, Println, PrivateFieldCouldBeFinal, PropertyName,
+#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
+#   RequiredString, ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
+#   SimpleDateFormatMissingLocale, SpaceAfterNotOperator, SpaceAfterSemicolon,
+#   SpaceAroundMapEntryColon, StatelessClass, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
+#   TernaryCouldBeElvis, TrailingComma, UnnecessaryBigDecimalInstantiation,
+#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanExpression,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
+#   UnnecessaryCollectCall, UnnecessaryCollectionCall, UnnecessaryConstructor,
+#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
+#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
+#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement, UnnecessaryFail,
+#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation, UnnecessaryGetter,
+#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
 #   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
 #   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryObjectReferences,
 #   UnnecessaryOverridingMethod, UnnecessaryParenthesesForMethodCallWithClosure,
 #   UnnecessaryPublicModifier, UnnecessaryReturnKeyword,
 #   UnnecessarySafeNavigationOperator, UnnecessarySelfAssignment, UnnecessarySetter,
 #   UnnecessaryStringInstantiation, UnnecessaryTernaryExpression, UnnecessaryToString,
-#   UnnecessaryTransientModifier, UnsafeArrayDeclaration, UnusedArray,
-#   UnusedMethodParameter, UnusedObject, UnusedPrivateMethodParameter,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, UseOfNotifyMethod, VariableName, VariableTypeRequired,
-#   VectorIsObsolete, VolatileArrayField, VolatileLongOrDoubleField,
-#   WaitOutsideOfWhileLoop, WhileStatementBraces
+#   UnnecessaryTransientModifier, UnusedArray, UnusedMethodParameter, UnusedObject,
+#   UnusedPrivateMethodParameter, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, VariableName,
+#   VariableTypeRequired, VectorIsObsolete, VolatileLongOrDoubleField,
+#   WhileStatementBraces
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass
