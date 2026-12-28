@@ -318,14 +318,28 @@ fn check(
     }
     // an edit that changes only whitespace must leave every token as it was, those in its range
     // too
+    let spaces = |e: &Edit| non_whitespace(&src[e.range.clone()]).eq(non_whitespace(&e.with));
     let (cut, put): (Vec<_>, Vec<_>) = edits
         .iter()
         .zip(inserted)
-        .filter(|(e, _)| !non_whitespace(&src[e.range.clone()]).eq(non_whitespace(&e.with)))
+        .filter(|(e, _)| !spaces(e))
         .map(|(e, ins)| (e.range.clone(), ins.clone()))
         .unzip();
+    // what a rewrite that keeps the code (`rewritten`) takes and adds, instead of all of its range
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    for (i, (e, ins)) in edits.iter().zip(inserted).enumerate() {
+        let rule = calls.get(i).copied().unwrap_or_default();
+        if let Some((taken, added)) = crate::lint::rewritten(rule, src, e) {
+            let shift = |by: usize| move |r: Range<usize>| r.start + by..r.end + by;
+            old.extend(taken.into_iter().map(shift(e.range.start)));
+            new.extend(added.into_iter().map(shift(ins.start)));
+        } else if !spaces(e) {
+            old.push(e.range.clone());
+            new.push(ins.clone());
+        }
+    }
     // comments too must match exactly: no fix edits whitespace outside its ranges
-    if tokens(src, &before, &cut, false) != tokens(out, &after, &put, false) {
+    if tokens(src, &before, &old, false) != tokens(out, &after, &new, false) {
         return Err("tokens other than the edited ones would change");
     }
     let language: tree_sitter::Language = crate::GROOVY.into();

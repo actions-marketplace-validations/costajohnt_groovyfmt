@@ -189,6 +189,15 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
 TrailingComma = false
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = true
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = true
+WhileStatementBraces = true
 UnnecessaryCatchBlock = true
 UnnecessaryConstructor = { ignoreAnnotations = true }
 UnnecessaryDefInFieldDeclaration = true
@@ -206,22 +215,20 @@ UnnecessaryTernaryExpression = true
 UnnecessaryTransientModifier = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (111):
+# Enabled in the source, no groovyfmt equivalent yet (102):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, CloseWithoutCloseable,
+#   AssignCollectionUnique, ChainedTest, CloseWithoutCloseable,
 #   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
 #   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis, CoupledTestCase,
-#   ElseBlockBraces, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToDivMethod, ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod,
-#   ExplicitCallToMinusMethod, ExplicitCallToModMethod, ExplicitCallToMultiplyMethod,
-#   ExplicitCallToOrMethod, ExplicitCallToPlusMethod, ExplicitCallToPowerMethod,
-#   ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod,
-#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
-#   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
-#   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldTypeRequired,
-#   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
-#   IfStatementBraces, ImplementationAsType, InvertedCondition, InvertedIfElse,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod, ExplicitCallToDivMethod,
+#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
+#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
+#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
+#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
+#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
+#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
+#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
+#   GetterMethodCouldBeProperty, ImplementationAsType, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
 #   JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
 #   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
@@ -244,7 +251,7 @@ UnnecessaryTransientModifier = true
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
 #   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField, WhileStatementBraces
+#   VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

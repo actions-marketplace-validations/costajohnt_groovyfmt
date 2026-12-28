@@ -4,6 +4,7 @@
 
 ### Added
 
+- 9 CodeNarc rules on braces, all off by default and all with a fix: `IfStatementBraces`, `ElseBlockBraces`, `ForStatementBraces` and `WhileStatementBraces` add missing braces; `BracesForClass`, `BracesForMethod`, `BracesForIfElse`, `BracesForForLoop` and `BracesForTryCatchFinally` move a brace to the line the options ask for.
 - 11 CodeNarc rules on layout, all off by default: `ClassStartsWithBlankLine`, `BlockEndsWithBlankLine`, `MissingBlankLineAfterImports`, `TrailingComma` and others. The options CodeNarc has for them work: `ClassStartsWithBlankLine = { blankLineRequired = false }`. `--fix` fixes all but `NoTabCharacter`, and never against the formatter: after either has run, the other changes nothing back.
 - `--import-codenarc` lists SpaceAfterNotOperator, SpaceAfterSemicolon and SpaceAroundMapEntryColon as rules the formatter covers with `normalize_spacing`.
 - A lint rule can have options, with CodeNarc's names: `UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }`. Every rule takes `applyToFileNames`, `applyToFilesMatching`, `applyToClassNames`, the three `doNotApplyTo...` ones and `violationMessage`; EmptyCatchBlock, UnusedPrivateField, UnusedVariable, UnusedMethodParameter, UnusedPrivateMethodParameter and BuilderMethodWithSideEffects have some of their own. `--explain` and `--rules` show them, and `--import-codenarc` carries the properties over from every format it reads. Regular expressions are Java's, less what can't be matched in linear time; a config with one that isn't supported is an error that says why.
