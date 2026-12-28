@@ -7,7 +7,7 @@
 [lint]
 UnusedImport = true
 DuplicateImport = true
-UnnecessarySemicolon = true
+UnnecessarySemicolon = { doNotApplyToFileNames = "PageOrientedSpec.groovy, StrongTypingSpec.groovy" }
 EmptyCatchBlock = false
 EmptyIfStatement = true
 EmptyElseBlock = true
@@ -21,7 +21,7 @@ AssignmentInConditional = true
 ComparisonWithSelf = true
 ConstantIfExpression = true
 UnnecessaryGString = false
-UnnecessaryGroovyImport = true
+UnnecessaryGroovyImport = { doNotApplyToFileNames = "ExceptionToPngConverter.groovy" }
 ImportFromSamePackage = true
 DeadCode = true
 DuplicateSetValue = true
@@ -121,8 +121,8 @@ ClassNameSameAsSuperclass = false
 CloneableWithoutClone = false
 CompareToWithoutComparable = false
 ConfusingMethodName = false
-EmptyClass = true
-EmptyMethod = true
+EmptyClass = { doNotApplyToFileNames = "GebTest.groovy, GebReportingTest.groovy" }
+EmptyMethod = { doNotApplyToClassNames = "UsingRuleWithoutTestManagerTest, UsingReportingRuleWithoutTestManagerTest, Configuration" }
 GroovyLangImmutable = true
 InterfaceNameSameAsSuperInterface = true
 ReturnsNullInsteadOfEmptyArray = false
@@ -221,11 +221,7 @@ JUnitLostTest = false
 #   SpaceBeforeOpeningBrace: normalize_spacing = true
 #   SpaceInsideParentheses: normalize_spacing = true
 
-# Rule properties ignored (7):
-#   EmptyClass.doNotApplyToFileNames = GebTest.groovy, GebReportingTest.groovy
-#   EmptyMethod.doNotApplyToClassNames = UsingRuleWithoutTestManagerTest, UsingReportingRuleWithou...
+# Rule properties not carried over (3):
 #   SpaceAfterOpeningBrace.ignoreEmptyBlock = true
 #   SpaceBeforeClosingBrace.ignoreEmptyBlock = true
 #   SpaceBeforeOpeningBrace.doNotApplyToFileNames = InteractionsSupportSpec.groovy, WaitingSupportSpec.groovy
-#   UnnecessaryGroovyImport.doNotApplyToFileNames = ExceptionToPngConverter.groovy
-#   UnnecessarySemicolon.doNotApplyToFileNames = PageOrientedSpec.groovy, StrongTypingSpec.groovy

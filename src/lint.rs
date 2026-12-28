@@ -163,6 +163,8 @@ mod imports;
 mod jenkins;
 mod junit;
 mod logging;
+pub mod options;
+mod pattern;
 mod security;
 mod serialization;
 mod spock;
@@ -222,9 +224,9 @@ pub fn opt_in_fixes(vs: &mut [Violation], src: &str, compile: Option<&str>) {
     }
 }
 
-/// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, judged without the
-/// project's Spock base classes. What `fix` checks its edits against; `run` adds the
-/// config's and the project's filters.
+/// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, that the options in
+/// `base` don't leave out, judged without the project's Spock base classes. What `fix` checks
+/// its edits against; `run` adds the config's and the project's filters.
 pub fn lint_opt_in(
     path: &Path,
     src: &str,
@@ -233,6 +235,7 @@ pub fn lint_opt_in(
 ) -> Result<Vec<Violation>, &'static str> {
     let mut vs = lint_with(path, src, base)?;
     opt_in_fixes(&mut vs, src, compile);
+    base.options.scope(path, src, &mut vs);
     Ok(vs)
 }
 
@@ -257,7 +260,8 @@ pub fn run(
         projects.spec_base(real)
     } else {
         projects.gradle_context()
-    };
+    }
+    .with_options(&cfg.options);
     if !all {
         cx.themes = themes::On::new(|r| cfg.on(r));
     }
@@ -330,6 +334,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
             n,
             nodes.get(i + 1..).unwrap_or(&[]),
             &mut kept,
+            base.options,
             &mut v,
         );
         if kind == "class_declaration" {
@@ -347,9 +352,25 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     ] = by_module;
     basic::check(src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
-    unused::check(src, &source, &unused_nodes, &name_leaves, &dynamic, &mut v);
+    unused::check(
+        src,
+        &source,
+        &unused_nodes,
+        &name_leaves,
+        &dynamic,
+        base.options,
+        &mut v,
+    );
     imports::check(path, src, &import_nodes, &mut v);
-    themes::check(path, src, base.themes, &themed, &name_leaves, &mut v);
+    themes::check(
+        path,
+        src,
+        base.themes,
+        base.options,
+        &themed,
+        &name_leaves,
+        &mut v,
+    );
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();

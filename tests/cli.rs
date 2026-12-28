@@ -5490,3 +5490,65 @@ fn fingerprints_follow_a_violation_however_lines_and_the_baseline_move() {
         assert_eq!(prints(fmt), before[1..], "{fmt}");
     }
 }
+
+#[test]
+fn rule_options_reach_every_mode() {
+    let d = Dir::new("options");
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nextends = []\nUnnecessarySemicolon = { doNotApplyToFileNames = \"B*\", violationMessage = \"no ;\" }\nEmptyCatchBlock = { ignoreRegex = 'ok\\d', severity = \"error\" }\n",
+    );
+    let src = "a();\ntry { a() } catch (E ok1) { }\n";
+    let (a, b) = (d.write("A.groovy", src), d.write("B.groovy", src));
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!(
+        stdout(&o),
+        "A.groovy:1:4: UnnecessarySemicolon: no ; (fixable)\n",
+        "{}",
+        stderr(&o)
+    );
+    let o = run(
+        &d.0,
+        &["--lint", "--stdin", "--stdin-filepath", "B.groovy"],
+        Some(src),
+    );
+    assert_eq!((stdout(&o).as_str(), o.status.code()), ("", Some(0)));
+    let o = run(&d.0, &["--lint", "--fix"], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    assert!(!std::fs::read_to_string(a).unwrap().contains(';'));
+    assert_eq!(std::fs::read_to_string(b).unwrap(), src, "left alone");
+
+    let rules = stdout(&run(&d.0, &["--rules"], None));
+    for (rule, end) in [
+        (
+            "on   EmptyCatchBlock ",
+            " { ignoreRegex = 'ok\\d' } [error, config]",
+        ),
+        (
+            "off  BuilderMethodWithSideEffects ",
+            " { methodNameRegex = \"create.*|make.*|build.*\" } [in no preset used]",
+        ),
+    ] {
+        let line = rules.lines().find(|l| l.starts_with(rule)).unwrap();
+        assert!(line.ends_with(end), "{line}");
+    }
+    let o = stdout(&run(&d.0, &["--explain", "EmptyCatchBlock"], None));
+    assert!(
+        o.contains("\nOptions:\n    ignoreRegex: leave out a catch whose")
+            && o.contains(
+                "\nIts options here:\n    EmptyCatchBlock = { ignoreRegex = 'ok\\d' }\n\nTurn it off"
+            ),
+        "{o}"
+    );
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nEmptyCatchBlock = { ignoreRegex = '(?!a)' }\n",
+    );
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains(".groovyfmt.toml: `lint.EmptyCatchBlock.ignoreRegex`: lookahead"),
+        "{}",
+        stderr(&o)
+    );
+}

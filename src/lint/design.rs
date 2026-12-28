@@ -6,6 +6,7 @@
 //! otherwise the function's comment says so.
 
 use super::ast::{annotations, has_modifier, params, unparen};
+use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{CLASS_SHAPE, CONFUSING_NAMES, Cx, members, name_of, named_types, type_name};
 use super::unused::{index, uses};
 use super::{Rule, Violation, at};
@@ -149,6 +150,39 @@ pub(super) const RULES: &[Rule] = &[
         bad: "class Mailer {\n    def run() { send('a', 'b') }\n    private void send(String to, String subject) {\n        post(to)\n    }\n}",
         good: "class Mailer {\n    def run() { send('a') }\n    private void send(String to) {\n        post(to)\n    }\n}",
         fixable: false,
+    },
+];
+
+/// For both rules on parameters.
+const IGNORED_PARAMETERS: Opt = Opt {
+    name: "ignoreRegex",
+    default: Preset::Regex("ignore|ignored"),
+    about: "parameters to leave alone, when some part of the name matches",
+};
+
+pub(super) const OPTIONS: &[RuleOptions] = &[
+    RuleOptions {
+        rule: "BuilderMethodWithSideEffects",
+        options: &[Opt {
+            name: "methodNameRegex",
+            default: Preset::Regex("create.*|make.*|build.*"),
+            about: "the names, as a whole, of methods that read as if they returned something",
+        }],
+    },
+    RuleOptions {
+        rule: "UnusedMethodParameter",
+        options: &[
+            IGNORED_PARAMETERS,
+            Opt {
+                name: "ignoreClassRegex",
+                default: Preset::Regex(".*Category"),
+                about: "classes to leave alone, when the whole name matches",
+            },
+        ],
+    },
+    RuleOptions {
+        rule: "UnusedPrivateMethodParameter",
+        options: &[IGNORED_PARAMETERS],
     },
 ];
 
@@ -360,9 +394,10 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         .child_by_field_name("return_type")
         .is_some_and(|t| text(t, cx.src) == "void");
     if void
-        && ["create", "make", "build"]
-            .iter()
-            .any(|p| name.starts_with(p))
+        && cx
+            .options
+            .regex("BuilderMethodWithSideEffects", "methodNameRegex")
+            .is_some_and(|re| re.matches(name))
     {
         v.push(at(
             id,
@@ -390,6 +425,15 @@ pub(super) struct Parameter<'t> {
     name: Node<'t>,
 }
 
+/// The rule for the parameters of a method or constructor.
+fn parameter_rule(method: Node) -> &'static str {
+    if has_modifier(method, "private") {
+        "UnusedPrivateMethodParameter"
+    } else {
+        "UnusedMethodParameter"
+    }
+}
+
 /// Adds the parameters of a method or constructor that the parameter rules look at to `all`:
 /// not where the signature comes from elsewhere, as in an anonymous class. As in CodeNarc, not
 /// for `static main` and in a class named `...Category`, whose first parameter says what type
@@ -404,19 +448,24 @@ pub(super) fn parameters<'t>(cx: &Cx<'t, '_>, n: Node<'t>, all: &mut Vec<Paramet
         return;
     }
     let fixed = match cx.class() {
-        Some(c) => name_of(cx.src, c).ends_with("Category"),
+        Some(c) => cx
+            .options
+            .regex("UnusedMethodParameter", "ignoreClassRegex")
+            .is_some_and(|re| re.matches(name_of(cx.src, c))),
         None => cx.nested(),
     };
     if fixed && !has_modifier(n, "private") {
         return;
     }
+    let rule = parameter_rule(n);
+    let ignored = cx.options.regex(rule, "ignoreRegex");
     all.extend(
         params(n)
             .into_iter()
             .filter_map(|p| p.child_by_field_name("name"))
             .filter(|p| {
                 let name = text(*p, cx.src);
-                name != "_" && !name.contains("ignore")
+                name != "_" && !ignored.is_some_and(|re| re.finds(name))
             })
             .map(|name| Parameter { method: n, name }),
     );
@@ -440,11 +489,7 @@ pub(super) fn unused_parameters(
         if uses(&idx, name, p.method.byte_range(), p.name.start_byte()) == 0 {
             v.push(at(
                 p.name,
-                if has_modifier(p.method, "private") {
-                    "UnusedPrivateMethodParameter"
-                } else {
-                    "UnusedMethodParameter"
-                },
+                parameter_rule(p.method),
                 format!(
                     "{} never uses its parameter {name}; remove it, or use it",
                     name_of(src, p.method)
