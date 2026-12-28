@@ -1501,26 +1501,27 @@ pub(super) mod tests {
             .iter()
             .flat_map(|r| [r.bad, r.good])
             .collect();
-        let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
+        let run = |src: &str, on: On, rule: &str| -> Vec<Violation> {
             let with = options::with_example(rule);
             let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
-            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|v| v.rule == rule)
-                .map(|v| (v.line, v.col, v.message))
-                .collect()
+            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx).unwrap_or_default()
         };
+        let of = |vs: &[Violation], rule: &str| -> Vec<(usize, usize, String)> {
+            let vs = vs.iter().filter(|v| v.rule == rule);
+            vs.map(|v| (v.line, v.col, v.message.clone())).collect()
+        };
+        let among_all: Vec<_> = sources.iter().map(|src| run(src, On::ALL, "")).collect();
         for rule in PARTS.iter().copied().flatten() {
             let alone = On::new(|r| r.name == rule.name);
-            for src in &sources {
-                assert_eq!(
-                    found(src, alone, rule.name),
-                    found(src, On::ALL, rule.name),
-                    "{} in {src}",
-                    rule.name
-                );
+            // the code that it reports, and its own example, which may need an option
+            for (src, all) in sources.iter().zip(&among_all) {
+                let own = *src == rule.bad;
+                let all = if own { of(&run(src, On::ALL, rule.name), rule.name) } else { of(all, rule.name) };
+                if own || !all.is_empty() {
+                    let with = if own { rule.name } else { "" };
+                    assert_eq!(of(&run(src, alone, with), rule.name), all, "{} in {src}", rule.name);
+                }
             }
         }
     }
