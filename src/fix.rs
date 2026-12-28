@@ -298,6 +298,7 @@ fn check(
     // are left for the next round. One whose span holds a replacement is compared by rule
     // alone, as its message can quote the replaced code (`"a" == "b"` for a comparison whose
     // strings are single-quoted, or a dependency's suggested string with the new quotes).
+    // A measure isn't compared: a file without an import has fewer lines.
     let within = |rs: &[Range<usize>], x: &Range<usize>| {
         rs.iter().any(|r| r.start <= x.start && x.end <= r.end)
     };
@@ -315,7 +316,8 @@ fn check(
     let mut want: Vec<_> = keep
         .iter()
         .filter(|v| {
-            !within(&removed, &v.span)
+            !crate::lint::is_measure(v.rule)
+                && !within(&removed, &v.span)
                 && !v.fix.as_ref().is_some_and(|e| within(&removed, &e.range))
         })
         .map(|v| key(v, &replaced))
@@ -324,7 +326,7 @@ fn check(
     let vs = lint_opt_in(path, out, compile, cx).map_err(|_| "the fixed file would not parse")?;
     let mut got: Vec<_> = vs
         .iter()
-        .filter(|v| !auto(v) && !within(&new, &v.span))
+        .filter(|v| !crate::lint::is_measure(v.rule) && !auto(v) && !within(&new, &v.span))
         .map(|v| key(v, &new))
         .collect();
     want.sort();

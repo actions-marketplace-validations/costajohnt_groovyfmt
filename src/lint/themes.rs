@@ -6,8 +6,8 @@
 use super::ast::{annotations, has_modifier, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    logging, naming, security, serialization,
+    Rule, Violation, calls, concurrency, design, exceptions, generic, import_has, import_name,
+    junit, logging, naming, security, serialization, sizes,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -26,6 +26,8 @@ pub(super) const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     naming::RULES,
+    sizes::RULES,
+    generic::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -155,6 +157,9 @@ const ANY_CALL: On = On(SECURITY.0
     .0);
 /// The rules that `naming::check` runs.
 pub(super) const NAMING: On = On::theme(naming::RULES);
+/// Those that `sizes::check` and `generic::check` run.
+pub(super) const SIZES: On = On::theme(sizes::RULES);
+pub(super) const GENERIC: On = On::theme(generic::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);

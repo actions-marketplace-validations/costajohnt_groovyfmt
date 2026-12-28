@@ -108,6 +108,8 @@ const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     naming::RULES,
+    sizes::RULES,
+    generic::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -159,6 +161,7 @@ mod design;
 mod elsewhere;
 mod exceptions;
 mod general;
+mod generic;
 mod gradle;
 mod imports;
 mod jenkins;
@@ -169,6 +172,7 @@ pub mod options;
 mod pattern;
 mod security;
 mod serialization;
+mod sizes;
 mod spock;
 mod suppress;
 mod themes;
@@ -239,6 +243,13 @@ pub fn lint_opt_in(
     opt_in_fixes(&mut vs, src, compile);
     base.options.scope(path, src, &mut vs);
     Ok(vs)
+}
+
+/// Whether `rule` measures the file or looks at its text, so that a fix of another rule's
+/// report can change what it says.
+pub(crate) fn is_measure(rule: &str) -> bool {
+    let rules = [sizes::RULES, generic::RULES];
+    rules.iter().copied().flatten().any(|r| r.name == rule)
 }
 
 /// What `src`, the text of the file at `path`, reports under `cfg`: the one pipeline for
@@ -375,6 +386,14 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     );
     if base.themes.any(themes::NAMING) {
         naming::check(path, src, base.themes, base.options, &nodes, &mut v);
+    }
+    if base.themes.any(themes::SIZES) {
+        let mut run = options::Run::new(path, src, base.options);
+        sizes::check(base.themes, &nodes, &mut run, &mut v);
+    }
+    if base.themes.any(themes::GENERIC) {
+        let mut run = options::Run::new(path, src, base.options);
+        generic::check(base.themes, &nodes, &mut run, &mut v);
     }
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do

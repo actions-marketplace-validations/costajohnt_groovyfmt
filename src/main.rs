@@ -626,7 +626,8 @@ fn explain(name: &str, cfg: &Config) -> i32 {
     let (other, setting) = if cfg.rule_enabled(r.name) {
         ("Turn it off", "false")
     } else {
-        ("Turn it on", example.unwrap_or("true"))
+        let needed = example.filter(|_| lint::options::needs_option(r.name));
+        ("Turn it on", needed.unwrap_or("true"))
     };
     let with = match example {
         Some(to) => format!(" with {} = {to}", r.name),

@@ -70,6 +70,12 @@ impl Pattern {
     pub fn finds(&self, s: &str) -> bool {
         self.part.is_match(s)
     }
+
+    /// The parts of `s` that match, from left to right. Finding each can take reading all of
+    /// the rest of `s`.
+    pub fn places(&self, s: &str) -> impl Iterator<Item = std::ops::Range<usize>> {
+        self.part.find_iter(s).map(|m| m.range())
+    }
 }
 
 /// Java's `\h` and `\v`, as the inside of a character class.
