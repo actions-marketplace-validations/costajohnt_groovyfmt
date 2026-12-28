@@ -5,7 +5,7 @@
 use super::ast::{annotations, has_modifier};
 use super::general::{dotted, import_has, import_name};
 use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
-use super::pattern::Reach;
+use super::pattern::{Reach, spend_for};
 use super::themes::{LONGEST_NAME, On, name_of};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -262,13 +262,13 @@ fn matches(
     o: &Options,
     v: &mut Vec<Violation>,
 ) {
-    let Some(re) = o.regex(rule, "regex") else {
+    let Some(re) = o.regex(rule, "regex").map(|c| c.pattern) else {
         return;
     };
     let src = look.src;
     let shown = quoted(re.text());
     if required {
-        if look.may_read(0, re.weight(), rule, re.text()) && !re.finds(src) {
+        if look.may_read(0, re.work(src.len()), rule, re.text()) && !re.finds(src) {
             v.push(missing(
                 rule,
                 format!("nothing in the file matches {shown}"),
@@ -279,20 +279,18 @@ fn matches(
     // One match for each line, so that a line is searched once however long it is and however
     // much in it matches.
     let by_line = re.reach() == Reach::Line;
-    if by_line && !look.may_read(0, re.weight(), rule, re.text()) {
+    let lines = src.matches('\n').count();
+    if !look.may_read(0, re.work(src.len() + lines), rule, re.text()) {
         return;
     }
+    let mut longest = None;
     // where the search goes on; the line that is in starts at `start` and is number `line`
     let (mut from, mut start, mut line) = (0, 0, 1);
     loop {
-        // only within the line, or in all of the rest: a pattern such as `a[^b]*b|a` can read
-        // on to the end for each match, only to take the `a`
         let end = if by_line {
             src[from..].find('\n').map_or(src.len(), |i| from + i)
-        } else if look.may_read(from, re.weight(), rule, re.text()) {
-            src.len()
         } else {
-            return;
+            src.len()
         };
         let text = &src[..end];
         let text = text.strip_suffix('\r').filter(|_| by_line).unwrap_or(text);
@@ -327,6 +325,16 @@ fn matches(
             (start, line) = (next + i + 1, line + 1);
         }
         from = from.max(after);
+        // What is read from where the match starts on can be read again: a pattern such as
+        // `a[^b]*b|a` can go on to the end for each match, only to take the `a`. Up to there,
+        // the text is read once.
+        if !by_line {
+            let most = *longest.get_or_insert_with(|| re.longest(src));
+            debug_assert!(src[at..after].chars().count() <= most, "{shown}");
+            if !look.may_read(from, re.work(most.min(src.len() - at)), rule, re.text()) {
+                return;
+            }
+        }
     }
 }
 
@@ -342,7 +350,7 @@ fn strings(
         return;
     };
     let src = look.src;
-    if !look.may_read(0, 1, rule, want) {
+    if !look.may_read(0, src.len() / 4, rule, want) {
         return;
     }
     // the config's line breaks match a file's of either kind
@@ -553,7 +561,7 @@ fn references<'t>(src: &'t str, root: Node<'t>) -> Vec<Reference<'t>> {
 
 fn subclasses(src: &str, nodes: &[Node], o: &Options, v: &mut Vec<Violation>) {
     const RULE: &str = "IllegalSubclass";
-    if !o.is_set(RULE, "superclassNames") {
+    if !o.is_set(RULE, "superclassNames") || !spend_for(RULE, nodes.len() * 5) {
         return;
     }
     for &n in nodes {
@@ -617,6 +625,10 @@ fn members(src: &str, nodes: &[Node], o: &Options, v: &mut Vec<Violation>) {
     .iter()
     .any(|to| o.is_set(RULE, to))
     {
+        return;
+    }
+    // a config can ask for this pass a hundred times
+    if !spend_for(RULE, nodes.len() * 45) {
         return;
     }
     let mut report = |name: Node, what: &str, bits: u8, illegal: &'static str, allowed| {
@@ -906,7 +918,7 @@ interface Post {
         let src = "a()\n".repeat(10_000);
         let v = found("A.groovy", &src, "IllegalRegex", &to);
         let reports = v.iter().filter(|v| !v.1.starts_with(cut)).count();
-        assert!((40..400).contains(&reports), "{reports}");
+        assert!((40..2_000).contains(&reports), "{reports}");
         let mut lines = v.iter().filter(|v| v.1.starts_with(cut)).map(|v| v.0);
         assert!(lines.any(|line| line == reports + 1));
         // the same for the rules after it
@@ -916,7 +928,9 @@ interface Post {
             ("RequiredString", "{ string = 'c' }"),
         ] {
             let all = format!("{{ regex = '{long}' }}, {{ regex = 'c|a\\s?' }}, ").repeat(50);
-            let cfg = format!("[lint]\n{rule} = {to}\nIllegalRegex = [{all}]");
+            // what is left is less than all of these take
+            let to = format!("{to}, ").repeat(100);
+            let cfg = format!("[lint]\n{rule} = [{to}]\nIllegalRegex = [{all}]");
             let cfg = crate::config::Config::parse(&cfg).unwrap();
             let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
             let v = crate::lint::lint_with(std::path::Path::new("A.groovy"), &src, &cx).unwrap();

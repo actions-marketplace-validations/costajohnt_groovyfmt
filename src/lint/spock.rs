@@ -8,7 +8,7 @@
 //! Groovy's AST has none.
 
 use super::ast::Lazy;
-use super::{Rule, Violation, at, has_interpolation};
+use super::{Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
 use std::borrow::Cow;
 use tree_sitter::Node;
@@ -300,7 +300,7 @@ fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
         v.push(at(
             *s,
             "SpockBlockOrder",
-            format!("`{l}:` is not a Spock block label, and Spock rejects other labels in a feature method; use given, when, then, expect, cleanup, where, and"),
+            format!("`{l}:` is not a Spock block label, and Spock rejects other labels in a feature method; use given, when, then, expect, cleanup, where, and", l = quoted(l)),
         ));
         return;
     }

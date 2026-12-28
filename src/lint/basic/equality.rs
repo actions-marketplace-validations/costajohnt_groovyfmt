@@ -3,7 +3,7 @@
 use super::super::ast::{
     Lazy, annotations, has_modifier, is_comment, method_name, object_param, params, unparen,
 };
-use super::super::{Violation, at};
+use super::super::{Violation, at, quoted};
 use crate::text;
 use std::collections::HashSet;
 use tree_sitter::Node;
@@ -53,8 +53,7 @@ pub(super) fn equals_and_hash_code(src: &str, n: Node, v: &mut Vec<Violation>) {
             n.child_by_field_name("name").unwrap_or(n),
             "EqualsAndHashCode",
             format!(
-                "Class {name} defines equals(Object) but not hashCode(); equal objects must have equal hash codes, so define hashCode() too"
-            ),
+                "Class {name} defines equals(Object) but not hashCode(); equal objects must have equal hash codes, so define hashCode() too", name = quoted(name)),
         ));
     }
 }
@@ -259,7 +258,7 @@ pub(super) fn method<'a>(src: &str, tree: &Lazy<'a>, m: Node<'a>, v: &mut Vec<Vi
         };
         v.push(at_name(
             "ObjectOverrideMisspelledMethodName",
-            format!("`{name}` looks like a misspelling of {right}, so it doesn't override Object.{right}; rename it to {right}"),
+            format!("`{name}` looks like a misspelling of {right}, so it doesn't override Object.{right}; rename it to {right}", name = quoted(name)),
         ));
     }
     if name == "toString"

@@ -558,12 +558,12 @@ RequiredRegex = { regex = 'Copyright \d{4}', violationMessage = "no license head
 
 groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different names to IllegalClassReference and IllegalSubclass, as in CodeNarc. `*.Mailer,Mailer` takes both.
 
-So that a config can't hold up a run or fill the memory, there are two limits for one file. Both are for all settings of these rules and of those on sizes together:
+So that a config can't hold up a run or fill the memory, there are two limits for one file:
 
-- Patterns read at most 100 MB. A pattern that can't match a line break reads the file once. For one that can (`\s`, `[^x]`, `(?s)`), the rest of the file counts again for each match, since it may read all of it. A long pattern counts up to 64 times as much as a short one.
-- They make at most 100,000 reports.
+- The patterns and lists of names in all options together get 600 million steps, which take the slowest pattern measured about 3 seconds. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
+- All settings of these rules and of those on sizes together make at most 100,000 reports.
 
-Few files come near: a file of 50 KB needs 2,000 matches of a pattern that goes over line breaks. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much reading`.
+A pattern as short as `\s*//\s*TODO` can read a file of 10 MB, the largest there is. Many long patterns on a file of several MB can reach the limit. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much work`.
 
 Where these differ from CodeNarc on purpose:
 

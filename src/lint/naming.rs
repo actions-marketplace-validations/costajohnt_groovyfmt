@@ -4,7 +4,7 @@
 
 use super::ast::{annotations, has_modifier};
 use super::options::{Opt, Options, Preset, RuleOptions, whole_path};
-use super::pattern::Pattern;
+use super::pattern::Counted;
 use super::themes::{On, TypeNames, is_type, name_of};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -372,7 +372,7 @@ pub(super) fn check(
     }
 }
 
-fn mismatch(name: &str, re: &Pattern) -> String {
+fn mismatch(name: &str, re: Counted) -> String {
     let (name, re) = (quoted(name), quoted(re.text()));
     format!("the name {name} doesn't match {re}")
 }
@@ -390,7 +390,7 @@ impl Names<'_, '_> {
         rule: &'static str,
         ignored: &'static str,
         d: Node,
-        re: Option<&Pattern>,
+        re: Option<Counted>,
         v: &mut Vec<Violation>,
     ) {
         let Some(re) = re else { return };
@@ -411,7 +411,7 @@ impl Names<'_, '_> {
         rule: &'static str,
         ignored: &'static str,
         n: Node,
-        re: &Pattern,
+        re: Counted,
         v: &mut Vec<Violation>,
     ) {
         let mut name = text(n, self.src);
@@ -463,7 +463,7 @@ impl Names<'_, '_> {
         );
     }
 
-    fn variable(&self, is_final: bool) -> Option<&Pattern> {
+    fn variable(&self, is_final: bool) -> Option<Counted<'_>> {
         let of = |option| self.options.regex("VariableName", option);
         of("finalRegex")
             .filter(|_| is_final)

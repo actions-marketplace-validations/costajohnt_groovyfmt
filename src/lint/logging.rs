@@ -5,7 +5,7 @@
 use super::ast::has_modifier;
 use super::themes::{Cx, arguments, block_statements, called, is_static, name_of};
 use super::unused::declarators;
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -121,7 +121,10 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             made_for,
             "LoggerForDifferentClass",
-            format!("This class logs as {other}; name this class instead"),
+            format!(
+                "This class logs as {other}; name this class instead",
+                other = quoted(other)
+            ),
         ));
     }
     // a property has a private field: CodeNarc accepts one too
@@ -196,7 +199,10 @@ pub(super) fn call(n: Node, name: &str, v: &mut Vec<Violation>) {
         v.push(at(
             n,
             "PrintStackTrace",
-            format!("{name}() writes to standard error, past the log; log the exception"),
+            format!(
+                "{name}() writes to standard error, past the log; log the exception",
+                name = quoted(name)
+            ),
         ));
     }
 }
