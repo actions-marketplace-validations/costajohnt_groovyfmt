@@ -11,7 +11,7 @@ mod numbers;
 mod values;
 
 use super::ast::{Lazy, is_method};
-use super::{Rule, Violation, at, is_empty_block};
+use super::{Rule, Violation, at, is_empty_block, quoted};
 use crate::text;
 use conditions::{
     bitwise_condition, broken_null_check, broken_oddness, case_converted, constant_equals,
@@ -655,7 +655,7 @@ pub(super) fn class_name_same_as_filename(
         v.push(at(
             name,
             "ClassNameSameAsFilename",
-            format!("{kind} `{shown}` is the only class in `{file}`. In such a case the file and the class should have the same name."),
+            format!("{kind} `{shown}` is the only class in `{file}`. In such a case the file and the class should have the same name.", shown = quoted(shown)),
         ));
     }
 }

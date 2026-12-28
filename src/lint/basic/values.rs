@@ -3,7 +3,7 @@
 use super::super::ast::{
     Lazy, call_args, called_method, is_comment, is_path, operator, plain_quoted, unparen,
 };
-use super::super::{Violation, at, has_interpolation, is_literal};
+use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use super::conditions::plain_subject;
 use crate::text;
 use std::collections::HashSet;
@@ -60,7 +60,7 @@ pub(super) fn string_left_shift(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Vio
         v.push(at(
             stmt,
             "StringLeftShiftDiscarded",
-            format!("`{name}` is a String: `<<` returns a new StringBuffer and leaves `{name}` unchanged, so the statement has no effect. To collect into `{name}`, make it a StringBuilder or write `{name} += ...`, and check what the code reading `{name}` expects"),
+            format!("`{name}` is a String: `<<` returns a new StringBuffer and leaves `{name}` unchanged, so the statement has no effect. To collect into `{name}`, make it a StringBuilder or write `{name} += ...`, and check what the code reading `{name}` expects", name = quoted(name)),
         ));
     }
 }
@@ -242,8 +242,7 @@ pub(super) fn duplicate_set_value(src: &str, n: Node, v: &mut Vec<Violation>) {
                 "DuplicateSetValue",
                 format!(
                     "The value {} appears more than once in this {base}, which keeps only one; remove the copy or fix the value",
-                    text(e, src)
-                ),
+                    quoted(text(e, src)), base = quoted(base)),
             ));
         }
     }
@@ -274,9 +273,8 @@ pub(super) fn remove_all_on_self(src: &str, n: Node, v: &mut Vec<Violation>) {
             "RemoveAllOnSelf",
             format!(
                 "`{}` empties the collection less clearly than `{}.clear()`, and can throw ConcurrentModificationException; use clear()",
-                text(n, src),
-                text(o, src)
-            ),
+                quoted(text(n, src)),
+                quoted(text(o, src))),
         ));
     }
 }
@@ -376,7 +374,7 @@ pub(super) fn regex_pattern(src: &str, n: Node, v: &mut Vec<Violation>) {
     v.push(at(
         n,
         "UnintendedRegexPattern",
-        format!("{method} reads '{p}' as a regular expression, where {what}; escape it ('\\\\{p}') or use {plain}, which takes plain text"),
+        format!("{method} reads '{p}' as a regular expression, where {what}; escape it ('\\\\{p}') or use {plain}, which takes plain text", p = quoted(&p)),
     ));
 }
 
@@ -704,7 +702,6 @@ pub(super) fn modified_while_iterating<'a>(
                 "use removeIf, or collect what to remove and remove it after the loop"
             } else {
                 "collect the changes and apply them after the loop"
-            }
-        ),
+            }, name = quoted(name)),
     ));
 }
