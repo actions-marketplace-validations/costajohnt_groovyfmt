@@ -27,6 +27,7 @@
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- A rule that a `.groovylintrc.json` turns on without a severity has the severity npm-groovy-lint shows for it, so `UnusedImport` is an info there. It was a warning. The exit status changes only with a `--fail-on` or `fail_on` above `info`.
 
 ### Fixed
 
