@@ -1812,7 +1812,7 @@ mod tests {
         let d = Dir::new("dsl");
         let f = d.write(
             "rules.groovy",
-            "import foo.Bar\n// a comment\nruleset {\n    description 'mine'\n    ruleset('rulesets/basic.xml') {\n        exclude 'EmptyCatchBlock'\n        'DeadCode' {\n            priority = 1\n            enabled = false\n        }\n        ComparisonWithSelf(enabled: false)\n        EmptyIfStatement enabled: false\n        UnnecessaryGString\n        EmptyClass { doNotApplyToClassNames = 'A, B' }\n        println 'hi'\n    }\n    UnusedImport\n    LineLength { length = 120 }\n    Indentation(spacesPerIndentLevel: 2)\n    TrailingWhitespace\n    rule(com.example.MyRule)\n    NoSuchRule\n    DuplicateImport { enabled = flag }\n}\nprintln 'x'\n",
+            "import foo.Bar\n// a comment\nruleset {\n    description 'mine'\n    ruleset('rulesets/basic.xml') {\n        exclude 'EmptyCatchBlock'\n        'DeadCode' {\n            priority = 1\n            enabled = false\n        }\n        ComparisonWithSelf(enabled: false)\n        EmptyIfStatement enabled: false\n        UnnecessaryGString\n        AbstractClassName { doNotApplyToClassNames = 'A, B' }\n        println 'hi'\n    }\n    UnusedImport\n    LineLength { length = 120 }\n    Indentation(spacesPerIndentLevel: 2)\n    TrailingWhitespace\n    rule(com.example.MyRule)\n    NoSuchRule\n    DuplicateImport { enabled = flag }\n}\nprintln 'x'\n",
         );
         let (s, im) = states(&[f]);
         let t = im.toml();

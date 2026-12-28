@@ -111,22 +111,46 @@ LoggerWithWrongModifiers = true
 LoggingSwallowsStacktrace = true
 MultipleLoggers = true
 PrintStackTrace = true
+AssignmentToStaticFieldFromInstanceMethod = true
+BooleanMethodReturnsNull = true
+BuilderMethodWithSideEffects = true
+ClassNameSameAsSuperclass = true
+CloneableWithoutClone = true
+CompareToWithoutComparable = true
+ConfusingMethodName = true
+EmptyClass = true
+EmptyMethod = true
+GroovyLangImmutable = true
+InterfaceNameSameAsSuperInterface = true
+ReturnsNullInsteadOfEmptyArray = true
+ReturnsNullInsteadOfEmptyCollection = true
+UnusedMethodParameter = true
+UnusedPrivateMethodParameter = "error"
+BooleanGetBoolean = true
+ClassForName = true
+CollectAllIsDeprecated = true
+ConfusingMultipleReturns = true
+ExplicitGarbageCollection = true
+GStringAsMapKey = true
+GStringExpressionWithinString = true
+HardCodedWindowsFileSeparator = true
+HardCodedWindowsRootDirectory = true
+HashtableIsObsolete = true
+ImportFromSunPackages = true
+LocaleSetDefault = true
+LongLiteralWithLowerCaseL = true
+MultipleUnaryOperators = true
+ParameterAssignmentInFilterClosure = true
+SimpleDateFormatMissingLocale = true
+UnnecessaryBooleanExpression = true
+UnnecessaryCollectionCall = true
+UnnecessarySelfAssignment = true
+UnusedArray = "error"
+UnusedObject = "error"
+VectorIsObsolete = true
+JUnitLostTest = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (43):
-#   AssignmentToStaticFieldFromInstanceMethod, BooleanGetBoolean,
-#   BooleanMethodReturnsNull, BuilderMethodWithSideEffects, ClassForName,
-#   ClassNameSameAsSuperclass, CloneableWithoutClone, CollectAllIsDeprecated,
-#   CompareToWithoutComparable, ConfusingMethodName, ConfusingMultipleReturns, EmptyClass,
-#   EmptyMethod, ExplicitGarbageCollection, GStringAsMapKey,
-#   GStringExpressionWithinString, GroovyLangImmutable, HardCodedWindowsFileSeparator,
-#   HardCodedWindowsRootDirectory, HashtableIsObsolete, ImportFromSunPackages,
-#   InterfaceNameSameAsSuperInterface, JavaIoPackageAccess, LocaleSetDefault,
-#   LongLiteralWithLowerCaseL, MultipleUnaryOperators,
-#   NonFinalSubclassOfSensitiveInterface, PackageNameMatchesFilePath,
-#   ParameterAssignmentInFilterClosure, ReturnsNullInsteadOfEmptyArray,
-#   ReturnsNullInsteadOfEmptyCollection, SimpleDateFormatMissingLocale,
-#   SwallowThreadDeath, SystemRunFinalizersOnExit, UnnecessaryBooleanExpression,
-#   UnnecessaryCollectionCall, UnnecessarySelfAssignment, UnusedArray,
-#   UnusedMethodParameter, UnusedObject, UnusedPrivateMethodParameter, VectorIsObsolete,
-#   VolatileLongOrDoubleField
+# Enabled in the source, no groovyfmt equivalent yet (6):
+#   JavaIoPackageAccess, NonFinalSubclassOfSensitiveInterface, PackageNameMatchesFilePath,
+#   SwallowThreadDeath, SystemRunFinalizersOnExit, VolatileLongOrDoubleField

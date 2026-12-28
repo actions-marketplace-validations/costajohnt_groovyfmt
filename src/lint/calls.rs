@@ -1,0 +1,736 @@
+//! CodeNarc rules on calls, literals and operators, from its `basic`, `convention`,
+//! `groovyism`, `unnecessary` and other rulesets.
+//!
+//! Types are judged by name, as CodeNarc does before it resolves them. Where a rule differs
+//! otherwise the function's comment says so.
+
+use super::ast::{is_path, operator, unparen};
+use super::themes::{ASSIGNMENTS, Cx, arguments, type_name};
+use super::{Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal};
+use crate::text;
+use tree_sitter::Node;
+
+pub(super) const RULES: &[Rule] = &[
+    // Calls and literals (src/lint/calls.rs)
+    Rule {
+        name: "BooleanGetBoolean",
+        default: false,
+        description: "`Boolean.getBoolean(x)`",
+        why: "It doesn't read `x` as a boolean: it looks up the system property of that name, and is false when there is none. Most code that calls it means just that, so the rule is off by default.",
+        bad: "def on = Boolean.getBoolean(params.on)",
+        good: "def on = Boolean.parseBoolean(params.on)",
+        fixable: false,
+    },
+    Rule {
+        name: "ClassForName",
+        default: false,
+        description: "`Class.forName(...)`",
+        why: "It looks in the class loader of the calling code, which in a server or a Gradle plugin may not be the one that has the class. Often right, so the rule is off by default.",
+        bad: "def type = Class.forName(name)",
+        good: "def type = Thread.currentThread().contextClassLoader.loadClass(name)",
+        fixable: false,
+    },
+    Rule {
+        name: "CollectAllIsDeprecated",
+        default: true,
+        description: "`xs.collectAll { }`",
+        why: "Groovy 1.8.1 renamed it to `collectNested`, and Groovy 4 no longer has it.",
+        bad: "def lengths = [['a'], ['bc']].collectAll { it.size() }",
+        good: "def lengths = [['a'], ['bc']].collectNested { it.size() }",
+        fixable: false,
+    },
+    Rule {
+        name: "ConfusingMultipleReturns",
+        default: false,
+        description: "`def a, b = 1`, which sets only `b`",
+        why: "It reads as if both were set, or as a slip for `def (a, b) = [1, 2]`. `a` is null.",
+        bad: "def width, height = 10",
+        good: "def (width, height) = [10, 10]",
+        fixable: false,
+    },
+    Rule {
+        name: "ExplicitGarbageCollection",
+        default: false,
+        description: "`System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()`",
+        why: "The JVM knows better when to collect, and a full collection stops every thread. Tests of memory use need it, so the rule is off by default.",
+        bad: "cache.clear()\nSystem.gc()",
+        good: "cache.clear()",
+        fixable: false,
+    },
+    Rule {
+        name: "GStringAsMapKey",
+        default: false,
+        description: "a map key with something interpolated (`[\"$name\": 1]`)",
+        why: "The key is a GString, not a String, and the two never have the same hash code: `map['x']` doesn't find it. Harmless when the map is only read through its entries, so the rule is off by default.",
+        bad: "def ports = [\"$host\": 80]",
+        good: "def ports = [(\"$host\".toString()): 80]",
+        fixable: false,
+    },
+    Rule {
+        name: "GStringExpressionWithinString",
+        default: false,
+        description: "`${...}` in a string in single quotes, not in an annotation",
+        why: "Only double quotes interpolate, so the text keeps `${...}` as it is. Right for a string another tool expands, so the rule is off by default.",
+        bad: "println 'Hello ${name}'",
+        good: "println \"Hello ${name}\"",
+        fixable: false,
+    },
+    Rule {
+        name: "HardCodedWindowsFileSeparator",
+        default: false,
+        description: "`new File(...)` with a backslash in the path",
+        why: "Only Windows reads `\\` as a separator. `/` works on every system, Windows included. Tests of path handling need one, so the rule is off by default.",
+        bad: "def config = new File('conf\\\\app.yml')",
+        good: "def config = new File('conf/app.yml')",
+        fixable: false,
+    },
+    Rule {
+        name: "HardCodedWindowsRootDirectory",
+        default: false,
+        description: "`new File(...)` with a path on a drive (`C:\\...`)",
+        why: "The path exists only on some Windows machines. Tests of path handling need one, so the rule is off by default.",
+        bad: "def dir = new File('C:\\\\data')",
+        good: "def dir = new File(System.getProperty('data.dir'))",
+        fixable: false,
+    },
+    Rule {
+        name: "HashtableIsObsolete",
+        default: false,
+        description: "the class `Hashtable`",
+        why: "It locks on every call and is slower than a `HashMap`, or a `ConcurrentHashMap` where threads share it. Some old APIs ask for one, so the rule is off by default.",
+        bad: "def ages = new Hashtable()",
+        good: "def ages = [:]",
+        fixable: false,
+    },
+    Rule {
+        name: "ImportFromSunPackages",
+        default: false,
+        description: "an import from `sun.*`",
+        why: "These classes are internal to one JDK: others may not have them, and Java 16 and later refuse access to most by default. `sun.misc.Signal` and `Unsafe` still work and have no full replacement, so the rule is off by default.",
+        bad: "import sun.misc.BASE64Encoder\n\nnew BASE64Encoder().encode(bytes)",
+        good: "bytes.encodeBase64().toString()",
+        fixable: false,
+    },
+    Rule {
+        name: "LocaleSetDefault",
+        default: false,
+        description: "`Locale.setDefault(...)` or `Locale.default = ...`",
+        why: "It changes how every thread of the JVM formats numbers and dates. Tests set it and put it back, so the rule is off by default.",
+        bad: "Locale.setDefault(Locale.FRANCE)",
+        good: "def text = String.format(Locale.FRANCE, '%.2f', price)",
+        fixable: false,
+    },
+    Rule {
+        name: "LongLiteralWithLowerCaseL",
+        default: false,
+        description: "a long literal that ends in `l` (`10l`)",
+        why: "`10l` is easily read as 101. The number is right either way, so the rule is off by default.",
+        bad: "def timeout = 10l",
+        good: "def timeout = 10L",
+        fixable: true,
+    },
+    Rule {
+        name: "MultipleUnaryOperators",
+        default: false,
+        description: "two of `!`, `~`, `-` and `+` in a row (not `!!`, which DoubleNegative reports, nor `~-x` and `-~x`)",
+        why: "One of them is often a slip, or cancels the other. Rare and seldom a bug, so the rule is off by default.",
+        bad: "def x = -+y",
+        good: "def x = -y",
+        fixable: false,
+    },
+    Rule {
+        name: "ParameterAssignmentInFilterClosure",
+        default: true,
+        description: "`=` on the parameter, or a property of it, in the closure of `find`, `findAll`, `any`, `every`, `grep` and the like",
+        why: "`==` was meant: `=` changes the element, and the closure's answer is the assigned value.",
+        bad: "def admins = users.findAll { it.role = 'admin' }",
+        good: "def admins = users.findAll { it.role == 'admin' }",
+        fixable: false,
+    },
+    Rule {
+        name: "SimpleDateFormatMissingLocale",
+        default: false,
+        description: "`new SimpleDateFormat(...)` without a locale",
+        why: "Month and day names, and in some locales the digits, then depend on the machine the code runs on. It rarely matters for a pattern of numbers, so the rule is off by default.",
+        bad: "def format = new SimpleDateFormat('d MMM yyyy')",
+        good: "def format = new SimpleDateFormat('d MMM yyyy', Locale.ENGLISH)",
+        fixable: false,
+    },
+    Rule {
+        name: "UnnecessaryBooleanExpression",
+        default: false,
+        description: "`&&` or `||` with a constant (`x || true`), or `!` before one",
+        why: "The constant decides the result, or does nothing: it is left over from an edit, or a comparison is missing (`x == 'a' || 'b'`). Nearly all of the few found in real code were in tests of the operators, so the rule is off by default.",
+        bad: "if (color == 'red' || 'blue') {\n    paint()\n}",
+        good: "if (color == 'red' || color == 'blue') {\n    paint()\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "UnnecessaryCollectionCall",
+        default: true,
+        description: "`xs.containsAll(xs)` or `xs.retainAll(xs)`",
+        why: "A collection contains all of itself, so the call does nothing. Another variable was meant.",
+        bad: "assert names.containsAll(names)",
+        good: "assert names.containsAll(expected)",
+        fixable: false,
+    },
+    Rule {
+        name: "UnnecessarySelfAssignment",
+        default: false,
+        description: "`x = x` or `a.b = a.b`",
+        why: "It does nothing for a plain variable: in a constructor `this.x = x` was usually meant. For a property it calls the getter and the setter, sometimes on purpose, so the rule is off by default.",
+        bad: "class Point {\n    int x\n    Point(int x) {\n        x = x\n    }\n}",
+        good: "class Point {\n    int x\n    Point(int x) {\n        this.x = x\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "UnusedArray",
+        default: true,
+        description: "a new array as a statement, not the last of its block",
+        why: "Nothing can use the array: an assignment or a `return` is missing.",
+        bad: "def f() {\n    new String[3]\n    println 'done'\n}",
+        good: "def f() {\n    def names = new String[3]\n    println names.length\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "UnusedObject",
+        default: false,
+        description: "`new X(...)` as a statement, not the last of its block, outside test files",
+        why: "Nothing can use the object: an assignment, a `return` or a `throw` is missing. A constructor may do the work itself, so the rule is off by default.",
+        bad: "def f() {\n    new Date()\n    println 'done'\n}",
+        good: "def f() {\n    def now = new Date()\n    println now\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "VectorIsObsolete",
+        default: false,
+        description: "the class `Vector`",
+        why: "It locks on every call and is slower than an `ArrayList`. Some old APIs ask for one, so the rule is off by default.",
+        bad: "def names = new Vector()",
+        good: "def names = []",
+        fixable: false,
+    },
+];
+
+/// The methods whose closure answers whether an element matches. Not `filter`, which CodeNarc
+/// has too: Gradle's sets up a test filter.
+pub(super) fn filters(name: &str) -> bool {
+    matches!(
+        name,
+        "find" | "findAll" | "findIndexOf" | "every" | "any" | "grep" | "dropWhile" | "takeWhile"
+    )
+}
+
+/// The rules on what a method call calls.
+pub(super) fn call<'t>(
+    cx: &Cx<'t, '_>,
+    n: Node<'t>,
+    object: Option<Node>,
+    name: &str,
+    v: &mut Vec<Violation>,
+) {
+    let on = |package: &str, class: &str| {
+        object.is_some_and(|o| cx.is_jdk(text(o, cx.src), package, class))
+    };
+    let mut push = |rule, message: &str| v.push(at(n, rule, message.into()));
+    match name {
+        "getBoolean" if on("java.lang", "Boolean") && arguments(n).len() == 1 => push(
+            "BooleanGetBoolean",
+            "This reads the system property of that name; use Boolean.parseBoolean, or System.getProperty",
+        ),
+        "forName" if on("java.lang", "Class") && matches!(arguments(n).len(), 1 | 3) => push(
+            "ClassForName",
+            "Class.forName looks only in the caller's class loader; use ClassLoader.loadClass",
+        ),
+        "collectAll" if object.is_some() && matches!(arguments(n).len(), 1 | 2) => push(
+            "CollectAllIsDeprecated",
+            "Groovy 4 has no collectAll; use collectNested",
+        ),
+        "gc" | "runFinalization" if arguments(n).is_empty() => {
+            let runtime = object.is_some_and(|o| {
+                matches!(text(o, cx.src), "Runtime.runtime" | "Runtime.getRuntime()")
+            });
+            if on("java.lang", "System") || (runtime && name == "gc") {
+                push(
+                    "ExplicitGarbageCollection",
+                    "The JVM knows better when to collect; remove this",
+                );
+            }
+        }
+        "setDefault" if on("java.util", "Locale") => push("LocaleSetDefault", LOCALE),
+        "containsAll" | "retainAll" => {
+            if let ([a], Some(o)) = (&arguments(n)[..], object)
+                && is_path(o)
+                && text(o, cx.src) == text(*a, cx.src)
+            {
+                push(
+                    "UnnecessaryCollectionCall",
+                    "A collection contains all of itself; was another one meant?",
+                );
+            }
+        }
+        _ if filters(name) => {
+            if let Some(c) = arguments(n).pop().filter(|c| c.kind() == "closure") {
+                cx.mark_filter(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+const LOCALE: &str = "This changes the locale of the whole JVM; pass one to the call that needs it";
+
+/// The rules on what a `new` creates.
+pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    if !cx.in_test_file() && discarded(cx, n) {
+        v.push(at(
+            n,
+            "UnusedObject",
+            "Nothing uses this object; is an assignment, a return or a throw missing?".into(),
+        ));
+    }
+    let Some(t) = n.child_by_field_name("type").map(|t| type_name(cx.src, t)) else {
+        return;
+    };
+    if cx.is_jdk(&t, "java.text", "SimpleDateFormat") && arguments(n).len() < 2 {
+        v.push(at(
+            n,
+            "SimpleDateFormatMissingLocale",
+            "The format depends on the machine's locale; pass one".into(),
+        ));
+    }
+    if !cx.is_jdk(&t, "java.io", "File") {
+        return;
+    }
+    for a in arguments(n)
+        .into_iter()
+        .filter(|a| a.kind() == "string_literal")
+    {
+        // as written: the text before the first interpolation
+        let raw = text(a, cx.src);
+        let body = raw.trim_start_matches(['"', '\'', '/', '$']);
+        let body = &body[..body.find('$').unwrap_or(body.len())];
+        let slashy = raw.starts_with('/') || raw.starts_with("$/");
+        let back = if slashy { "\\" } else { "\\\\" };
+        if !body.contains(back) {
+            continue;
+        }
+        v.push(at(
+            a,
+            "HardCodedWindowsFileSeparator",
+            "Only Windows reads \\ as a separator; use /".into(),
+        ));
+        let mut c = body.chars();
+        if c.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && c.as_str()
+                .strip_prefix(':')
+                .is_some_and(|r| r.starts_with(back))
+        {
+            v.push(at(
+                a,
+                "HardCodedWindowsRootDirectory",
+                "This path exists only on some Windows machines; read it from the configuration"
+                    .into(),
+            ));
+        }
+    }
+}
+
+/// Marks the bodies without braces of an `if` or a loop, which `discarded` leaves alone.
+pub(super) fn bodies(cx: &Cx, n: Node) {
+    let mut c = n.walk();
+    for k in n.named_children(&mut c) {
+        if k.kind() == "expression_statement" {
+            cx.mark(k);
+        }
+    }
+}
+
+/// Whether an expression is a statement whose value nothing gets: not the last of its block,
+/// which may be what the block returns.
+fn discarded(cx: &Cx, n: Node) -> bool {
+    let Some(s) = cx.statement(n).filter(|s| !cx.is_marked(*s)) else {
+        return false;
+    };
+    let next = skip_blank(cx.src, s.end_byte());
+    let rest = &cx.src[next..];
+    let word = rest
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    !rest.is_empty()
+        && !rest.starts_with('}')
+        && !matches!(word, Some("case" | "default" | "else"))
+        // a script's last statement, before its methods
+        && cx.node_after(next).is_none_or(|d| {
+            d.start_byte() != next
+                || d.kind().starts_with("local")
+                || !d.kind().ends_with("_declaration")
+        })
+}
+
+/// Where the first thing after `i` that isn't a blank, a `;` or a comment starts.
+fn skip_blank(src: &str, mut i: usize) -> usize {
+    loop {
+        let rest = &src[i..];
+        let end = if rest.starts_with("//") {
+            rest.find('\n')
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map(|e| e + 2)
+        } else {
+            let blank = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
+            match rest.len() - blank.len() {
+                0 => return i,
+                n => Some(n),
+            }
+        };
+        i += end.unwrap_or(rest.len());
+    }
+}
+
+/// UnusedArray.
+pub(super) fn array(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    if discarded(cx, n) {
+        v.push(at(
+            n,
+            "UnusedArray",
+            "Nothing uses this array; is an assignment or a return missing?".into(),
+        ));
+    }
+}
+
+/// The rules on `=`: UnnecessarySelfAssignment, ParameterAssignmentInFilterClosure and
+/// LocaleSetDefault.
+pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let (Some(l), Some(r)) = (
+        n.child_by_field_name("left"),
+        n.child_by_field_name("right"),
+    ) else {
+        return;
+    };
+    if cx.on.any(ASSIGNMENTS) {
+        assigned(cx, n, l, r, v);
+    }
+    if !cx.in_filter() {
+        return;
+    }
+    // the variable whose property this sets
+    let mut root = l;
+    while matches!(
+        root.kind(),
+        "field_access" | "direct_field_access_expression"
+    ) {
+        let Some(o) = root.child_by_field_name("object") else {
+            return;
+        };
+        root = o;
+    }
+    if root.kind() == "identifier" && cx.filter_parameter(text(root, cx.src)) {
+        v.push(at(
+            n,
+            "ParameterAssignmentInFilterClosure",
+            "This sets the value instead of comparing it; was == meant?".into(),
+        ));
+    }
+}
+
+/// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.
+fn assigned(cx: &Cx, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
+    let left = text(l, cx.src);
+    if is_path(l) && is_path(r) && left == text(r, cx.src) {
+        v.push(at(
+            n,
+            "UnnecessarySelfAssignment",
+            "This assigns the variable to itself; was `this.` or another name meant?".into(),
+        ));
+    }
+    if matches!(left, "Locale.default" | "java.util.Locale.default") {
+        v.push(at(n, "LocaleSetDefault", LOCALE.into()));
+    }
+}
+
+/// UnnecessaryBooleanExpression on `&&` and `||`. A row of a Spock table (`1 || 2`) is a
+/// statement of its own and isn't reported; CodeNarc does.
+pub(super) fn binary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    // the operands of a row are marked, for when the walk comes to them
+    if cx.is_marked(n) || cx.statement(n).is_some() {
+        for x in ["left", "right"] {
+            if let Some(x) = n
+                .child_by_field_name(x)
+                .filter(|x| x.kind() == "binary_expression")
+            {
+                cx.mark(x);
+            }
+        }
+        return;
+    }
+    if !matches!(operator(n), "&&" | "||") {
+        return;
+    }
+    let constant = ["left", "right"].iter().any(|f| {
+        n.child_by_field_name(f)
+            .map(unparen)
+            .is_some_and(|x| is_literal(x) || matches!(x.kind(), "list_literal" | "map_literal"))
+    });
+    if !constant {
+        return;
+    }
+    v.push(at(
+        n,
+        "UnnecessaryBooleanExpression",
+        "A constant decides this, or does nothing; is a comparison missing?".into(),
+    ));
+}
+
+/// Marks the arguments that `unary` leaves alone.
+pub(super) fn arguments_of(cx: &Cx, n: Node) {
+    for a in arguments(n) {
+        if a.kind() == "unary_expression" {
+            cx.mark(a);
+        }
+    }
+}
+
+/// MultipleUnaryOperators, and UnnecessaryBooleanExpression on `!`. Not `~-x` and `-~x`, which
+/// are x - 1 and x + 1, and not `f(!null)`, which is how a Spock interaction says that an
+/// argument is something else.
+pub(super) fn unary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let Some(x) = n.child_by_field_name("operand") else {
+        return;
+    };
+    let outer = operator(n);
+    if x.kind() == "unary_expression"
+        && !matches!((outer, operator(x)), ("!", "!") | ("~", "-") | ("-", "~"))
+    {
+        v.push(at(
+            n,
+            "MultipleUnaryOperators",
+            format!("{outer}{} is one operator too many", operator(x)),
+        ));
+    }
+    let x = unparen(x);
+    if outer == "!"
+        && (is_literal(x) || matches!(x.kind(), "list_literal" | "map_literal"))
+        && !cx.is_marked(n)
+    {
+        v.push(at(
+            n,
+            "UnnecessaryBooleanExpression",
+            "This is always the same; write true or false".into(),
+        ));
+    }
+}
+
+/// LongLiteralWithLowerCaseL. CodeNarc looks only at a literal at the end of a line.
+pub(super) fn number(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    if text(n, cx.src).ends_with('l') {
+        v.push(Violation {
+            fix: Some(Edit {
+                range: n.end_byte() - 1..n.end_byte(),
+                with: "L".into(),
+            }),
+            ..at(
+                n,
+                "LongLiteralWithLowerCaseL",
+                "The l is easily read as a 1; write L".into(),
+            )
+        });
+    }
+}
+
+/// GStringAsMapKey.
+pub(super) fn entry(n: Node, v: &mut Vec<Violation>) {
+    if let Some(k) = n
+        .child_by_field_name("key")
+        .filter(|k| unparen(*k).kind() == "string_literal" && has_interpolation(unparen(*k)))
+    {
+        v.push(at(
+            k,
+            "GStringAsMapKey",
+            "A String never finds this key, which is a GString; add .toString()".into(),
+        ));
+    }
+}
+
+/// GStringExpressionWithinString. CodeNarc also reports `"\${x}"`, where the escape shows it
+/// is meant; groovyfmt doesn't.
+pub(super) fn string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let t = text(n, cx.src);
+    if t.starts_with('\'')
+        && t.find("${")
+            .is_some_and(|i| t[i..].lines().next().is_some_and(|l| l.contains('}')))
+        && !cx.in_annotation()
+    {
+        v.push(at(
+            n,
+            "GStringExpressionWithinString",
+            "Single quotes don't interpolate ${...}; use double quotes".into(),
+        ));
+    }
+}
+
+/// ConfusingMultipleReturns: a declaration of several variables on one line of which the last
+/// is set, and for fields none of the others.
+pub(super) fn declaration(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let mut c = n.walk();
+    let all: Vec<Node> = n
+        .named_children(&mut c)
+        .filter(|d| d.kind() == "variable_declarator")
+        .collect();
+    let Some((last, before)) = all.split_last().filter(|(_, b)| !b.is_empty()) else {
+        return;
+    };
+    let unset = |d: &&Node| d.child_by_field_name("value").is_none();
+    if last.child_by_field_name("value").is_none()
+        || before[0].start_position().row != last.start_position().row
+        || (n.kind() == "field_declaration" && !before.iter().all(|d| unset(&d)))
+    {
+        return;
+    }
+    for d in before.iter().filter(unset) {
+        v.push(at(
+            *d,
+            "ConfusingMultipleReturns",
+            format!(
+                "{} is null: only the last variable is set",
+                text(*d, cx.src)
+            ),
+        ));
+    }
+}
+
+/// ImportFromSunPackages.
+pub(super) fn import(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let name = import_name(n, cx.src).0;
+    if name.starts_with("sun.") && !import_has(n, "static") {
+        v.push(at(
+            n,
+            "ImportFromSunPackages",
+            format!("{name} is internal to one JDK; use a public class"),
+        ));
+    }
+}
+
+/// HashtableIsObsolete and VectorIsObsolete: every place that names the class as a type, a
+/// `new` included, or imports it.
+pub(super) fn obsolete(cx: &Cx, leaves: &[Node], v: &mut Vec<Violation>) {
+    let wanted: Vec<(&str, &'static str, &str)> = [
+        (
+            "Hashtable",
+            "HashtableIsObsolete",
+            "a HashMap, or a ConcurrentHashMap",
+        ),
+        ("Vector", "VectorIsObsolete", "an ArrayList"),
+    ]
+    .into_iter()
+    .filter(|(name, _, _)| cx.src.contains(name) && cx.is_jdk(name, "java.util", name))
+    .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    for n in leaves.iter().filter(|n| n.kind() == "type_identifier") {
+        let t = text(*n, cx.src);
+        for (name, rule, instead) in &wanted {
+            if t == *name {
+                v.push(at(
+                    *n,
+                    rule,
+                    format!("{name} locks on every call; use {instead}"),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lint::lint;
+    use crate::lint::themes::tests::{lines, lines_in};
+
+    #[test]
+    fn calls() {
+        let src = "Boolean.getBoolean('a')\nx.getBoolean('a')\nClass.forName('a')\nClass.forName('a', true, b)\nxs.collectAll { it }\ncollectAll { it }\nxs.collectAll(ys) { it }\nSystem.gc()\nRuntime.runtime.gc()\nRuntime.getRuntime().gc()\nx.gc()\nSystem.runFinalization()\nLocale.setDefault(l)\nLocale.default = l\nLocale.setDefault(a, b)\nxs.containsAll(xs)\na.xs.retainAll(a.xs)\nxs.containsAll(ys)\nf().containsAll(f())\n";
+        for (rule, at) in [
+            ("BooleanGetBoolean", vec![1]),
+            ("ClassForName", vec![3, 4]),
+            ("CollectAllIsDeprecated", vec![5, 7]),
+            ("ExplicitGarbageCollection", vec![8, 9, 10, 12]),
+            ("LocaleSetDefault", vec![13, 14, 15]),
+            ("UnnecessaryCollectionCall", vec![16, 17]),
+        ] {
+            assert_eq!(lines(src, rule), at, "{rule}");
+        }
+    }
+
+    #[test]
+    fn windows_paths() {
+        let src = "new File('a\\\\b')\nnew File(\"C:\\\\a$b\")\nnew File('a/b')\nnew File(d, 'a\\\\b')\nnew File(/C:\\a/)\nf('a\\\\b')\nnew File(\"a/$b\\\\c\")\nnew File('C:/a')\nnew File('a\\tb')\n";
+        assert_eq!(
+            lines(src, "HardCodedWindowsFileSeparator"),
+            vec![1, 2, 4, 5]
+        );
+        assert_eq!(lines(src, "HardCodedWindowsRootDirectory"), vec![2, 5]);
+    }
+
+    #[test]
+    fn assignments() {
+        let src = "x = x\na.b = a.b\nthis.x = x\nx = y\na[0] = a[0]\nxs.findAll { it = 1 }\nxs.find { it.a.b = 1 }\nxs.any { x -> x.a = 1 }\nxs.each { it.a = 1 }\nxs.any { x -> y.a = 1 }\nxs.any { it.xs.each { it.a = 1 } }\nxs.any { x -> x.ys.each { x.a = 1 } }\nxs.any { it.a == 1 }\nx += x\nxs.find { it.@a = 1 && it.b }\nxs.filter { it.a = 1 }\n";
+        assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![1, 2]);
+        assert_eq!(
+            lines(src, "ParameterAssignmentInFilterClosure"),
+            vec![6, 7, 8, 12, 15]
+        );
+    }
+
+    #[test]
+    fn boolean_expressions() {
+        let src = "if (a || true) { f() }\nx = a && 'b'\nx = !1\nx = a || b\nx = a ?: 1\nx = a == 'b' || 'c'\n1 || 2\na | b || 'c'\nx = a || \"$b\"\nx = a && [1]\nx = !!a\nx = -+a\nx = ~+a\nx = -a\nx = -(-a)\nx = ~-a\n1 * f(!null)\n";
+        assert_eq!(
+            lines(src, "UnnecessaryBooleanExpression"),
+            vec![1, 2, 3, 6, 10]
+        );
+        assert_eq!(lines(src, "MultipleUnaryOperators"), vec![12, 13]);
+    }
+
+    #[test]
+    fn literals() {
+        let src = "x = 1l\nx = [2l, 3L, 0x1]\nx = 1.0\nx = [\"$a\": 1, (\"$b\"): 2, 'c': 3]\nf(\"$a\": 1)\nx = 'a ${b}'\nx = '''a\n${b}'''\nx = \"\\${b}\"\n@V('${a}') def y = '$b'\n@V(['${a}']) class A { def b = '${c}' }\n";
+        assert_eq!(lines(src, "LongLiteralWithLowerCaseL"), vec![1, 2]);
+        assert_eq!(lines(src, "GStringAsMapKey"), vec![4, 4, 5]);
+        assert_eq!(lines(src, "GStringExpressionWithinString"), vec![6, 7, 11]);
+        let v = lint("x = 1l + 2\n").unwrap();
+        let fix = v[0].fix.clone().unwrap();
+        assert_eq!((fix.range, fix.with.as_str()), (5..6, "L"));
+    }
+
+    #[test]
+    fn declarations_of_several() {
+        let src = "def a, b = 1\ndef c = 1, d = 2\ndef e, f\ndef g,\n  h = 1\nclass A {\n  int i, j = 1\n  int k = 1, l, m = 2\n}\ndef (n, o) = [1, 2]\n";
+        assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1, 7]);
+    }
+
+    #[test]
+    fn discarded_values() {
+        let src = "def f() {\n  new A()\n  new String[1]\n  g(new A())\n  def x = new A()\n  xs.each { new A() }\n  new A().g()\n  new A()\n}\nx =\n  new A()\nnew A()\nh()\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![2, 12]);
+        assert_eq!(lines(src, "UnusedArray"), vec![3]);
+        // the body of an `if` or a loop, the last of a `case` or before a script's methods
+        let src = "if (a) new A()\nif (a) new A()\nelse new A()\nwhile (a) new A()\nswitch (a) {\n  case 1: new A()\n  case 2:\n    new A() // b\n    /* } */\n    c()\n}\nnew A()\nvoid m() { }\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![8]);
+        let src = "new A()\ndefault_a()\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![1]);
+        assert_eq!(lines_in("ATest.groovy", src, "UnusedObject"), vec![]);
+        // a script's last statement, before its methods
+        assert_eq!(lines("new A()\ndef f() { 1 }\n", "UnusedObject"), vec![]);
+    }
+
+    #[test]
+    fn classes_by_name() {
+        let src = "import sun.misc.Unsafe\nimport sun.a.*\nimport com.sun.b.C\nHashtable a = new Hashtable<String, String>()\nVector b = null\ndef c = x as Vector\ndef Vector = 1\nnew SimpleDateFormat('y')\nnew java.text.SimpleDateFormat('y', l)\n";
+        assert_eq!(lines(src, "ImportFromSunPackages"), vec![1, 2]);
+        assert_eq!(lines(src, "HashtableIsObsolete"), vec![4, 4]);
+        assert_eq!(lines(src, "VectorIsObsolete"), vec![5, 6]);
+        assert_eq!(lines(src, "SimpleDateFormatMissingLocale"), vec![8]);
+        let src = "import org.apache.spark.Vector\nVector b = null\n";
+        assert_eq!(lines(src, "VectorIsObsolete"), vec![]);
+    }
+}

@@ -31,7 +31,7 @@ pub(super) const RULES: &[Rule] = &[
         name: "SerialVersionUID",
         default: true,
         description: "a `serialVersionUID` that isn't `static`, `final` and `long`",
-        why: "Java ignores the field unless it is declared so, and works out a version of its own that changes with every edit of the class: objects saved by the old version no longer load.",
+        why: "Java ignores the field unless it is declared so, and works out a version of its own from the class's fields and methods: once those change, objects saved before no longer load.",
         bad: "class User implements Serializable {\n    private final long serialVersionUID = 1L\n}",
         good: "class User implements Serializable {\n    private static final long serialVersionUID = 1L\n}",
         fixable: false,
@@ -40,7 +40,7 @@ pub(super) const RULES: &[Rule] = &[
         name: "SerializableClassMustDefineSerialVersionUID",
         default: false,
         description: "a class that implements `Serializable` and has no `serialVersionUID`",
-        why: "Without one, any edit of the class gives it another version, and objects saved before the edit no longer load. It only matters when saved objects outlive a release, so the rule is off by default.",
+        why: "Without one, Java works out a version from the class's fields and methods: once those change, objects saved before no longer load. It only matters when saved objects outlive a release, so the rule is off by default.",
         bad: "class User implements Serializable {\n    String name\n}",
         good: "class User implements Serializable {\n    private static final long serialVersionUID = 1L\n    String name\n}",
         fixable: false,
@@ -68,7 +68,7 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             n.child_by_field_name("name").unwrap_or(n),
             "SerializableClassMustDefineSerialVersionUID",
             format!(
-                "{} is Serializable without a serialVersionUID, so any edit makes saved objects unreadable",
+                "{} is Serializable without a serialVersionUID, so a new field or method can make saved objects unreadable",
                 name_of(cx.src, n)
             ),
         ));

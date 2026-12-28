@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 150 rules, 84 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 188 rules, 91 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -250,7 +250,7 @@ Where these differ from CodeNarc on purpose:
 - A field set from `new SimpleDateFormat(...)` and declared as `DateFormat` gets one report, from StaticDateFormatField, not two.
 - DoubleCheckedLocking leaves a `volatile` field alone.
 - The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
-- VolatileLongOrDoubleField has no counterpart: a `volatile` `long` or `double` is atomic since Java 5.
+- VolatileLongOrDoubleField has no counterpart: reads and writes of a `volatile` `long` or `double` are atomic.
 
 ### Security
 
@@ -265,7 +265,7 @@ Where these differ from CodeNarc on purpose:
 | SystemExit | off | `System.exit(...)` |
 | UnsafeArrayDeclaration | off | a `public static final` array field |
 
-CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which is gone) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
+CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which Java 24 disabled) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
 
 ### Serialization
 
@@ -289,6 +289,80 @@ SerialVersionUID doesn't ask for `private`, which the JVM doesn't need. A class 
 | PrintStackTrace | off | `e.printStackTrace()` or `StackTraceUtils.printSanitizedStackTrace(e)` |
 
 Unlike CodeNarc, LoggerForDifferentClass accepts the class around a nested one, and LoggingSwallowsStacktrace leaves a `catch` that throws alone.
+
+### Declarations
+
+| Rule | Default | Flags |
+|---|---|---|
+| AssignmentToStaticFieldFromInstanceMethod | off | an instance method that assigns a static field of its class |
+| BooleanMethodReturnsNull | off | `return null` in a method declared `boolean` or `Boolean`, or in a method or closure that otherwise returns only `true` and `false` |
+| BuilderMethodWithSideEffects | off | a `void` method named `create...`, `make...` or `build...` |
+| ClassNameSameAsSuperclass | off | a class with the simple name of the class it extends |
+| CloneableWithoutClone | off | a class that implements `Cloneable` and has neither a `clone()` method nor `@AutoClone` |
+| CompareToWithoutComparable | on | a class with an `int compareTo(x)` that extends and implements nothing |
+| ConfusingMethodName | off | a method whose name differs from another's with the same parameter types only in case, or from a field's at most in case |
+| EmptyClass | off | a class with nothing in it, not even a comment, that extends and implements nothing and has no annotation |
+| EmptyMethod | off | a method with an empty body, not even a comment, without `@Override` or `@Pointcut` and not in an abstract class |
+| GroovyLangImmutable | on | `@groovy.lang.Immutable`, or `@Immutable` without an import that could bring in another |
+| InterfaceNameSameAsSuperInterface | off | an interface with the simple name of one it extends |
+| ReturnsNullInsteadOfEmptyArray | off | `return null` in a method declared to return an array, or that elsewhere returns a value cast to one |
+| ReturnsNullInsteadOfEmptyCollection | off | `return null` in a method declared to return a collection or map, or in a method or closure that elsewhere returns a new one |
+| UnusedMethodParameter | off | a parameter of a method or constructor that isn't private whose name appears nowhere in it (not one named `ignored` or `_`, `main`'s, or with `@Override`) |
+| UnusedPrivateMethodParameter | off | a parameter of a private method or constructor whose name appears nowhere in it (not one named `ignored` or `_`) |
+
+Where these differ from CodeNarc on purpose:
+
+- EmptyClass and EmptyMethod leave a body with a comment alone, and EmptyClass a class that extends or implements something.
+- CompareToWithoutComparable leaves a class with a parent or interface alone, which may be the `Comparable`.
+- BuilderMethodWithSideEffects leaves a method with a quoted name alone, such as a Spock feature.
+- The rules on `return null` don't count a `return` without a value, nor `x ?: null`.
+- UnusedMethodParameter leaves the methods of an anonymous class alone, which override others.
+- For the parameter rules the name anywhere in the method is a use, in a string or an annotation too.
+- PackageNameMatchesFilePath has no counterpart: it does nothing until it is given the project's group id.
+
+### Calls and literals
+
+| Rule | Default | Flags |
+|---|---|---|
+| BooleanGetBoolean | off | `Boolean.getBoolean(x)` |
+| ClassForName | off | `Class.forName(...)` |
+| CollectAllIsDeprecated | on | `xs.collectAll { }` |
+| ConfusingMultipleReturns | off | `def a, b = 1`, which sets only `b` |
+| ExplicitGarbageCollection | off | `System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()` |
+| GStringAsMapKey | off | a map key with something interpolated (`["$name": 1]`) |
+| GStringExpressionWithinString | off | `${...}` in a string in single quotes, not in an annotation |
+| HardCodedWindowsFileSeparator | off | `new File(...)` with a backslash in the path |
+| HardCodedWindowsRootDirectory | off | `new File(...)` with a path on a drive (`C:\...`) |
+| HashtableIsObsolete | off | the class `Hashtable` |
+| ImportFromSunPackages | off | an import from `sun.*` |
+| LocaleSetDefault | off | `Locale.setDefault(...)` or `Locale.default = ...` |
+| LongLiteralWithLowerCaseL | off | a long literal that ends in `l` (`10l`). Fixable |
+| MultipleUnaryOperators | off | two of `!`, `~`, `-` and `+` in a row (not `!!`, which DoubleNegative reports, nor `~-x` and `-~x`) |
+| ParameterAssignmentInFilterClosure | on | `=` on the parameter, or a property of it, in the closure of `find`, `findAll`, `any`, `every`, `grep` and the like |
+| SimpleDateFormatMissingLocale | off | `new SimpleDateFormat(...)` without a locale |
+| UnnecessaryBooleanExpression | off | `&&` or `\|\|` with a constant (`x \|\| true`), or `!` before one |
+| UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)` |
+| UnnecessarySelfAssignment | off | `x = x` or `a.b = a.b` |
+| UnusedArray | on | a new array as a statement, not the last of its block |
+| UnusedObject | off | `new X(...)` as a statement, not the last of its block, outside test files |
+| VectorIsObsolete | off | the class `Vector` |
+
+Where these differ from CodeNarc on purpose:
+
+- UnnecessaryBooleanExpression leaves a row of a Spock data table (`1 || 2`) alone, and `!null` as an argument, which a Spock interaction uses.
+- ParameterAssignmentInFilterClosure leaves `filter { }` alone, which in Gradle sets up a test filter, and sees an assignment to an attribute (`it.@name = 'x'`).
+- UnnecessarySelfAssignment leaves `def x = x` alone, which copies a field or a script variable.
+- UnusedObject and UnusedArray leave the last statement of a block alone, which may be its value, and the body without braces of an `if` or a loop.
+- GStringExpressionWithinString leaves `"\${x}"` alone, where the escape shows that it is meant.
+- LongLiteralWithLowerCaseL sees a literal anywhere, not only at the end of a line.
+
+### JUnit tests
+
+| Rule | Default | Flags |
+|---|---|---|
+| JUnitLostTest | on | a public `void test...()` without an annotation, in a class that extends nothing and has none either, in a file that imports from `org.junit` |
+
+JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
 
 ### Jenkinsfiles
 
@@ -383,6 +457,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - an `UnnecessarySemicolon` `;` is removed
 - `Groovy24EmptyElement`: the extra comma is removed, with the whitespace back to the comma before it, `foo(a,,b)` becoming `foo(a,b)` (only the comma when a comment is between them). Groovy 2.4 drops the empty element, so the call, list or map is the one 2.4 already compiled, and Groovy 3 and later now accept it. It is fixed only when it is the only empty element in its brackets and no trailing comma follows: Groovy 2.4 rejects `foo(a,,,b)`, `foo(a,,b,,c)` and `[1,,2,]` as well, so code like that compiled nowhere, and it is only reported
 - `UnnecessaryGString` (when turned on): `"text"` becomes `'text'` and `"""text"""` becomes `'''text'''`, the content kept as written. Groovy compiles both to the same String, and its escapes (`\t`, `\"`, a line-ending `\`) mean the same in either. A string holding a `\u` escape is only reported, since Groovy reads `\u0027` as a quote before it reads the string
+- `LongLiteralWithLowerCaseL` (when turned on): the `l` becomes `L`
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
