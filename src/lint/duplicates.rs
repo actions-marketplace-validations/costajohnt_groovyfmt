@@ -207,12 +207,19 @@ impl<'t> Pass<'t, '_> {
             "local_variable_declaration" | "field_declaration" => {
                 let fixed = kind == "field_declaration" && self.is_static(n);
                 let mut c = n.walk();
-                for d in n.named_children(&mut c) {
-                    if let Some(value) = d.child_by_field_name("value")
-                        && d.kind() == "variable_declarator"
-                    {
+                let mut more = c.goto_first_child();
+                while more {
+                    // `int a = 1, b = 2` has its values beside the names
+                    let d = c.node();
+                    let value = match c.field_name() {
+                        Some("value") => Some(d),
+                        _ if d.kind() == "variable_declarator" => d.child_by_field_name("value"),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
                         self.constant(value, fixed);
                     }
+                    more = c.goto_next_sibling();
                 }
                 return;
             }
@@ -383,7 +390,7 @@ fn collections(
     let mut found = Vec::new();
     for (&n, (kind, _)) in nodes.iter().zip(kinds).rev() {
         let list = *kind == "list_literal";
-        if !list && !matches!(*kind, "map_literal" | "argument_list") {
+        if !list && !matches!(*kind, "map_literal" | "argument_list" | "command_chain") {
             continue;
         }
         let mut h = DefaultHasher::new();
@@ -409,7 +416,7 @@ fn collections(
                 }
                 (_, "spread_map_entry") => None,
                 // the other arguments of a call aren't part of its map
-                _ if *kind == "argument_list" => continue,
+                _ if *kind != "map_literal" => continue,
                 _ => None,
             };
             any = true;
@@ -423,7 +430,7 @@ fn collections(
         }
         if constants {
             let hash = h.finish();
-            if *kind != "argument_list" {
+            if matches!(*kind, "list_literal" | "map_literal") {
                 hashes.insert(n.id(), hash);
             }
             if any {
@@ -579,6 +586,10 @@ mod tests {
             ("f(-7, -7)\nf(+7, 7)\n", vec![1, 2]),
             ("f(0xbeef, 0xBEEF)\n", vec![1]),
             ("a << 50 << 50\n", vec![1]),
+            (
+                "int a = 5, b = 5\nfinal long c = 5\ndef (d, e) = [5, 6]\n",
+                vec![1, 2, 3],
+            ),
         ] {
             assert_eq!(lines(src, NUMBER), at, "{src:?}");
         }
@@ -644,15 +655,15 @@ mod tests {
                 vec![2],
             ),
             (
-                "f(a: 1, b: 'c')\nf(a: 1, b: 'c')\ng('d', a: 1, b: 'c')\nh = [a: 1, b: 'c']\n",
-                vec![2, 3, 4],
+                "f(a: 1, b: 'c')\nf(a: 1, b: 'c')\ng('d', a: 1, b: 'c')\nh = [a: 1, b: 'c']\ni a: 1, b: 'c'\nj 'd', a: 1, b: 'c'\n",
+                vec![2, 3, 4, 5, 6],
             ),
         ] {
             assert_eq!(lines(src, MAP), at, "{src:?}");
         }
         for src in [
             "a = [:]\nb = [:]\n",
-            "f()\nf()\nf(1)\nf(1)\n",
+            "f()\nf()\nf(1)\nf(1)\ng 1\ng 1\n",
             "a = [b: 1]\nb = [c: 1]\nc = [b: 2]\nd = [b: 1, c: 1]\n",
             "a = [(b): 1]\nb = [(b): 1]\n",
             "a = [b: c]\nb = [b: c]\n",
