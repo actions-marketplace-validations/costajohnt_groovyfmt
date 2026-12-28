@@ -259,17 +259,14 @@ IfStatementCouldBeTernary = true
 InvertedCondition = true
 InvertedIfElse = true
 TernaryCouldBeElvis = true
-UseCollectMany = true
-UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (111):
+# Enabled in the source, no groovyfmt equivalent yet (102):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
-#   CloseWithoutCloseable, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
-#   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
-#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   AssignCollectionSort, AssignCollectionUnique, ChainedTest, CloseWithoutCloseable,
+#   ConstantsOnlyInterface, CouldBeSwitchStatement, CoupledTestCase,
+#   DirectConnectionManagement, EmptyMethodInAbstractClass,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -282,11 +279,11 @@ UseCollectNested = true
 #   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
 #   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
 #   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
-#   IfStatementCouldBeTernary, ImplementationAsType, InvertedCondition, InvertedIfElse,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
-#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   ImplementationAsType, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicNonTestMethod,
+#   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
+#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
+#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
 #   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
@@ -298,11 +295,10 @@ UseCollectNested = true
 #   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
 #   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
 #   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
-#   TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
+#   UseCollectNested, VolatileLongOrDoubleField
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
