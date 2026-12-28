@@ -878,9 +878,9 @@ fn sarif_output_for_lint_and_parse_errors() {
         s.starts_with(r#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"groovyfmt","#),
         "{s}"
     );
-    assert!(s.contains(r#"{"id":"UnusedImport","shortDescription":{"text":"import whose name (or alias) never appears in code or as a word in a comment"},"defaultConfiguration":{"level":"warning","enabled":true}}"#), "{s}");
+    assert!(s.contains(r#"{"id":"UnusedImport","shortDescription":{"text":"import whose name (or alias) never appears in code or as a word in a comment"},"fullDescription":{"text":"An import nothing uses is noise: it suggests a dependency the file doesn't have, and it can hide a rename or a deleted class that would otherwise show up."},"helpUri":"https://github.com/costajohnt/groovyfmt/blob/main/docs/lint.md#rules","defaultConfiguration":{"level":"warning","enabled":true}}"#), "{s}");
     assert!(s.contains(r#""columnKind":"unicodeCodePoints""#), "{s}");
-    assert!(s.contains(r#"{"ruleId":"UnusedImport","ruleIndex":0,"level":"warning","message":{"text":"The [a.b.Unused] import is never referenced"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"A.groovy"},"region":{"startLine":1,"startColumn":1,"endLine":1,"endColumn":18}}}]}"#), "{s}");
+    assert!(s.contains(r#"{"ruleId":"UnusedImport","ruleIndex":0,"level":"warning","message":{"text":"The [a.b.Unused] import is never referenced"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"A.groovy"},"region":{"startLine":1,"startColumn":1,"endLine":1,"endColumn":18}}}],"partialFingerprints":{"groovyfmtLine/v1":""#), "{s}");
     // ParseError comes after every rule in the table
     let parse = format!(
         r#"{{"ruleId":"ParseError","ruleIndex":{},"level":"warning","message":{{"text":"expected `}}` to close the `{{` on line 1"}},"locations":[{{"physicalLocation":{{"artifactLocation":{{"uri":"Broken.groovy"}},"region":{{"startLine":1,"startColumn":10,"endLine":1,"endColumn":10}}}}}}]}}"#,
@@ -5328,5 +5328,122 @@ fn lint_stdin_skips_excludes_and_baselines_like_a_file() {
         let o = run(&d.0, args, Some(LINTED));
         assert_eq!(o.status.code(), Some(2), "{args:?}");
         assert!(stderr(&o).contains(msg), "{args:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn checkstyle_gitlab_and_html_reports() {
+    let d = Dir::new("ci-reports");
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnusedImport = \"error\"\nUnnecessarySemicolon = \"info\"\n",
+    );
+    d.write("A.groovy", LINTED);
+    d.write("Broken.groovy", "def x = {\n");
+    d.write("Fine.groovy", PRETTY);
+    let lint = |args: &[&str]| run(&d.0, &[&["--lint", "--output-format"], args].concat(), None);
+    let o = lint(&["checkstyle"]);
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    assert_eq!(
+        stdout(&o),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<checkstyle version="groovyfmt {}">
+<file name="A.groovy">
+<error line="1" column="1" severity="error" message="The [a.b.Unused] import is never referenced" source="groovyfmt.UnusedImport"/>
+<error line="2" column="10" severity="info" message="Semicolons as line endings can be removed safely" source="groovyfmt.UnnecessarySemicolon"/>
+</file>
+<file name="Broken.groovy">
+<error line="1" column="10" severity="warning" message="expected `}}` to close the `{{` on line 1" source="groovyfmt.ParseError"/>
+</file>
+</checkstyle>
+"#,
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    let o = lint(&["gitlab", "."]);
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    let s = stdout(&o);
+    assert_eq!(s.lines().count(), 5, "{s}");
+    assert!(s.contains(r#"{"description":"UnusedImport: The [a.b.Unused] import is never referenced","check_name":"UnusedImport","fingerprint":""#), "{s}");
+    assert!(
+        s.contains(
+            r#","severity":"major","location":{"path":"A.groovy","lines":{"begin":1,"end":1}}}"#
+        ),
+        "{s}"
+    );
+    let o = lint(&["html"]);
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    let s = stdout(&o);
+    assert!(
+        s.starts_with("<!DOCTYPE html>") && s.ends_with("</html>\n"),
+        "{s}"
+    );
+    for part in [
+        r#"<tr><td>1:1</td><td class="error">error</td><td><a href="https://github.com/costajohnt/groovyfmt/blob/main/docs/lint.md#rules">UnusedImport</a></td><td>The [a.b.Unused] import is never referenced</td></tr>"#,
+        "<h2>Broken.groovy</h2>\n<p>skipped: parse error</p>",
+        "<p>2 violations in 3 files (UnnecessarySemicolon 1, UnusedImport 1), 1 error, 1 info, 1 skipped</p>",
+    ] {
+        assert!(s.contains(part), "{part}\n{s}");
+    }
+    assert!(!s.contains("Fine.groovy"), "{s}");
+
+    // nothing to report is still a document
+    for (fmt, want) in [
+        ("checkstyle", "</checkstyle>\n"),
+        ("gitlab", "[\n]\n"),
+        ("html", "</html>\n"),
+    ] {
+        let o = lint(&[fmt, "Fine.groovy"]);
+        assert_eq!(o.status.code(), Some(0), "{fmt}");
+        assert!(stdout(&o).ends_with(want), "{fmt}: {}", stdout(&o));
+        let o = run(&d.0, &["--syntax", "--output-format", fmt], None);
+        assert!(stdout(&o).contains("ParseError"), "{fmt}: {}", stdout(&o));
+        let o = run(&d.0, &["--check", "--output-format", fmt], None);
+        assert_eq!(o.status.code(), Some(2), "{fmt}");
+        assert!(
+            stderr(&o).contains(&format!(
+                "--output-format {fmt} works with --lint and --syntax"
+            )),
+            "{}",
+            stderr(&o)
+        );
+    }
+}
+
+#[test]
+fn fingerprints_follow_a_violation_however_lines_and_the_baseline_move() {
+    let d = Dir::new("fingerprints");
+    let prints = |fmt: &str| -> Vec<String> {
+        let o = run(&d.0, &["--lint", "--output-format", fmt], None);
+        let key = if fmt == "sarif" {
+            r#""groovyfmtLine/v1":""#
+        } else {
+            r#""fingerprint":""#
+        };
+        stdout(&o)
+            .split(key)
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    for fmt in ["sarif", "gitlab"] {
+        d.write(".groovyfmt.toml", "");
+        // the same line twice
+        d.write("A.groovy", "foo(1);\nfoo(1);\n");
+        let before = prints(fmt);
+        assert_eq!(before.len(), 2, "{fmt}");
+        assert_ne!(before[0], before[1], "{fmt}");
+        d.write(
+            "A.groovy",
+            "// moved down\n\nfoo(1);\ndef b = 2\n    foo(1);\n",
+        );
+        assert_eq!(prints(fmt), before, "{fmt}");
+        // with the first in a baseline, the second is still the second
+        d.write(".groovyfmt.toml", "baseline = \"b.json\"\n");
+        d.write("A.groovy", "foo(1);\n");
+        run(&d.0, &["--lint", "--write-baseline"], None);
+        d.write("A.groovy", "foo(1);\nfoo(1);\n");
+        assert_eq!(prints(fmt), before[1..], "{fmt}");
     }
 }

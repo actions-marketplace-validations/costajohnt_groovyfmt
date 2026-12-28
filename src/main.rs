@@ -69,8 +69,8 @@ Options:
                            (overrides the config file)
       --output-format <F>  text (default), github (GitHub Actions annotations), json
                            (--check, --lint, --syntax, in place: one JSON document on
-                           stdout, schema in docs/output-formats.md) or sarif (--lint,
-                           --syntax)
+                           stdout, schema in docs/output-formats.md), or for --lint and
+                           --syntax: sarif, checkstyle, gitlab (Code Quality) or html
       --fail-on <LEVEL>    With --lint: exit 1 only for violations of this severity or
                            above: error, warning, info (the default: any violation) or
                            none (overrides the config's `fail_on`)
@@ -310,15 +310,17 @@ fn parse_args() -> Args {
                         .unwrap_or_else(|| die("--indent must be 1 to 16")),
                 );
             }
-            "--output-format" => match text("--output-format", value("--output-format")).as_str() {
-                "text" => a.format = OutputFormat::Text,
-                "github" => a.format = OutputFormat::Github,
-                "json" => a.format = OutputFormat::Json,
-                "sarif" => a.format = OutputFormat::Sarif,
-                other => die(format!(
-                    "unknown --output-format `{other}` (text, github, json or sarif)"
-                )),
-            },
+            "--output-format" => {
+                let v = text("--output-format", value("--output-format"));
+                a.format = OutputFormat::ALL
+                    .iter()
+                    .find(|f| f.0 == v)
+                    .unwrap_or_else(|| {
+                        let known = OutputFormat::ALL.map(|f| f.0).join(", ");
+                        die(format!("unknown --output-format `{v}` (known: {known})"))
+                    })
+                    .1;
+            }
             f if f.starts_with('-') && f != "-" => {
                 die(format!("unknown option `{f}` (see --help)"))
             }
@@ -351,12 +353,15 @@ fn parse_args() -> Args {
     }
     match (a.format, &a.mode) {
         (OutputFormat::Json, Mode::Write | Mode::Check | Mode::Lint | Mode::Syntax)
-        | (OutputFormat::Sarif, Mode::Lint | Mode::Syntax)
+        | (_, Mode::Lint | Mode::Syntax)
         | (OutputFormat::Text | OutputFormat::Github, _) => {}
         (OutputFormat::Json, _) => {
             die("--output-format json works with --check, --lint, --syntax and formatting in place")
         }
-        (OutputFormat::Sarif, _) => die("--output-format sarif works with --lint and --syntax"),
+        (f, _) => die(format!(
+            "--output-format {} works with --lint and --syntax",
+            f.name()
+        )),
     }
     if a.fix && a.mode != Mode::Lint {
         die("--fix needs --lint");
@@ -828,6 +833,8 @@ struct Linted {
     stale: usize,
     /// `--write-baseline`: the file's baseline path and its violations' keys
     keys: Option<(String, baseline::Keys)>,
+    /// For a format that prints them, each violation's fingerprint and index in the file
+    prints: Vec<(String, usize)>,
 }
 
 /// The baseline file for a file governed by `cfg`: `--baseline` (`''` for none), else the
@@ -916,6 +923,7 @@ fn lint_files(
             held: 0,
             stale: 0,
             keys: None,
+            prints: Vec::new(),
         };
         let mut new_text: Option<String> = None;
         if a.fix {
@@ -966,6 +974,18 @@ fn lint_files(
                 let (kept, held, stale) = b.filter(rel, text, std::mem::take(&mut r.violations));
                 (r.violations, r.held, r.stale) = (kept, held, stale);
             }
+        }
+        if a.format.fingerprints() {
+            // the index counts the ones the baseline holds, so adopting one changes none
+            let base = bases.get(&p);
+            let held = |rule: &str, fp: &str| base.map_or(0, |(b, rel)| b.count(rel, rule, fp));
+            r.prints = baseline::keys(text, &r.violations)
+                .into_iter()
+                .map(|(rule, fp, i)| {
+                    let i = i + held(&rule, &fp);
+                    (fp, i)
+                })
+                .collect();
         }
         Ok(Ok(r))
     });
@@ -1033,11 +1053,12 @@ fn lint_files(
                     } else {
                         "fixed"
                     };
+                    let mut prints = r.prints.into_iter();
                     let diagnostics = vs
                         .into_iter()
                         .map(|v| {
                             let s = severity(&v);
-                            lint_diagnostic(v, s)
+                            lint_diagnostic(v, s, prints.next())
                         })
                         .collect();
                     out.file(path, status, refused.as_deref(), diagnostics);

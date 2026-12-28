@@ -8,6 +8,8 @@
 - Lint presets: `extends = ["recommended", "gradle"]` in `[lint]`, with `recommended` (the defaults), `all`, `gradle`, `jenkins` and `spock`. A rule's own setting wins. `--rules` says in brackets what in the config decides a rule's state.
 - `--lint --fix=UnusedImport,DuplicateImport` fixes only those rules, and `--fix=-UnusedImport` all but that one.
 - `--lint --stdin` reports the violations in stdin, in every output format, as the file `--stdin-filepath` names.
+- `--output-format checkstyle` (Jenkins and other CI tools), `gitlab` (Code Quality) and `html` for `--lint` and `--syntax`.
+- SARIF: each rule has a `fullDescription` and a `helpUri`, and each lint result a partial fingerprint that doesn't change when its line moves.
 
 ### Fixed
 

@@ -1,6 +1,6 @@
 # Output formats
 
-`--output-format` takes `text` (the default), `github`, `json` or `sarif`.
+`--output-format` takes `text` (the default), `github`, `json`, `sarif`, `checkstyle`, `gitlab` or `html`. All but the first two print one document on stdout and no summary line on stderr.
 
 | Format | Works with | Output |
 |---|---|---|
@@ -8,6 +8,9 @@
 | `github` | every mode | GitHub Actions annotations on the pull request diff |
 | `json` | `--check`, `--lint`, `--syntax`, formatting in place | one JSON document on stdout ([below](#json)) |
 | `sarif` | `--lint`, `--syntax` | a SARIF 2.1.0 log for GitHub code scanning ([below](#sarif)) |
+| `checkstyle` | `--lint`, `--syntax` | Checkstyle XML, which Jenkins and many CI tools read ([below](#checkstyle)) |
+| `gitlab` | `--lint`, `--syntax` | a GitLab Code Quality report ([below](#gitlab)) |
+| `html` | `--lint`, `--syntax` | a page to read or keep as a build artifact ([below](#html)) |
 
 ## github
 
@@ -49,7 +52,7 @@ Suppressed and baselined violations are left out ([lint](lint.md#suppressing-rep
 
 ## SARIF
 
-`--output-format sarif`, with `--lint` or `--syntax`, prints a SARIF 2.1.0 log of the same diagnostics. A `](` in a message becomes `] (`, since SARIF reads `[text](url)` as a link. Every rule (and `ParseError`) is described from the rule table. A result's `level` is its [severity](lint.md#severity-and-the-exit-status), `note` for info. Upload it to GitHub code scanning:
+`--output-format sarif`, with `--lint` or `--syntax`, prints a SARIF 2.1.0 log of the same diagnostics. A `](` in a message becomes `] (`, since SARIF reads `[text](url)` as a link. Every rule (and `ParseError`) is described from the rule table. A result's `level` is its [severity](lint.md#severity-and-the-exit-status), `note` for info. A rule's `helpUri` is its section of [lint](lint.md#rules). Upload it to GitHub code scanning:
 
 ```yaml
 - run: groovyfmt --lint --output-format sarif > groovyfmt.sarif || true
@@ -59,3 +62,36 @@ Suppressed and baselined violations are left out ([lint](lint.md#suppressing-rep
 ```
 
 Suppressed and baselined violations are left out. SARIF doesn't list baselined ones as suppressed results.
+
+A lint result has the partial fingerprint `groovyfmtLine/v1`: the hash of its line that a [baseline](lint.md#baseline) stores, then `:` and its index among the violations of that rule on lines with that hash. It stays the same when the line moves. GitHub matches alerts by its own fingerprint, `primaryLocationLineHash`, which the upload action works out, so groovyfmt doesn't write that one.
+
+## Checkstyle
+
+`--output-format checkstyle` prints the XML of Checkstyle's own report: a `<file>` for each file with diagnostics, and in it an `<error>` for each, with `line`, `column`, `severity` (`error`, `warning` or `info`), `message` and `source` (`groovyfmt.UnusedImport`). With the Jenkins Warnings plugin:
+
+```groovy
+sh 'groovyfmt --lint --output-format checkstyle > groovyfmt.xml || true'
+recordIssues tools: [checkStyle(pattern: 'groovyfmt.xml', id: 'groovyfmt', name: 'groovyfmt')]
+```
+
+A control character or bidirectional text control in a file name or message is shown as the text output shows it (`\u{1b}`), since XML can't hold most of them.
+
+## GitLab
+
+`--output-format gitlab` prints GitLab's Code Quality JSON. Run it from the root of the repository with relative paths, since GitLab reads paths from there.
+
+```yaml
+groovyfmt:
+  script:
+    - groovyfmt --lint --output-format gitlab > gl-code-quality-report.json
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
+An error is `major`, a warning `minor` and info `info`. A `fingerprint` is made of the path, the rule and the line's hash and index, as in SARIF, so a violation that only moved isn't new in a merge request.
+
+## HTML
+
+`--output-format html` prints one page: the summary line, then each file that has diagnostics or was skipped. It has no script and loads nothing, and its `Content-Security-Policy` forbids both. Everything from your files is escaped.
