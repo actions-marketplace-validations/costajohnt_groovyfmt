@@ -106,6 +106,7 @@ const PARTS: &[&[Rule]] = &[
     logging::RULES,
     design::RULES,
     calls::RULES,
+    junit::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -160,6 +161,7 @@ mod general;
 mod gradle;
 mod imports;
 mod jenkins;
+mod junit;
 mod logging;
 mod security;
 mod serialization;

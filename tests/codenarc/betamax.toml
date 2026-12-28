@@ -151,9 +151,10 @@ UnnecessarySelfAssignment = true
 UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
+JUnitLostTest = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (205):
+# Enabled in the source, no groovyfmt equivalent yet (204):
 #   AbcMetric, AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, BlankLineBeforePackage, BlockEndsWithBlankLine,
@@ -184,7 +185,7 @@ VectorIsObsolete = true
 #   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
 #   ImplementationAsType, ImplicitClosureParameter, ImplicitReturnStatement, Instanceof,
 #   InterfaceName, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitLostTest, JUnitPublicField,
+#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
 #   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
