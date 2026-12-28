@@ -762,6 +762,33 @@ mod tests {
     }
 
     #[test]
+    fn comparison_with_self_by_a_call() {
+        let src = "a = x.equals(x)\nb = x.compareTo(x)\nc = x.equals(y)\nd = f().equals(f())\ne = x.y.equals(x.y)\ng = x.is(x)\nh = x.equals(x, x)\ni = Book.where { x.equals(x) }\nj = equals(x)\n";
+        let of = |src: &str| crate::lint::themes::tests::lines(src, "ComparisonWithSelf");
+        assert_eq!(of(src), vec![1, 2]);
+    }
+
+    /// `@Grab(...) import a.B` and a later `import a.B` are the same import.
+    #[test]
+    fn an_annotated_import_twice() {
+        let of = |src: &str| crate::lint::themes::tests::lines(src, "DuplicateImport");
+        assert_eq!(
+            of("@Grab('a:b:1') import a.*\nimport static a.B.*\nimport a.*\nimport a.*\n"),
+            vec![3, 4]
+        );
+        assert_eq!(
+            of("import a.*\n@Grab('a:b:1') import a.*\n@Grab('c:d:1') import a.*\n"),
+            vec![] as Vec<usize>
+        );
+        assert_eq!(
+            of(
+                "@Grab('a:b:1') import a.*\n@Grab( 'a:b:1' ) import b.*\n@Grab('a:b:1') import a.*\n"
+            ),
+            vec![3]
+        );
+    }
+
+    #[test]
     fn contradictory_comparisons() {
         let src = "if (m != 'heat' || m != 'cool') { f() }\nif (a.t == 1 && a.t == 0xFF) { f() }\nif (x != null || x != '') { f() }\nif (ok && (x == 1 && x == 2)) { f() }\nif (m != 'heat' && m != 'cool') { f() }\nif (x == 1 || x == 2) { f() }\nif (x != 1 || x != '1') { f() }\nif (x == 1 && x == 1L) { f() }\nif (x == 1 && x == 1.0) { f() }\nif (n() != 1 || n() != 2) { f() }\nif (x != 1 || y != 2) { f() }\nif (x != 1 || b || 3 != x) { f() }\n";
         assert_eq!(rules(src, "ContradictoryComparison"), vec![1, 2, 3, 4, 12]);

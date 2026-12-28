@@ -174,6 +174,7 @@ pub(super) fn looks_at(kind: &str) -> bool {
     matches!(
         kind,
         ";" | "binary_expression"
+            | "method_invocation"
             | "catch_clause"
             | "class_body"
             | "class_declaration"
@@ -247,6 +248,7 @@ pub(super) fn node(
         "map_literal" => duplicate_map_key(src, n, v),
         "switch_block" => duplicate_case(src, n, v),
         "binary_expression" => comparison_with_self(src, tree, n, v),
+        "method_invocation" => equals_self(src, tree, n, v),
         _ => {}
     }
 }
@@ -415,12 +417,8 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
         // annotations as written
         let kw = d.children(&mut d.walk()).find(|k| k.kind() == "import");
         let annotations = kw.map_or("", |k| &src[d.start_byte()..k.start_byte()]);
-        let full = format!(
-            "{}import {}{name}{}{}",
-            annotations
-                .split_whitespace()
-                .map(|w| format!("{w} "))
-                .collect::<String>(),
+        let plain = format!(
+            "import {}{name}{}{}",
             if import_has(d, "static") {
                 "static "
             } else {
@@ -429,11 +427,20 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
             if star { ".*" } else { "" },
             alias.map_or_else(String::new, |a| format!(" as {a}")),
         );
+        let full = annotations
+            .split_whitespace()
+            .map(|w| format!("{w} "))
+            .collect::<String>()
+            + &plain;
         // `@Library('lib') import x` and `@Grab(...) import y` are there for the annotation:
         // never unused, and never removed
         let annotated = text(d, src).starts_with('@');
         let fix = own_lines(src, d).filter(|_| !annotated && !include);
-        if !seen.insert(full.clone()) {
+        // an import with an annotation makes a later one without it a duplicate, but not the
+        // other way round, nor one with another annotation
+        let again = !seen.insert(full.clone());
+        seen.insert(plain);
+        if again {
             // The last import of a simple name wins, so with another import of the name
             // between the copies, `import p.A` / `import q.A` / `import p.A`, removing the
             // later copy switches the class (#192): leave them all
@@ -1006,6 +1013,31 @@ fn comparison_with_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>)
     ) else {
         return;
     };
+    compared(src, tree, n, l, r, v);
+}
+
+/// ComparisonWithSelf for `x.equals(x)` and `x.compareTo(x)`.
+fn equals_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
+    let of = |n: Node<'_>, f| n.child_by_field_name(f).map(|x| x.byte_range());
+    let Some(f) = n
+        .child_by_field_name("function")
+        .filter(|f| f.kind() == "field_access")
+    else {
+        return;
+    };
+    if !of(f, "field").is_some_and(|r| matches!(&src[r], "equals" | "compareTo")) {
+        return;
+    }
+    if let Some(args) = n.child_by_field_name("arguments")
+        && args.named_child_count() == 1
+        && n.child_by_field_name("closure").is_none()
+        && let (Some(l), Some(r)) = (f.child_by_field_name("object"), args.named_child(0))
+    {
+        compared(src, tree, n, l, r, v);
+    }
+}
+
+fn compared(src: &str, tree: &Lazy, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
     // plain variables only: `f() == f()` can legitimately differ
     if l.kind() == "identifier"
         && r.kind() == "identifier"

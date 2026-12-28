@@ -25,6 +25,9 @@
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- ComparisonWithSelf reports `x.equals(x)` and `x.compareTo(x)`.
+- DuplicateImport reports an import that an annotated one already has: `import a.*` after `@Grab(...) import a.*`.
+- UnnecessaryObjectReferences counts the statement after a label (`when: a.b()`), and starts counting there.
 
 ### Fixed
 
