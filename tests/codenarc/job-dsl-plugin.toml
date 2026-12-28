@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = false
+ClassSize = false
+CyclomaticComplexity = false
+LineLength = true
+MethodCount = false
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -184,7 +200,7 @@ IfStatementBraces = true
 WhileStatementBraces = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (124):
+# Enabled in the source, no groovyfmt equivalent yet (115):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, ChainedTest, CloseWithoutCloseable,
 #   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
@@ -197,18 +213,15 @@ WhileStatementBraces = true
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
 #   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
-#   GetterMethodCouldBeProperty, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
+#   GetterMethodCouldBeProperty, ImplementationAsType, InvertedCondition, InvertedIfElse,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
 #   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
-#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, LineLength,
-#   MisorderedStaticImports, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
-#   NoWildcardImports, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
-#   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter,
-#   ParameterReassignment, Println, PrivateFieldCouldBeFinal,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString, StatelessClass,
+#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, MisorderedStaticImports,
+#   NestedForLoop, NoJavaUtilDate, NoScriptBindings, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
+#   OptionalField, OptionalMethodParameter, ParameterReassignment, Println,
+#   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
 #   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
