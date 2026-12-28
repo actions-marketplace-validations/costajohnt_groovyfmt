@@ -107,6 +107,7 @@ const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    naming::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -163,6 +164,7 @@ mod imports;
 mod jenkins;
 mod junit;
 mod logging;
+mod naming;
 pub mod options;
 mod pattern;
 mod security;
@@ -371,6 +373,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         &name_leaves,
         &mut v,
     );
+    if base.themes.any(themes::NAMING) {
+        naming::check(path, src, base.themes, base.options, &nodes, &mut v);
+    }
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
@@ -1061,7 +1066,9 @@ mod tests {
             );
         }
         for r in themes::PARTS.iter().copied().flatten() {
-            let vs = lint_file(Path::new("Example.groovy"), r.bad).expect("parses");
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
+            let vs = lint_with(Path::new("Example.groovy"), r.bad, &cx).expect("parses");
             emitted.extend(vs.iter().map(|v| v.rule));
         }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
@@ -1290,8 +1297,10 @@ mod tests {
                 _ if themes::NOT_IN_TESTS.contains(&r.name) => "Example.groovy",
                 _ => "MathSpec.groovy",
             };
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
             let fired = |src: &str| {
-                lint_file(Path::new(path), src)
+                lint_with(Path::new(path), src, &cx)
                     .expect(src)
                     .into_iter()
                     .filter(|v| v.rule == r.name)

@@ -7,7 +7,7 @@ use super::ast::{annotations, has_modifier, operator};
 use super::options::Options;
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    logging, security, serialization,
+    logging, naming, security, serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -25,6 +25,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    naming::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -52,7 +53,7 @@ impl On {
 
     /// The rules with these names. A name that isn't in `PARTS`, or a rule past the last bit,
     /// fails to compile.
-    const fn of(names: &[&str]) -> On {
+    pub const fn of(names: &[&str]) -> On {
         let mut mask = 0;
         let mut n = 0;
         while n < names.len() {
@@ -152,6 +153,8 @@ const ANY_CALL: On = On(SECURITY.0
         "LocaleSetDefault",
     ])
     .0);
+/// The rules that `naming::check` runs.
+pub(super) const NAMING: On = On::theme(naming::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
@@ -850,6 +853,16 @@ pub(super) fn name_of<'t>(src: &'t str, n: Node) -> &'t str {
     n.child_by_field_name("name").map_or("", |x| text(x, src))
 }
 
+/// The name of the type `own` in the type `outer`, as the JVM has it: `Outer$Inner`. Types in
+/// each other to no end keep the last name only, so that the names of a file don't take up
+/// more than its size allows for.
+pub(super) fn nested_name(outer: &str, own: &str) -> String {
+    if outer.is_empty() || outer.len() > 255 {
+        return own.to_string();
+    }
+    format!("{outer}${own}")
+}
+
 /// The members of a type declaration's body.
 pub(super) fn members<'t>(decl: Node<'t>) -> Vec<Node<'t>> {
     decl.child_by_field_name("body").map_or_else(Vec::new, |b| {
@@ -1165,7 +1178,8 @@ pub(super) mod tests {
             .flat_map(|r| [r.bad, r.good])
             .collect();
         let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
-            let mut cx = crate::lint::Context::new(|_| None);
+            let with = options::with_example(rule);
+            let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
             crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
                 .unwrap_or_default()

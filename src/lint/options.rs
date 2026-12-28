@@ -6,7 +6,8 @@
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
 use super::pattern::{Names, Pattern};
-use super::{Rule, Violation, design, general, unused};
+use super::themes::{is_type, name_of, nested_name};
+use super::{Rule, Violation, design, general, naming, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -47,7 +48,37 @@ enum Value {
     Text(String),
 }
 
-const PARTS: &[&[RuleOptions]] = &[general::OPTIONS, unused::OPTIONS, design::OPTIONS];
+const PARTS: &[&[RuleOptions]] = &[
+    general::OPTIONS,
+    unused::OPTIONS,
+    design::OPTIONS,
+    naming::OPTIONS,
+];
+
+/// The rules that do nothing without an option, with what `--explain` shows their example
+/// with.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("AbstractClassName", "{ regex = 'Abstract.*' }"),
+    ("InterfaceName", "{ regex = 'I[A-Z].*' }"),
+    (
+        "PackageNameMatchesFilePath",
+        "{ groupId = \"org.example\" }",
+    ),
+];
+
+/// The setting that `rule` needs to do anything, for its example.
+pub fn example(rule: &str) -> Option<&'static str> {
+    let example = EXAMPLES.iter().find(|(name, _)| *name == rule);
+    example.map(|(_, to)| *to)
+}
+
+/// `rule` as its example has it.
+#[cfg(test)]
+pub(super) fn with_example(rule: &str) -> Options {
+    let to = example(rule).unwrap_or("true");
+    let cfg = crate::config::Config::parse(&format!("[lint]\n{rule} = {to}"));
+    cfg.unwrap().options
+}
 
 /// The options of every rule.
 pub const COMMON: &[Opt] = &[
@@ -280,6 +311,14 @@ impl Options {
         }
     }
 
+    /// The text of an option, `None` when it has none.
+    pub fn text(&self, rule: &'static str, name: &'static str) -> Option<&str> {
+        match self.get(rule, name) {
+            Some(Value::Text(t)) if !t.is_empty() => Some(t),
+            _ => None,
+        }
+    }
+
     /// `rule`'s options as the inline table that sets them, defaults included, without the
     /// ones that have no value; `None` when there are none.
     pub fn shown(&self, rule: &'static str) -> Option<String> {
@@ -331,17 +370,21 @@ impl Options {
     }
 }
 
+/// The absolute path of the file at `path`, with `/` between its names; `None` for standard
+/// input without one.
+pub(super) fn whole_path(path: &Path) -> Option<String> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let whole = crate::config::normalize(&cwd.join(path));
+    Some(whole.to_string_lossy().replace('\\', "/"))
+}
+
 /// Whether the file options in `set` let the rule report in the file at `path`.
 fn applies(set: &BTreeMap<&'static str, Value>, path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let whole = LazyLock::new(|| {
-        if path.as_os_str().is_empty() {
-            return String::new(); // standard input, without a name
-        }
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let whole = crate::config::normalize(&cwd.join(path));
-        whole.to_string_lossy().replace('\\', "/")
-    });
+    let whole = LazyLock::new(|| whole_path(path).unwrap_or_default());
     let matches = |option: &str| {
         set.get(option).map(|v| match v {
             Value::Names(n) if n.text().contains('/') => n.matches(&whole),
@@ -383,10 +426,10 @@ impl Classes {
                 package = name.map_or_else(String::new, |k| {
                     text(k, src).split_whitespace().collect::<String>() + "."
                 });
-            } else if super::themes::is_type(n.kind()) {
-                let own = super::themes::name_of(src, n);
+            } else if is_type(n.kind()) || n.kind() == "annotation_type_declaration" {
+                let own = name_of(src, n);
                 let name = match around.last() {
-                    Some((_, outer)) => format!("{}${own}", names[*outer].0),
+                    Some((_, outer)) => nested_name(&names[*outer].0, own),
                     None => own.to_string(),
                 };
                 names.push((name, String::new()));
@@ -412,14 +455,14 @@ impl Classes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::config::Config;
     use crate::lint::{RULES, lint_opt_in};
 
     /// The lines `rule` reports in `src` as the file at `path` when `[lint]` says `rule = to`,
     /// each with its message.
-    fn found(path: &str, src: &str, rule: &str, to: &str) -> Vec<(usize, String)> {
+    pub fn found(path: &str, src: &str, rule: &str, to: &str) -> Vec<(usize, String)> {
         let cfg = Config::parse(&format!("[lint]\n{rule} = {to}")).unwrap();
         let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
         let vs = lint_opt_in(Path::new(path), src, None, &cx).expect("parses");
@@ -427,7 +470,7 @@ mod tests {
         vs.map(|v| (v.line, v.message)).collect()
     }
 
-    fn lines(path: &str, src: &str, rule: &str, to: &str) -> Vec<usize> {
+    pub fn lines(path: &str, src: &str, rule: &str, to: &str) -> Vec<usize> {
         let all = found(path, src, rule, to);
         all.into_iter().map(|(line, _)| line).collect()
     }
@@ -440,6 +483,11 @@ mod tests {
                 own(r.rule).len(),
                 r.options.len(),
                 "{} is there twice",
+                r.rule
+            );
+            assert!(
+                example(r.rule).is_none() || r.options.iter().all(|o| o.default.is_none()),
+                "{} does something without an option",
                 r.rule
             );
             for o in r.options {
