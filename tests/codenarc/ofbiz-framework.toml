@@ -248,7 +248,7 @@ UseCollectMany = true
 UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (128):
+# Enabled in the source, no groovyfmt equivalent yet (119):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
 #   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
@@ -285,15 +285,6 @@ UseCollectNested = true
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
 #   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
-#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
-#   UnnecessaryObjectReferences, UnnecessaryPackageReference,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
-#   UnnecessaryStringInstantiation, UnnecessaryToString,
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,

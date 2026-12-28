@@ -15,7 +15,7 @@
 //! Scripted pipelines (`node { }`) are never checked.
 
 use super::ast::{Call, Lazy, Source, call, statements, unparen};
-use super::{Rule, Violation, at, constant_value, has_interpolation};
+use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
 use std::path::Path;
@@ -270,8 +270,8 @@ const RUNS: &[&str] = &["steps", "stages", "parallel", "matrix"];
 const MAX_DEPTH: usize = 64;
 
 /// The first line of a statement, for messages.
-fn head<'a>(n: Node, src: &'a Source<'a>) -> &'a str {
-    text(n, src).lines().next().unwrap_or("").trim()
+fn head<'a>(n: Node, src: &'a Source<'a>) -> std::borrow::Cow<'a, str> {
+    quoted(text(n, src).lines().next().unwrap_or("").trim())
 }
 
 pub(super) fn check(path: &Path, src: &str, source: &Lazy, root: Node, v: &mut Vec<Violation>) {
@@ -369,7 +369,7 @@ fn sections<'a>(
             v.push(at(
                 s,
                 "JenkinsConflictingSections",
-                format!("`{}` appears more than once in this {what}", c.name),
+                format!("`{}` appears more than once in this {what}", quoted(c.name)),
             ));
         }
         out.push(c);
@@ -390,7 +390,7 @@ fn unknown(name: &str, what: &str, allowed: &[&str]) -> String {
         "parameters" | "triggers" | "libraries" => {
             format!("`{name}` belongs directly in pipeline {{ }}, not in {what}")
         }
-        _ => format!("`{name}` is not a section of {what}"),
+        _ => format!("`{name}` is not a section of {what}", name = quoted(name)),
     };
     format!("{hint}; {what} takes {}", allowed.join(", "))
 }
@@ -559,8 +559,7 @@ fn stages(
                 "JenkinsUnknownSection",
                 format!(
                     "`{}` is not a stage; {what} {{ }} holds only stage('name') {{ }} blocks (steps go in a stage's steps {{ }})",
-                    c.name
-                ),
+                    quoted(c.name)),
             ));
             continue;
         }
@@ -571,7 +570,7 @@ fn stages(
             v.push(at(
                 s,
                 "JenkinsDuplicateStageName",
-                format!("Stage name '{n}' is used twice in this {what} {{ }}; Jenkins rejects duplicates"),
+                format!("Stage name '{n}' is used twice in this {what} {{ }}; Jenkins rejects duplicates", n = quoted(&n)),
             ));
         }
     }
@@ -626,7 +625,7 @@ fn stage(
     let runs: Vec<&Call> = secs.iter().filter(|s| RUNS.contains(&s.name)).collect();
     let label = name
         .as_deref()
-        .map_or_else(String::new, |n| format!(" '{n}'"));
+        .map_or_else(String::new, |n| format!(" '{n}'", n = quoted(n)));
     if runs.is_empty() {
         v.push(at(
             c.node,
@@ -754,9 +753,8 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
                 "JenkinsUnknownWhenCondition",
                 format!(
                     "`{}` is not a built-in when condition (built in: {}); use expression {{ ... }} for other tests",
-                    c.name,
-                    WHEN.join(", ")
-                ),
+                    quoted(c.name),
+                    WHEN.join(", ")),
             ));
         } else if matches!(c.name, "allOf" | "anyOf" | "not") {
             // ModelValidatorImpl.validateElement(ModelASTWhenCondition)
@@ -764,12 +762,15 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
             let msg = if !c.args.is_empty() {
                 format!(
                     "`{}` takes no arguments, only conditions in its block",
-                    c.name
+                    quoted(c.name)
                 )
             } else if c.name == "not" && n != 1 {
                 format!("`not` needs exactly one condition in its block, not {n}")
             } else if n == 0 {
-                format!("`{}` needs at least one condition in its block", c.name)
+                format!(
+                    "`{}` needs at least one condition in its block",
+                    quoted(c.name)
+                )
             } else {
                 String::new()
             };
@@ -785,8 +786,7 @@ fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
                 "JenkinsWhenNesting",
                 format!(
                     "`{}` takes no block of conditions; only allOf, anyOf and not nest (and expression takes code)",
-                    c.name
-                ),
+                    quoted(c.name)),
             ));
         }
     }
@@ -800,7 +800,7 @@ fn options(src: &Source, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
         let msg = match o.name {
             "parameters" | "triggers" | "pipelineTriggers" => format!(
                 "`{}` doesn't go in options {{ }}; Declarative Pipeline has its own {} {{ }} section",
-                o.name,
+                quoted(o.name),
                 if o.name == "parameters" {
                     "parameters"
                 } else {
@@ -842,7 +842,8 @@ fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
                 return;
             }
             format!(
-                "`agent {t}` is not valid; only `any` and `none` stand alone, others take a block: agent {{ {t} ... }}"
+                "`agent {t}` is not valid; only `any` and `none` stand alone, others take a block: agent {{ {t} ... }}",
+                t = quoted(t)
             )
         }
         _ => return,
@@ -862,7 +863,7 @@ fn duplicate_names(src: &Source, body: Node, what: &str, v: &mut Vec<Violation>)
                 "JenkinsDuplicateOption",
                 format!(
                     "`{}` appears twice in this {what} {{ }}; Jenkins rejects a repeat",
-                    c.name
+                    quoted(c.name)
                 ),
             ));
         }
@@ -903,12 +904,14 @@ fn input(src: &Source, node: Node, body: Node, v: &mut Vec<Violation>) {
             None => format!("`{}` is not an input field", head(s, src)),
             Some(c) if !INPUT.contains(&c.name) => format!(
                 "`{}` is not an input field; input takes {}",
-                c.name,
+                quoted(c.name),
                 INPUT.join(", ")
             ),
-            Some(c) if !seen.insert(c.name) => format!("`{}` appears twice in input {{ }}", c.name),
+            Some(c) if !seen.insert(c.name) => {
+                format!("`{}` appears twice in input {{ }}", quoted(c.name))
+            }
             Some(c) if c.args.len() + usize::from(c.body.is_some()) != 1 => {
-                format!("input field `{}` takes exactly one value", c.name)
+                format!("input field `{}` takes exactly one value", quoted(c.name))
             }
             Some(_) => continue,
         };
@@ -991,14 +994,19 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
             let k = text(key, src);
             let msg = if key.kind() != "identifier" || !env_identifier(k) {
                 format!(
-                    "`{k}` is not a valid environment variable name; use letters, digits and _, not starting with a digit"
+                    "`{k}` is not a valid environment variable name; use letters, digits and _, not starting with a digit",
+                    k = quoted(k)
                 )
             } else if !seen.insert(k) {
-                format!("`{k}` is set twice in this environment {{ }}; Jenkins rejects a repeat")
+                format!(
+                    "`{k}` is set twice in this environment {{ }}; Jenkins rejects a repeat",
+                    k = quoted(k)
+                )
             } else if !env_value(value, src) {
                 format!(
                     "The value of `{k}` must be a quoted string, a literal or a method call (`{}` is none of these); write \"${{...}}\" to use an expression",
-                    head(value, src)
+                    head(value, src),
+                    k = quoted(k)
                 )
             } else {
                 continue;
@@ -1148,7 +1156,10 @@ fn axis<'a>(
             continue;
         };
         if !seen.insert(c.name) {
-            push(s, format!("`{}` appears twice in this axis", c.name));
+            push(
+                s,
+                format!("`{}` appears twice in this axis", quoted(c.name)),
+            );
             continue;
         }
         if c.name == "name" {
@@ -1168,12 +1179,13 @@ fn axis<'a>(
                 Some(n) if !exclude && !env_identifier(&n) => push(
                     s,
                     format!(
-                        "Axis name '{n}' is not a valid variable name; use letters, digits and _, not starting with a digit"
+                        "Axis name '{n}' is not a valid variable name; use letters, digits and _, not starting with a digit",
+                        n = quoted(&n)
                     ),
                 ),
                 // the validator reports a repeat only in the axes of one block
                 Some(n) if !names.insert(n.clone()) => {
-                    push(s, format!("Axis name '{n}' is used twice"))
+                    push(s, format!("Axis name '{n}' is used twice", n = quoted(&n)))
                 }
                 Some(_) => {}
             }
@@ -1192,7 +1204,10 @@ fn axis<'a>(
                         ),
                     ),
                     Some(val) if !values.insert((x.kind() == "string_literal", val.clone())) => {
-                        push(x, format!("Axis value '{val}' is listed twice"))
+                        push(
+                            x,
+                            format!("Axis value '{val}' is listed twice", val = quoted(&val)),
+                        )
                     }
                     Some(_) => {}
                 }

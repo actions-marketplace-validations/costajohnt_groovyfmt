@@ -1,7 +1,7 @@
 //! Rules on arithmetic, random numbers and number classes.
 
 use super::super::ast::{is_comment, unparen};
-use super::super::{Violation, at};
+use super::super::{Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -35,8 +35,7 @@ pub(super) fn big_decimal(src: &str, n: Node, v: &mut Vec<Violation>) {
             "BigDecimalInstantiation",
             format!(
                 "Call to {} uses the double constructor and should probably be replaced with new {ty}(\"{number}\")",
-                text(n, src)
-            ),
+                quoted(text(n, src)), number = quoted(number)),
         ));
     }
 }
@@ -60,7 +59,8 @@ pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
             "UnnecessaryModOne",
             format!(
                 "{} is guaranteed to be zero. Did you mean ({l} & 1) or ({l} % 2)",
-                text(n, src)
+                quoted(text(n, src)),
+                l = quoted(l)
             ),
         ));
     }

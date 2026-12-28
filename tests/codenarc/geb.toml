@@ -248,7 +248,7 @@ UseCollectMany = true
 UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (80):
+# Enabled in the source, no groovyfmt equivalent yet (62):
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
 #   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
 #   ConsecutiveStringConcatenation, CouldBeElvis, CouldBeSwitchStatement,
@@ -270,15 +270,7 @@ UseCollectNested = true
 #   ParameterReassignment, PublicMethodsBeforeNonPublicMethods,
 #   SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter, StatelessClass,
 #   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCollectCall, UnnecessaryDotClass, UnnecessaryDoubleInstantiation,
-#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
-#   UnnecessarySetter, UnnecessaryStringInstantiation, UnnecessaryToString,
-#   UseCollectMany, UseCollectNested
+#   TernaryCouldBeElvis, UseCollectMany, UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

@@ -26,6 +26,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -351,7 +352,11 @@ struct Doc {
     text: String,
     /// As the client sent it, a JSON integer.
     version: Option<String>,
+    /// What linting it found, and with which config.
+    found: RefCell<Option<(Arc<Config>, Rc<Found>)>>,
 }
+
+type Found = Result<Vec<lint::Violation>, &'static str>;
 
 /// A shared library step that a request is about.
 struct Step<'a> {
@@ -451,6 +456,20 @@ fn severity(cfg: &Config, v: &lint::Violation) -> u8 {
 }
 
 impl Server {
+    fn new(fixed: Option<Config>, indent: Option<usize>) -> Server {
+        Server {
+            projects: lint::Projects::new(fixed.clone()),
+            fixed,
+            indent,
+            initialized: false,
+            shutdown: false,
+            utf8: false,
+            docs: HashMap::new(),
+            baselines: RefCell::default(),
+            resolves: false,
+        }
+    }
+
     fn setup(&self, doc: &Doc) -> Setup {
         if doc.text.len() as u64 > MAX_FILE_BYTES {
             return Setup::Off;
@@ -498,10 +517,26 @@ impl Server {
         Ok(Some((b, rel)))
     }
 
+    /// What `doc` reports under `cfg`. A client asks for the actions after each change, and
+    /// with a config whose patterns take seconds that must not cost another lint.
+    fn found(&self, doc: &Doc, cfg: &Arc<Config>) -> Rc<Found> {
+        if let Some((with, found)) = &*doc.found.borrow()
+            && with == cfg
+        {
+            return found.clone();
+        }
+        let found = lint::run(&doc.path, &doc.path, &doc.text, cfg, &self.projects);
+        let found = Rc::new(found);
+        *doc.found.borrow_mut() = Some((cfg.clone(), found.clone()));
+        found
+    }
+
     fn publish(&self, uri: &str) {
         let Some(doc) = self.docs.get(uri) else {
             return;
         };
+        // the files around it may have changed
+        doc.found.take();
         let lines = Lines::new(&doc.text, self.utf8);
         let diag = |start, end, severity, code: &str, message: &str| {
             format!(
@@ -514,15 +549,12 @@ impl Server {
         let ds: Vec<String> = match self.setup(doc) {
             Setup::Off => Vec::new(),
             Setup::Broken(e) => vec![diag(0, 0, 1, "config", &e)],
-            Setup::Cfg(cfg) => match (
-                lint::run(&doc.path, &doc.path, &doc.text, &cfg, &self.projects),
-                self.baseline_of(doc, &cfg),
-            ) {
+            Setup::Cfg(cfg) => match (&*self.found(doc, &cfg), self.baseline_of(doc, &cfg)) {
                 (_, Err(e)) => vec![diag(0, 0, 1, "baseline", &e)],
                 (Ok(vs), Ok(base)) => {
                     // what the config's baseline holds is not reported, as on the command line
                     let vs = match &base {
-                        Some((b, rel)) => b.filter(rel, &doc.text, vs).0,
+                        Some((b, rel)) => &b.filter(rel, &doc.text, vs.clone()).0,
                         None => vs,
                     };
                     vs.iter()
@@ -625,10 +657,7 @@ impl Server {
                     .iter()
                     .any(|o| kind == *o || kind.strip_prefix(o).is_some_and(|r| r.starts_with('.')))
         };
-        let (Ok(vs), Ok(base)) = (
-            lint::run(&doc.path, &doc.path, &doc.text, &cfg, &self.projects),
-            self.baseline_of(doc, &cfg),
-        ) else {
+        let (Ok(vs), Ok(base)) = (&*self.found(doc, &cfg), self.baseline_of(doc, &cfg)) else {
             return Ok("[]".into());
         };
         // nothing the baseline holds is fixed, as on the command line
@@ -656,6 +685,8 @@ impl Server {
                 ))
             };
         let mut out = Vec::new();
+        // the fixes of one answer share the work that patterns may take
+        let _fixing = lint::fixing();
         if want("quickfix") {
             let r = params.get("range");
             let (Some(rs), Some(re)) = (
@@ -912,10 +943,10 @@ impl Server {
         files.retain(|f| nav::may_call(f));
         files.sort();
         files.dedup();
-        let open: HashMap<&Path, (&String, &Doc)> = self
+        let open: HashMap<&Path, (&str, &str)> = self
             .docs
             .iter()
-            .map(|(uri, d)| (d.path.as_path(), (uri, d)))
+            .map(|(uri, d)| (d.path.as_path(), (uri.as_str(), d.text.as_str())))
             .collect();
         let (projects, utf8, target) = (&self.projects, self.utf8, &step.target);
         // a call of it by name alone may then be of that step (`nav::target`)
@@ -927,7 +958,7 @@ impl Server {
         let (parsed, unparsed) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let found = par_map(&files, |f| {
             let (uri, text) = match open.get(f) {
-                Some((uri, d)) => (uri.to_string(), Cow::Borrowed(d.text.as_str())),
+                Some((uri, text)) => (uri.to_string(), Cow::Borrowed(*text)),
                 None => (path_uri(f), Cow::Owned(read_text(f))),
             };
             let own = step.files.iter().any(|s| s == f);
@@ -1001,6 +1032,7 @@ impl Server {
                 path,
                 text,
                 version,
+                found: RefCell::default(),
             },
         );
         if !quiet {
@@ -1210,17 +1242,7 @@ fn replaced(waiting: &VecDeque<Incoming>, params: &Value) -> bool {
 
 /// Serve until `exit` or the end of input: exit status 0 after `shutdown`, else 1.
 pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
-    let mut s = Server {
-        projects: lint::Projects::new(fixed.clone()),
-        fixed,
-        indent,
-        initialized: false,
-        shutdown: false,
-        utf8: false,
-        docs: HashMap::new(),
-        baselines: RefCell::default(),
-        resolves: false,
-    };
+    let mut s = Server::new(fixed, indent);
     let input = read_ahead();
     let mut waiting: VecDeque<Incoming> = VecDeque::new();
     loop {
@@ -1276,9 +1298,15 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
         {
             waiting.push_back(later);
         }
-        let replaced = method == "textDocument/didChange" && replaced(&waiting, params);
+        let replaced = matches!(method, "textDocument/didChange" | "textDocument/codeAction")
+            && replaced(&waiting, params);
         // a bug in formatting or linting one document fails that request, not the server
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &id {
+            // the actions would be for a text that is no longer there, and take another lint
+            Some(_) if replaced => Some(Err((
+                CONTENT_MODIFIED,
+                "the document has changed".to_string(),
+            ))),
             Some(_) => Some(s.request(method, params)),
             None => {
                 s.notification(method, params, replaced);
@@ -1325,6 +1353,36 @@ mod tests {
 
     fn body(s: &str) -> Result<Option<Frame>, String> {
         Ok(Some(Frame::Body(s.as_bytes().to_vec())))
+    }
+
+    /// Each lint can take the seconds that patterns may, so a change of a document is linted
+    /// once, for the diagnostics and the actions alike, and all fixes of an answer share one
+    /// budget.
+    #[test]
+    fn a_change_is_linted_once() {
+        let done = lint::work_done;
+        let cfg = "[lint]\nIllegalRegex = { regex = '(a|=|1|\\s)*b|a' }\nUnnecessarySemicolon = { applyToFileNames = '*.groovy' }\n";
+        let mut s = Server::new(Some(Config::parse(cfg).unwrap()), None);
+        let uri = "file:///nowhere/A.groovy";
+        let before = done();
+        s.open(uri, "a = 1;\n".repeat(200), &Value::Null, false);
+        let once = done() - before;
+        assert!(once > 100_000, "{once}");
+        let ask = r#"{"textDocument":{"uri":"file:///nowhere/A.groovy"},"range":{"start":{"line":0,"character":0},"end":{"line":50,"character":0}},"context":{}}"#;
+        let ask = json::parse(ask).unwrap();
+        let actions = s.code_actions(&ask).unwrap();
+        assert_eq!(
+            actions.matches("\"kind\":\"quickfix\"").count(),
+            MAX_QUICK_FIXES
+        );
+        let more = done() - before - once;
+        assert!(more < once / 100, "{once} {more}");
+        // a new text is linted, and so is the same one when files around it may have changed
+        s.open(uri, "a = 1;\n".repeat(100), &Value::Null, false);
+        s.code_actions(&ask).unwrap();
+        let before = done();
+        s.publish(uri);
+        assert!(done() - before > once / 10);
     }
 
     #[test]

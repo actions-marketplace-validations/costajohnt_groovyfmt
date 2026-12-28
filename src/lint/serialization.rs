@@ -4,7 +4,7 @@
 use super::ast::{annotations, has_modifier, params};
 use super::themes::{Cx, members, name_of, named_types, type_name};
 use super::unused::declarators;
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
@@ -69,8 +69,7 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "SerializableClassMustDefineSerialVersionUID",
             format!(
                 "{} is Serializable without a serialVersionUID, so a new field or method can make saved objects unreadable",
-                name_of(cx.src, n)
-            ),
+                quoted(name_of(cx.src, n))),
         ));
     }
 }
@@ -149,7 +148,10 @@ fn ignored_in_enum(n: Node, name: &str) -> Violation {
     at(
         n,
         "EnumCustomSerializationIgnored",
-        format!("Java ignores {name} in an enum, which it writes as the constant's name"),
+        format!(
+            "Java ignores {name} in an enum, which it writes as the constant's name",
+            name = quoted(name)
+        ),
     )
 }
 

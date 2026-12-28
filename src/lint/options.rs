@@ -5,7 +5,7 @@
 //! asks for them by name (`Options::regex` and the like). `COMMON` are the ones every rule
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
-use super::pattern::{Names, Pattern};
+use super::pattern::{self, Counted, Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{Rule, Violation, braces, design, general, generic, layout, naming, shorter, simplify, sizes, unnecessary, unused};
 use crate::text;
@@ -190,6 +190,21 @@ fn find(rule: &str, name: &str) -> Option<&'static Opt> {
 }
 
 impl Value {
+    /// Whether `s` is one of the names, or the whole of it matches; `None` where the patterns
+    /// for the file took too much work before, which `rule` then says.
+    fn has(&self, rule: &'static str, s: &str) -> Option<bool> {
+        match self {
+            Value::Names(n) => n.ask(rule, s),
+            Value::Regex(p) => p.ask(rule, s),
+            _ => Some(false),
+        }
+    }
+
+    /// Whether it is a pattern or a list of names.
+    fn asks(&self) -> bool {
+        matches!(self, Value::Names(_) | Value::Regex(_))
+    }
+
     fn toml(&self) -> toml::Value {
         toml::Value::String(match self {
             Value::Int(n) => return toml::Value::Integer(*n),
@@ -391,6 +406,22 @@ impl Options {
         std::iter::once(self).chain(more)
     }
 
+    /// These without the settings that ask for a pattern or a list of names in rules that
+    /// `fixes` says have no fix, and those rules.
+    pub(super) fn for_fixing(&self, fixes: impl Fn(&str) -> bool) -> (Options, Vec<&'static str>) {
+        let asks = |rule| {
+            self.all(rule)
+                .filter_map(|o| o.set.get(rule))
+                .any(|set| set.values().any(Value::asks))
+        };
+        let mut o = self.clone();
+        let out: Vec<_> = o.set.keys().chain(o.more.keys()).copied().collect();
+        let out: Vec<_> = out.into_iter().filter(|r| !fixes(r) && asks(r)).collect();
+        o.set.retain(|r, _| !out.contains(r));
+        o.more.retain(|r, _| !out.contains(r));
+        (o, out)
+    }
+
     /// Makes `max_line_length`, with tabs of `tab` columns, the limit of LineLength where it
     /// has none of its own.
     pub fn default_length(&mut self, most: usize, tab: usize) {
@@ -449,13 +480,16 @@ impl Options {
 
     /// Whether `s` is one of the names of an option.
     pub fn names(&self, rule: &'static str, name: &'static str, s: &str) -> bool {
-        matches!(self.get(rule, name), Some(Value::Names(n)) if n.matches(s))
+        self.get(rule, name)
+            .is_some_and(|v| v.has(rule, s) == Some(true))
     }
 
     /// The regular expression of an option, `None` when it has none.
-    pub fn regex(&self, rule: &'static str, name: &'static str) -> Option<&Pattern> {
+    pub fn regex(&self, rule: &'static str, name: &'static str) -> Option<Counted<'_>> {
         match self.get(rule, name) {
-            Some(Value::Regex(p)) if !p.text().is_empty() => Some(p),
+            Some(Value::Regex(pattern)) if !pattern.text().is_empty() => {
+                Some(Counted { pattern, rule })
+            }
             _ => None,
         }
     }
@@ -528,17 +562,24 @@ impl Options {
             let Some(set) = self.set.get(v.rule).filter(|_| wanted(v.rule)) else {
                 return true;
             };
-            if !*file.entry(v.rule).or_insert_with(|| applies(set, path)) {
+            if !*file
+                .entry(v.rule)
+                .or_insert_with(|| applies(v.rule, set, path))
+            {
                 return false;
             }
-            let (yes, no) = (set.get("applyToClassNames"), set.get("doNotApplyToClassNames"));
+            let (yes, no) = (
+                set.get("applyToClassNames"),
+                set.get("doNotApplyToClassNames"),
+            );
             if yes.is_some() || no.is_some() {
                 let classes = classes.get_or_insert_with(|| Classes::new(path, src));
                 let (simple, full) = classes.at(v.span.start);
-                let named = |n: &Value| {
-                    matches!(n, Value::Names(n) if n.matches(simple) || n.matches(full))
+                let named = |n: &Value| match n.has(v.rule, simple) {
+                    Some(false) => n.has(v.rule, full),
+                    known => known,
                 };
-                if !yes.is_none_or(named) || no.is_some_and(named) {
+                if !passes(yes.map(named), no.map(named)) {
                     return false;
                 }
             }
@@ -550,11 +591,6 @@ impl Options {
     }
 }
 
-/// The most that the patterns of a config may read of one file, all settings of all rules that
-/// repeat together: a byte for a short pattern, more for a long one. This is ten times the
-/// largest file. Without it, a pattern that reads on to the end for each match takes time
-/// quadratic in the file.
-const MOST_READ: usize = 100 << 20;
 /// The most reports that all settings of those rules together may make in one file: each takes
 /// memory, and a config can have the same setting a hundred times.
 const MOST_REPORTS: usize = 100_000;
@@ -562,8 +598,6 @@ const MOST_REPORTS: usize = 100_000;
 /// A file as the rules that look for patterns in it see it.
 pub(super) struct Look<'t> {
     pub src: &'t str,
-    /// What is left of `MOST_READ`.
-    left: usize,
     /// What is left of `MOST_REPORTS`.
     pub reports: usize,
     /// Reports of what wasn't looked for because of that.
@@ -571,18 +605,16 @@ pub(super) struct Look<'t> {
 }
 
 impl Look<'_> {
-    /// Asks to look for `what` in the text from byte `from` on, once, with a pattern of this
-    /// weight. This is asked before the search, for all it could read. When that is more than
-    /// is left, the answer is no, and `rule` reports that it stopped there.
-    pub fn may_read(&mut self, from: usize, weight: usize, rule: &'static str, what: &str) -> bool {
-        let most = (self.src.len() - from).saturating_mul(weight);
-        if most <= self.left {
-            self.left -= most;
+    /// Asks to look for `what` in the text from byte `from` on, which can take that much work
+    /// (`pattern::spend`). This is asked before the search, for all it could read. When that is
+    /// more than is left, the answer is no, and `rule` reports that it stopped there.
+    pub fn may_read(&mut self, from: usize, work: usize, rule: &'static str, what: &str) -> bool {
+        if pattern::spend(work) {
             return true;
         }
         let what = super::quoted(what);
         let message = format!(
-            "not looked for {what} from here on: the patterns for this file take too much reading"
+            "not looked for {what} from here on: the patterns for this file take too much work"
         );
         self.stop(from, rule, message);
         false
@@ -632,7 +664,6 @@ impl<'t, 'o> Run<'t, 'o> {
             path,
             look: Look {
                 src,
-                left: MOST_READ,
                 reports: MOST_REPORTS,
                 cut: Vec::new(),
             },
@@ -650,7 +681,10 @@ impl<'t, 'o> Run<'t, 'o> {
         mut check: impl FnMut(&mut Look<'t>, &'o Options, &mut Vec<Violation>),
     ) {
         for o in self.options.all(rule) {
-            if o.set.get(rule).is_some_and(|set| !applies(set, self.path)) {
+            if o.set
+                .get(rule)
+                .is_some_and(|set| !applies(rule, set, self.path))
+            {
                 continue;
             }
             let mut found = Vec::new();
@@ -687,22 +721,31 @@ pub(super) fn whole_path(path: &Path) -> Option<String> {
     Some(whole.to_string_lossy().replace('\\', "/"))
 }
 
-/// Whether the file options in `set` let the rule report in the file at `path`.
-fn applies(set: &BTreeMap<&'static str, Value>, path: &Path) -> bool {
+/// Whether the file options in `set` let `rule` report in the file at `path`.
+fn applies(rule: &'static str, set: &BTreeMap<&'static str, Value>, path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let whole = LazyLock::new(|| whole_path(path).unwrap_or_default());
     let matches = |option: &str| {
         set.get(option).map(|v| match v {
-            Value::Names(n) if n.text().contains('/') => n.matches(&whole),
-            Value::Names(n) => n.matches(&name),
-            Value::Regex(p) => p.matches(&whole),
-            _ => false,
+            Value::Names(n) if !n.text().contains('/') => v.has(rule, &name),
+            _ => v.has(rule, &whole),
         })
     };
-    matches("applyToFileNames").unwrap_or(true)
-        && matches("applyToFilesMatching").unwrap_or(true)
-        && !matches("doNotApplyToFileNames").unwrap_or(false)
-        && !matches("doNotApplyToFilesMatching").unwrap_or(false)
+    passes(
+        matches("applyToFileNames"),
+        matches("doNotApplyToFileNames"),
+    ) && passes(
+        matches("applyToFilesMatching"),
+        matches("doNotApplyToFilesMatching"),
+    )
+}
+
+/// Whether a report stays, by what an `applyTo` option says of its place and what the
+/// `doNotApplyTo` one does, each if it is set. Where one was too much work to ask, a lint
+/// shows the report rather than hide it, and a fix leaves the code alone.
+fn passes(yes: Option<Option<bool>>, no: Option<Option<bool>>) -> bool {
+    yes.is_none_or(|yes| yes.unwrap_or(!pattern::is_fixing()))
+        && !no.is_some_and(|no| no.unwrap_or(pattern::is_fixing()))
 }
 
 /// The class each part of a file is in, by the name CodeNarc knows it by: `Outer$Inner` for a
