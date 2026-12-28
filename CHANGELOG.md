@@ -25,6 +25,7 @@
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- UnusedVariable reports a variable whose name is only in its own value: `def x = env.x`. Until now that counted as a use.
 
 ### Fixed
 

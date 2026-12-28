@@ -564,7 +564,8 @@ pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'
         .collect()
 }
 
-/// UnusedVariable: a local whose name never appears after it in its scope (the enclosing
+/// UnusedVariable: a local whose name never appears after its declaration, its own value
+/// included, in its scope (the enclosing
 /// block, closure or switch, which ends at `end`). `_`, `ignore` and `ignored` are exempt, as
 /// is Spock's `E e = thrown()`; so are tuple declarations
 /// (`def (a, b) = f()`), where an unused part is usually deliberate, and a script's
@@ -595,7 +596,12 @@ fn local(
         {
             continue;
         }
-        if uses(idx, name, n.end_byte()..end, usize::MAX) == 0
+        // the variable isn't there yet in its own value: `def x = env.x` reads another `x`
+        let after = n
+            .parent()
+            .and_then(|p| p.child_by_field_name("value"))
+            .map_or(n.end_byte(), |v| v.end_byte());
+        if uses(idx, name, after..end, usize::MAX) == 0
             && !spock_thrown(src, n)
             && !options.names("UnusedVariable", "ignoreVariableNames", name)
         {
@@ -645,6 +651,16 @@ mod tests {
             .filter(|v| v.rule == rule)
             .map(|v| v.line)
             .collect()
+    }
+
+    /// A variable isn't there yet in its own value, so the name there is something else.
+    #[test]
+    fn a_name_in_the_own_value_is_no_use() {
+        let src = "def f() {\n  def a = vars.get('a', env.a)\n  def b = b\n  def c = { c() }, d = c\n  def e = 1, g = e\n  String h =\n    env.h\n  g(d)\n}\n";
+        assert_eq!(rules(src, "UnusedVariable"), vec![2, 3, 6]);
+        // used after it
+        let src = "def f() {\n  def a = env.a\n  a++\n  for (def i = i; i < 3; i++) { }\n  def b = b; g(b)\n}\n";
+        assert_eq!(rules(src, "UnusedVariable"), vec![] as Vec<usize>);
     }
 
     #[test]
