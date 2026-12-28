@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = false
+ClassSize = true
+CyclomaticComplexity = false
+LineLength = { length = 150 }
+MethodCount = true
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -199,9 +215,9 @@ DuplicateNumberLiteral = false
 DuplicateStringLiteral = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (156):
+# Enabled in the source, no groovyfmt equivalent yet (145):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest, ClassSize,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
 #   CloseWithoutCloseable, ConfusingTernary, ConsecutiveLiteralAppends,
 #   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
 #   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
@@ -218,11 +234,9 @@ DuplicateStringLiteral = false
 #   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
 #   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
 #   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   IfStatementCouldBeTernary, ImplementationAsType, InvertedCondition, InvertedIfElse,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
@@ -230,11 +244,10 @@ DuplicateStringLiteral = false
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount,
-#   NestedForLoop, NoDouble, NoFloat, NoJavaUtilDate,
-#   NonFinalSubclassOfSensitiveInterface, Println, PrivateFieldCouldBeFinal,
-#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
+#   JdbcConnectionReference, JdbcStatementReference, NestedForLoop, NoDouble, NoFloat,
+#   NoJavaUtilDate, NonFinalSubclassOfSensitiveInterface, Println,
+#   PrivateFieldCouldBeFinal, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
+#   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
 #   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
 #   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
 #   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,

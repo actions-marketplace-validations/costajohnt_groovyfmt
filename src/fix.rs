@@ -323,8 +323,8 @@ fn check(
     // are left for the next round. One whose span holds a replacement is compared by rule
     // alone, as its message can quote the replaced code (`"a" == "b"` for a comparison whose
     // strings are single-quoted, or a dependency's suggested string with the new quotes).
-    // What the layout rules and a few others report isn't compared: removing the last import
-    // also removes a missing blank line after it.
+    // What depends on the rest of the file isn't compared: removing the last import makes the file
+    // shorter, and also removes a missing blank line after it.
     let within = |rs: &[Range<usize>], x: &Range<usize>| {
         rs.iter().any(|r| r.start <= x.start && x.end <= r.end)
     };

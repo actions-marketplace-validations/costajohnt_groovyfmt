@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = false
+ClassSize = false
+CyclomaticComplexity = false
+LineLength = { doNotApplyToFileNames = "TemplateOptionsSpec.groovy", length = 200 }
+MethodCount = false
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = { string = "Apache License, Version 2.0", violationMessage = "Copyright header not found" }
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -199,7 +215,7 @@ DuplicateNumberLiteral = { doNotApplyToFileNames = "*Spec.groovy, Crawler.groovy
 DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDriverWithExpectations.groovy, Configuration.groovy, Page.groovy, BindingUpdater.groovy, TextMatchingSupport.groovy, DefaultNavigator.groovy" }
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (97):
+# Enabled in the source, no groovyfmt equivalent yet (88):
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
 #   CouldBeSwitchStatement, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
@@ -209,16 +225,14 @@ DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDrive
 #   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, IfStatementCouldBeTernary, IllegalClassMember,
-#   IllegalClassReference, IllegalPackageReference, IllegalRegex, IllegalString,
-#   IllegalSubclass, InvertedCondition, JavadocConsecutiveEmptyLines,
-#   JavadocEmptyAuthorTag, JavadocEmptyExceptionTag, JavadocEmptyFirstLine,
-#   JavadocEmptyLastLine, JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag,
-#   JavadocEmptySinceTag, JavadocEmptyThrowsTag, JavadocEmptyVersionTag,
-#   JavadocMissingExceptionDescription, JavadocMissingParamDescription,
-#   JavadocMissingThrowsDescription, LineLength, NoDouble, NoFloat, NoJavaUtilDate,
-#   OneTopLevelClass, ParameterReassignment, PublicMethodsBeforeNonPublicMethods,
-#   RequiredRegex, RequiredString, SpaceAfterCommentDelimiter,
+#   ExplicitTreeSetInstantiation, IfStatementCouldBeTernary, InvertedCondition,
+#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
+#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
+#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
+#   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
+#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, NoDouble, NoFloat,
+#   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
+#   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
 #   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
