@@ -10,8 +10,7 @@ use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
     Cx, arguments, block_statements, called, closure_parameters, name_of, type_name,
 };
-use super::unnecessary::short;
-use super::{Edit, Rule, Violation, at, has_interpolation};
+use super::{Edit, Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
 use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
@@ -638,7 +637,7 @@ fn instead(cx: &Cx, n: Node, rule: &'static str, value: Option<String>, v: &mut 
         && !cx.has_comment(n.byte_range())
         && !is_receiver(cx, n);
     let message = match &value {
-        Some(value) => format!("{} says the same", short(value)),
+        Some(value) => format!("{} says the same", quoted(value)),
         None => "A constant does here, without a constructor".into(),
     };
     v.push(Violation {
@@ -820,8 +819,8 @@ fn getter(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
             "UnnecessaryGetter",
             format!(
                 "{}() can be read as the property {}",
-                short(name),
-                short(&p)
+                quoted(name),
+                quoted(&p)
             ),
         )
     });
@@ -856,7 +855,7 @@ fn setter(cx: &Cx, x: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
     v.push(at(
         x,
         "UnnecessarySetter",
-        format!("{}(...) can be written as {} = ...", short(name), short(&p)),
+        format!("{}(...) can be written as {} = ...", quoted(name), quoted(&p)),
     ));
 }
 
@@ -907,7 +906,7 @@ fn dot_class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         ..at(
             n,
             "UnnecessaryDotClass",
-            format!("{} is the class without .class", short(name)),
+            format!("{} is the class without .class", quoted(name)),
         )
     });
 }
@@ -962,7 +961,7 @@ fn package(cx: &Cx, n: Node, package: &str, name: Node, v: &mut Vec<Violation>) 
         ..at(
             n,
             "UnnecessaryPackageReference",
-            format!("{} needs no package here", short(class)),
+            format!("{} needs no package here", quoted(class)),
         )
     });
 }
@@ -1119,7 +1118,7 @@ fn cast(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         ..at(
             n,
             "UnnecessaryCast",
-            format!("The value is of the type {} already", short(&to)),
+            format!("The value is of the type {} already", quoted(&to)),
         )
     });
 }
@@ -1319,7 +1318,7 @@ fn references(cx: &Cx, block: Node, v: &mut Vec<Violation>) {
                     "UnnecessaryObjectReferences",
                     format!(
                         "Many statements in a row use {}; a with block names it once",
-                        short(of)
+                        quoted(of)
                     ),
                 ));
             }

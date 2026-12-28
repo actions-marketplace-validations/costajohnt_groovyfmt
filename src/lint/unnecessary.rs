@@ -8,7 +8,7 @@
 use super::ast::{annotations, is_path, operator, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, block_statements, members, name_of};
-use super::{Edit, Rule, Violation, at, has_interpolation, own_lines};
+use super::{Edit, Rule, Violation, at, has_interpolation, own_lines, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -225,14 +225,6 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
 /// The most code a fix repeats. Without a limit, conditions nested in one another would each
 /// have a copy of all that is in them.
 const MOST_CODE: usize = 1000;
-
-/// A name for a message, cut short when it is very long.
-pub(super) fn short(name: &str) -> std::borrow::Cow<'_, str> {
-    match name.char_indices().nth(60) {
-        Some((end, _)) => format!("{}...", &name[..end]).into(),
-        None => name.into(),
-    }
-}
 
 /// The word `w` among the modifiers of a declaration.
 fn word<'t>(n: Node<'t>, w: &str) -> Option<Node<'t>> {
@@ -614,7 +606,7 @@ fn overriding(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             n.child_by_field_name("name").unwrap_or(n),
             "UnnecessaryOverridingMethod",
-            format!("The class inherits {} without this", short(name)),
+            format!("The class inherits {} without this", quoted(name)),
         ));
     }
 }
@@ -1007,7 +999,7 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
             let sure = property || super::themes::arguments(r).iter().all(|a| is_idle(*a));
             let rest = &text(r, src)[name.len()..];
             push(
-                format!("The check for null is not needed with {}?.", short(name)),
+                format!("The check for null is not needed with {}?.", quoted(name)),
                 (sure && rest.starts_with('.')).then(|| format!("{name}?{rest}")),
             );
         }
@@ -1017,7 +1009,7 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
             push(
                 format!(
                     "{} isn't null here: what comes before would have failed",
-                    short(name)
+                    quoted(name)
                 ),
                 property.then(|| text(l, src).to_string()),
             );
