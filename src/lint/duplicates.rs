@@ -61,7 +61,7 @@ pub(super) const OPTIONS: &[RuleOptions] = &[
         options: &[
             Opt {
                 name: "ignoreNumbers",
-                default: Preset::Text("0,1"),
+                default: Preset::List("0,1"),
                 about: "numbers to leave alone, separated by commas",
             },
             Opt {
@@ -76,7 +76,7 @@ pub(super) const OPTIONS: &[RuleOptions] = &[
         options: &[
             Opt {
                 name: "ignoreStrings",
-                default: Preset::Text(""),
+                default: Preset::List(""),
                 about: "strings to leave alone, separated by `ignoreStringsDelimiter`, with the spaces around them",
             },
             Opt {
@@ -138,11 +138,19 @@ pub(super) fn check(
     if !on.any(NUMBERS) && !on.any(STRINGS) {
         return;
     }
-    let option = |rule, name| options.text(rule, name).unwrap_or_default();
-    let numbers = option("DuplicateNumberLiteral", "ignoreNumbers").split(',');
-    let numbers = numbers.map(|t| Constant::Number(t.trim().into()));
-    let strings = option("DuplicateStringLiteral", "ignoreStrings");
-    let delimiter = option("DuplicateStringLiteral", "ignoreStringsDelimiter");
+    // a set is made of each list, which is counted with the patterns: a list too long for that
+    // is taken to hold everything
+    let option = |rule, name| {
+        let text = options.text(rule, name).unwrap_or_default();
+        let may = super::pattern::spend_for(rule, text.len().saturating_mul(16));
+        (if may { text } else { "" }, may)
+    };
+    let (numbers, few) = option("DuplicateNumberLiteral", "ignoreNumbers");
+    let numbers = numbers
+        .split(',')
+        .map(|t| Constant::Number(t.trim().into()));
+    let (strings, short) = option("DuplicateStringLiteral", "ignoreStrings");
+    let (delimiter, _) = option("DuplicateStringLiteral", "ignoreStringsDelimiter");
     let strings: Vec<&str> = match delimiter {
         "" => vec![strings],
         d => strings.split(d).collect(),
@@ -152,8 +160,14 @@ pub(super) fn check(
         src,
         on,
         ignored: numbers.chain(strings).collect(),
-        least: options.int("DuplicateNumberLiteral", "duplicateNumberMinimumValue") as f64,
-        shortest: options.int("DuplicateStringLiteral", "duplicateStringMinimumLength"),
+        least: match options.int("DuplicateNumberLiteral", "duplicateNumberMinimumValue") {
+            n if few => n as f64,
+            _ => f64::INFINITY,
+        },
+        shortest: match options.int("DuplicateStringLiteral", "duplicateStringMinimumLength") {
+            n if short => n,
+            _ => usize::MAX,
+        },
         classes: vec![Class {
             kind: "script",
             end: usize::MAX,
@@ -513,6 +527,31 @@ mod tests {
     }
 
     // most of the lines below are ones CodeNarc was run on
+    #[test]
+    fn a_list_too_long_to_read_leaves_everything_alone() {
+        let list = "a,".repeat(super::super::pattern::MOST_WORK / 16 / 2 + 1);
+        let src = "f('b', 'b', 2, 2)\n";
+        for (rule, option) in [
+            ("DuplicateStringLiteral", "ignoreStrings"),
+            ("DuplicateNumberLiteral", "ignoreNumbers"),
+        ] {
+            let run = |list: &str| {
+                let text = format!("[lint]\nextends = []\n{rule} = {{ {option} = '{list}' }}\n");
+                let cfg = crate::config::Config::parse(&text).unwrap();
+                let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
+                let vs = crate::lint::lint_opt_in(Path::new("A.groovy"), src, None, &cx).unwrap();
+                let vs = vs.into_iter().filter(|v| v.rule == rule);
+                vs.map(|v| v.message).collect::<Vec<_>>()
+            };
+            assert!(matches!(&run("a,")[..], [m] if m.contains("is a duplicate")));
+            let long = run(&list);
+            assert!(
+                matches!(&long[..], [m] if m.contains("too much work")),
+                "{long:?}"
+            );
+        }
+    }
+
     #[test]
     fn strings() {
         for (src, at) in [

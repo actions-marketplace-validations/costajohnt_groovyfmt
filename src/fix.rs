@@ -62,7 +62,8 @@ const OTHER_KINDS: &[(&str, &str, &str)] = &[
 /// in the baseline) accepts; it is also given the text the violation is in. `compile` is
 /// the config's `gradle_compile_replacement`, which makes `compile` dependencies fixable.
 /// `cx` gives the Gradle files around a build script (`Projects::gradle_context`); every
-/// rule is checked, without Spock bases from the project.
+/// rule is checked, without Spock bases from the project, but for those without a fix that
+/// a pattern or a list of names in the config is for, and those on sizes and texts.
 pub fn fix(
     path: &Path,
     src: &str,
@@ -70,6 +71,10 @@ pub fn fix(
     cx: &Context,
     wanted: impl Fn(&Violation, &str) -> bool,
 ) -> Fix {
+    // one budget for the patterns in the config, however many lints this takes
+    let _fixing = crate::lint::fixing();
+    let needed = crate::lint::for_fixing(cx);
+    let cx = &cx.for_fixing(&needed);
     let mut text = src.to_string();
     let mut fixed = Vec::new();
     // why a fix was dropped, reported when no other fix is made
@@ -120,7 +125,8 @@ fn judged(
 /// One round: the text with `todo`'s edits made, and the violations that fixes. An edit that
 /// fails the checks on its own is dropped (`dropped` gets why, the first time; found by
 /// `bisect`), and the rest are tried again; `None` when all are dropped. Edits that fail
-/// together but not alone are made for one rule at a time; an error when those of one fail so.
+/// together but not alone are made for the rules whose edits go together, the others left for
+/// the next round; an error when those of one rule fail so.
 #[allow(clippy::too_many_arguments)] // `fix`'s state, passed down
 fn round(
     path: &Path,
@@ -158,16 +164,26 @@ fn round(
                 let mut rules = calls.clone();
                 rules.sort_unstable();
                 rules.dedup();
-                // the edits of each rule may pass without those of the others (which is
-                // found here in a few checks, as `bisect` would try each edit)
-                let of = |rule: &str| {
-                    let one = es.iter().zip(&calls).filter(|(_, r)| **r == rule);
+                // the edits of each rule may pass without those of the others, which takes two
+                // checks for each rule to find, where `bisect` would try each edit: then those
+                // that go together are made, and the others wait for the next round
+                let of = |rules: &[&str]| {
+                    let some = es.iter().zip(&calls).filter(|(_, r)| rules.contains(r));
                     let (es, calls): (Vec<Edit>, Vec<&str>) =
-                        one.map(|(e, r)| (e.clone(), *r)).unzip();
+                        some.map(|(e, r)| (e.clone(), *r)).unzip();
                     attempt(&es, &calls).is_ok()
                 };
+                let mut together: Vec<&str> = Vec::new();
+                let apart = rules.len() > 1
+                    && rules.iter().all(|r| {
+                        together.push(*r);
+                        of(&together) || {
+                            together.pop();
+                            of(&[*r])
+                        }
+                    });
                 let mut bad = Vec::new();
-                if rules.len() == 1 || !rules.iter().all(|r| of(r)) {
+                if !apart {
                     bisect(&attempt, &es, &calls, 0, &mut bad);
                 }
                 let bad: Vec<usize> = bad.into_iter().map(|k| made[k]).collect();
@@ -175,8 +191,10 @@ fn round(
                     if rules.len() == 1 {
                         return Err(why);
                     }
-                    let first = rules[0];
-                    todo.retain(|v| v.rule == first);
+                    if !apart {
+                        together = vec![rules[0]];
+                    }
+                    todo.retain(|v| together.contains(&v.rule));
                     continue;
                 }
                 dropped.get_or_insert(why);
@@ -542,6 +560,66 @@ mod tests {
         }
     }
 
+    /// What `--lint --fix` does: lint, fix, and lint the result.
+    fn as_main_does(src: &str, cfg: &str) -> (Fix, usize, usize) {
+        let cfg = crate::config::Config::parse(cfg).unwrap();
+        let projects = crate::lint::Projects::new(None);
+        let (path, done) = (Path::new("A.groovy"), crate::lint::work_done);
+        let lint = |src: &str| {
+            let before = done();
+            crate::lint::run(path, path, src, &cfg, &projects).unwrap();
+            done() - before
+        };
+        let (start, once) = (done(), lint(src));
+        let cx = projects.gradle_context().for_config(&cfg);
+        let fixed = fix(path, src, None, &cx, |v, _| cfg.rule_enabled(v.rule));
+        if let Fix::Fixed(out, _) = &fixed {
+            lint(out);
+        }
+        (fixed, once, done() - start)
+    }
+
+    #[test]
+    fn fixing_does_not_pay_for_patterns_in_each_lint() {
+        // a fix that is refused, one that exposes another, and one for each of many rounds
+        let src = "FOO;\nbar()\na = 1;;\n".to_string() + &"a = 1\n".repeat(300);
+        let long = "x".repeat(300);
+        let filter = |what: &str| format!("{{ {what} = 'A,{long}' }}");
+        for rules in [
+            "IllegalRegex = { regex = '(?s)(a.*?){9}z|a' }".to_string(),
+            "IllegalRegex = [{ regex = 'a[^b]*b|a' }, { regex = '[^b]a' }]".into(),
+            "VariableName = { regex = '(?s)(?:.?){300}' }\nMethodName = { regex = 'x{200}|.*' }".into(),
+            "EmptyCatchBlock = { ignoreRegex = 'x{900}' }\nUnusedVariable = { ignoreVariableNames = '*a*b' }".into(),
+            format!("UnusedImport = {}", filter("applyToClassNames")),
+            format!("DuplicateStringLiteral = {{ ignoreStrings = '{long}' }}"),
+            format!("DuplicateNumberLiteral = {{ ignoreNumbers = '{long}' }}"),
+            format!("NoDef = {{ excludeRegex = '{long}' }}\nVariableTypeRequired = {{ ignoreVariableNames = '*a*b' }}"),
+            format!("ClosureAsLastMethodParameter = {{ ignoreCallsToMethodNames = '{long}' }}"),
+        ] {
+            let more = "try { f() } catch (e) { }\ndef xyz = 1\ng({ h })\n";
+            for semicolon in [filter("applyToClassNames"), filter("doNotApplyToFileNames")] {
+                let cfg = format!("[lint]\n{rules}\nUnnecessarySemicolon = {semicolon}\n");
+                let (fixed, once, all) = as_main_does(&(src.clone() + more), &cfg);
+                assert!(matches!(fixed, Fix::Fixed(..)), "{cfg}: {fixed:?}");
+                // two lints, and the filters of the rules with a fix once more
+                assert!(once > 300 && all <= once * 3 + 100, "{rules}: {once} {all}");
+                if ["Illegal", "Duplicate", "NoDef"].iter().any(|r| rules.starts_with(r)) {
+                    assert!(all <= once * 2 + once / 10, "{rules}: {once} {all}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_filter_too_long_to_ask_leaves_the_code_alone() {
+        let long = format!("{}A", "x*,".repeat(200_000_000 / 3 / 40));
+        for option in ["applyToClassNames", "doNotApplyToClassNames"] {
+            let cfg = format!("[lint]\nUnnecessarySemicolon = {{ {option} = '{long}' }}\n");
+            let src = format!("class {} {{ int a; }}\n", "x".repeat(250));
+            assert_eq!(as_main_does(&src, &cfg).0, Fix::Nothing);
+        }
+    }
+
     #[test]
     fn every_fixable_rule_fixes_its_own_example() {
         for r in crate::lint::RULES.iter().filter(|r| r.fixable) {
@@ -742,6 +820,111 @@ mod tests {
         assert_eq!(done.len(), 401);
         let checks = CHECKS.with(|c| c.get());
         assert!(checks < 50, "{checks}");
+    }
+
+    #[test]
+    fn rules_whose_fixes_all_fail_together_take_few_checks() {
+        // each key may get the name, but no two of them: then the `;` would be a new report
+        let path = Path::new("A.groovy");
+        let rules: Vec<&'static str> = (crate::lint::RULES.iter())
+            .filter(|r| r.fixable)
+            .filter(|r| !CALL_REWRITES.contains(&r.name) && r.name != ASSIGNMENT_REWRITE)
+            // which look at what the edit is
+            .filter(|r| {
+                !["ClosureAsLastMethodParameter", "ImplicitReturnStatement"].contains(&r.name)
+            })
+            .filter(|r| !crate::lint::is_layout(r.name))
+            .map(|r| r.name)
+            .collect();
+        for each in [1, 20] {
+            let keys = rules.len() * each;
+            let src = format!(
+                "x = [{}]\na = 1;\n",
+                (0..keys)
+                    .map(|i| format!("k{i:04}: 1"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let one = lint_file(path, "a;;\n").unwrap().remove(0);
+            let todo = (0..keys).map(|i| {
+                let at = 5 + i * 10;
+                // those of one rule go together
+                let with = if i < rules.len() {
+                    "same".into()
+                } else {
+                    format!("j{i:04}")
+                };
+                Violation {
+                    rule: rules[i % rules.len()],
+                    fix: Some(Edit {
+                        range: at..at + 5,
+                        with,
+                    }),
+                    span: at..at + 5,
+                    ..one.clone()
+                }
+            });
+            let one_at_most = |_: &Violation, out: &str| out.matches("same").count() < 2;
+            CHECKS.with(|c| c.set(0));
+            let mut dropped = None;
+            let cx = Context::new(|_| None);
+            let made = round(
+                path,
+                &src,
+                todo.collect(),
+                &[],
+                None,
+                &cx,
+                &one_at_most,
+                &mut dropped,
+            );
+            let checks = CHECKS.with(|c| c.get());
+            let Ok(Some((out, done))) = made else {
+                panic!("{made:?}")
+            };
+            assert_eq!(
+                (done.len(), out.matches("same").count(), dropped),
+                (each, 1, None)
+            );
+            assert!(
+                checks <= 2 * rules.len() + 2,
+                "{checks} for {}",
+                rules.len()
+            );
+        }
+    }
+
+    #[test]
+    fn every_fix_together_takes_few_checks() {
+        // the examples of all rules in one file, with fixes among them that only pass apart
+        let rules = || {
+            crate::lint::RULES
+                .iter()
+                .filter(|r| r.fixable && !r.name.starts_with("Gradle"))
+        };
+        let mut text = "[lint]\nextends = []\n".to_string();
+        for r in rules().filter(|r| r.name != "ImplicitReturnStatement") {
+            text += &format!("{} = true\n", r.name);
+        }
+        let cfg = crate::config::Config::parse(&text).unwrap();
+        let cx = Context::new(|_| None).for_config(&cfg);
+        let wanted = |v: &Violation, _: &str| cfg.rule_enabled(v.rule);
+        // a file has one package
+        let one: String = rules()
+            .filter(|r| !r.bad.contains("package "))
+            .map(|r| format!("{}\n", r.bad))
+            .collect();
+        let one = one + "def f(x) { return x == null ? false : true }\n";
+        for times in [1, 8] {
+            CHECKS.with(|c| c.set(0));
+            let fixed = fix(Path::new("A.groovy"), &one.repeat(times), None, &cx, wanted);
+            let checks = CHECKS.with(|c| c.get());
+            assert!(
+                matches!(&fixed, Fix::Fixed(_, done) if done.len() > 50 * times),
+                "{fixed:?}"
+            );
+            assert!(checks < 80, "{checks}");
+        }
     }
 
     #[test]

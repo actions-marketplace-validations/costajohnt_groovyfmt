@@ -9,7 +9,7 @@
 
 use super::ast::{Lazy, annotations, has_modifier, is_method};
 use super::options::{Opt, Options, Preset, RuleOptions};
-use super::{Rule, Violation, at, words};
+use super::{Rule, Violation, at, quoted, words};
 use crate::text;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -444,7 +444,8 @@ pub(super) fn check(
                                 at_node,
                                 "UnusedPrivateField",
                                 format!(
-                                    "The private field {name} is never used; remove it, or use it"
+                                    "The private field {name} is never used; remove it, or use it",
+                                    name = quoted(name)
                                 ),
                             )
                         });
@@ -479,7 +480,8 @@ pub(super) fn check(
                             n,
                             "UnusedPrivateMethod",
                             format!(
-                                "The private method {name} is never called; remove it, or call it"
+                                "The private method {name} is never called; remove it, or call it",
+                                name = quoted(name)
                             ),
                         )
                     });
@@ -624,7 +626,10 @@ fn local(
             v.push(at(
                 n,
                 "UnusedVariable",
-                format!("The variable {name} is never used; remove it, or use it"),
+                format!(
+                    "The variable {name} is never used; remove it, or use it",
+                    name = quoted(name)
+                ),
             ));
         }
     }

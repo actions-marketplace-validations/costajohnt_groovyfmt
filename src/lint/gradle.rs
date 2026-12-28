@@ -15,7 +15,7 @@
 //! conventions removed in 9.0, "Removal of conventions").
 
 use super::ast::{Call, Lazy, Source, call, statements};
-use super::{Edit, Rule, Violation, at, constant_value, has_interpolation, own_lines};
+use super::{Edit, Rule, Violation, at, constant_value, has_interpolation, own_lines, quoted};
 use crate::text;
 use std::collections::HashSet;
 use std::path::Path;
@@ -1822,7 +1822,7 @@ fn dynamic_version(src: &Source, c: &Call, v: &mut Vec<Violation>) {
             v.push(at(
                 lit,
                 "GradleDynamicVersion",
-                format!("Dynamic version `{ver}` makes builds unrepeatable; pin a version (or use a lock file)"),
+                format!("Dynamic version `{ver}` makes builds unrepeatable; pin a version (or use a lock file)", ver = quoted(ver)),
             ));
         }
     }
@@ -1967,7 +1967,10 @@ fn tuple(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let mut x = at(
         s,
         "GradleDependencyTuple",
-        format!("Dependency in map notation (deprecated in Gradle 9.1); write {notation}"),
+        format!(
+            "Dependency in map notation (deprecated in Gradle 9.1); write {notation}",
+            notation = quoted(&notation)
+        ),
     );
     x.fix = Some(Edit {
         range: s.byte_range(),

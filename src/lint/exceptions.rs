@@ -6,7 +6,7 @@
 //! differs from CodeNarc the function's comment says so.
 
 use super::themes::{Cx, block_statements, name_of, named_types, type_name};
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -181,7 +181,8 @@ pub(super) fn catch(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                 t,
                 rule,
                 format!(
-                    "Catching {name} hides failures the code didn't expect; catch the type it does"
+                    "Catching {name} hides failures the code didn't expect; catch the type it does",
+                    name = quoted(&name)
                 ),
             ));
         }
@@ -237,7 +238,10 @@ pub(super) fn throw(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     v.push(at(
         n,
         rule,
-        format!("{name} doesn't say what went wrong; throw a more specific type"),
+        format!(
+            "{name} doesn't say what went wrong; throw a more specific type",
+            name = quoted(&name)
+        ),
     ));
 }
 
@@ -254,12 +258,12 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         Some("Error" | "java.lang.Error") => v.push(at(
             id,
             "ExceptionExtendsError",
-            format!("{name} extends Error, which is for failures of the JVM; extend Exception or RuntimeException"),
+            format!("{name} extends Error, which is for failures of the JVM; extend Exception or RuntimeException", name = quoted(name)),
         )),
         Some("Throwable" | "java.lang.Throwable") => v.push(at(
             id,
             "ExceptionExtendsThrowable",
-            format!("{name} extends Throwable, so code that catches Exception misses it; extend Exception or RuntimeException"),
+            format!("{name} extends Throwable, so code that catches Exception misses it; extend Exception or RuntimeException", name = quoted(name)),
         )),
         _ => {}
     }
@@ -273,7 +277,10 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             id,
             "ConfusingClassNamedException",
-            format!("{name} is named like an exception but doesn't extend one"),
+            format!(
+                "{name} is named like an exception but doesn't extend one",
+                name = quoted(name)
+            ),
         ));
     }
 }

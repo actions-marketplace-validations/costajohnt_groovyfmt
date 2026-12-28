@@ -5,6 +5,7 @@
 
 use super::ast::{annotations, has_modifier, operator, params, unparen};
 use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
+use super::pattern::spend_for;
 use super::themes::{On, is_type, name_of};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -255,7 +256,9 @@ fn lines(look: &mut Look, options: &Options, v: &mut Vec<Violation>) {
     let packages = options.bool(RULE, "ignorePackageStatements");
     let ignored = options.regex(RULE, "ignoreLineRegex");
     // each line is read once
-    let ignored = ignored.filter(|re| look.may_read(0, re.weight(), RULE, re.text()));
+    let all = src.len() + src.matches('\n').count();
+    let ignored = ignored.map(|c| c.pattern);
+    let ignored = ignored.filter(|re| look.may_read(0, re.work(all), RULE, re.text()));
     let mut start = 0;
     for (row, line) in src.split('\n').enumerate() {
         let from = start;
@@ -301,6 +304,10 @@ fn lines(look: &mut Look, options: &Options, v: &mut Vec<Violation>) {
 fn nesting(src: &str, options: &Options, nodes: &[Node], v: &mut Vec<Violation>) {
     const RULE: &str = "NestedBlockDepth";
     let most = options.int(RULE, "maxNestedBlockDepth");
+    // a config can ask for this pass a hundred times
+    if !spend_for(RULE, nodes.len() * 10) {
+        return;
+    }
     let ignored = options.regex(RULE, "ignoreRegex");
     // where each block around the node ends, with how deep the code in it is
     let mut around: Vec<(usize, usize)> = Vec::new();

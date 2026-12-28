@@ -941,6 +941,8 @@ fn lint_files(
             Ok(vs) => vs,
             Err(why) => return Ok(Err((why, diag_if(want_diag, &src)))),
         };
+        // with too much work for the patterns, a report with a fix can be missing here
+        let refused = lint::refused();
         let mut r = Linted {
             violations,
             fixed: Vec::new(),
@@ -965,10 +967,10 @@ fn lint_files(
             };
             let compile = cfg.gradle_compile_replacement.as_deref();
             // most files have nothing to fix, and `fix` would lint them again to say so
-            let any = r
-                .violations
-                .iter()
-                .any(|v| v.fix.is_some() && wanted(v, &src));
+            let any = refused
+                || r.violations
+                    .iter()
+                    .any(|v| v.fix.is_some() && wanted(v, &src));
             let fixed = if any {
                 let cx = projects.gradle_context().for_config(cfg);
                 fix::fix(p, &src, compile, &cx, wanted)

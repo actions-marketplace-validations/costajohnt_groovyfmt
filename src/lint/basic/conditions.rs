@@ -3,7 +3,7 @@
 use super::super::ast::{
     Lazy, call_args, called_method, is_path, operator, parent_past_parens, plain_quoted, unparen,
 };
-use super::super::{Violation, at, has_interpolation, is_literal};
+use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use crate::text;
 use std::collections::HashSet;
 use tree_sitter::Node;
@@ -78,8 +78,7 @@ pub(super) fn two_constants(src: &str, n: Node, v: &mut Vec<Violation>) {
             "ComparisonOfTwoConstants",
             format!(
                 "Comparing two constants always gives the same answer: {}; compare the value that varies",
-                text(n, src)
-            ),
+                quoted(text(n, src))),
         ));
     }
 }
@@ -111,8 +110,7 @@ pub(super) fn constant_equals(src: &str, n: Node, v: &mut Vec<Violation>) {
             "ComparisonOfTwoConstants",
             format!(
                 "Comparing two constants always gives the same answer: {}; compare the value that varies",
-                text(n, src)
-            ),
+                quoted(text(n, src))),
         ));
     }
 }
@@ -182,8 +180,7 @@ pub(super) fn broken_null_check(src: &str, n: Node, v: &mut Vec<Violation>) {
             "BrokenNullCheck",
             format!(
                 "`{x}` is dereferenced exactly when it is null, which throws a NullPointerException; did you mean {}?",
-                if op == "||" { "&&" } else { "||" }
-            ),
+                if op == "||" { "&&" } else { "||" }, x = quoted(x)),
         ));
     }
 }
@@ -211,7 +208,7 @@ pub(super) fn broken_oddness(src: &str, n: Node, v: &mut Vec<Violation>) {
             "BrokenOddnessCheck",
             format!(
                 "`{}` is false for negative odd numbers (-3 % 2 is -1); use `% 2 != 0`",
-                text(n, src)
+                quoted(text(n, src))
             ),
         ));
     }
@@ -264,7 +261,7 @@ pub(super) fn double_negative(src: &str, n: Node, v: &mut Vec<Violation>) {
             "DoubleNegative",
             format!(
                 "The expression {} is a confusing double negative",
-                text(n, src)
+                quoted(text(n, src))
             ),
         ));
     }
@@ -283,12 +280,12 @@ pub(super) fn instanceof_not(src: &str, n: Node, v: &mut Vec<Violation>) {
     let what = if ty == "Boolean" {
         "will always be a Boolean".to_string()
     } else {
-        format!("will never be a {ty}")
+        format!("will never be a {ty}", ty = quoted(ty))
     };
     v.push(at(
         n,
         "UnnecessaryInstanceOfCheck",
-        format!("The result of '{}' {what}", text(x, src)),
+        format!("The result of '{}' {what}", quoted(text(x, src))),
     ));
 }
 
@@ -311,7 +308,7 @@ pub(super) fn in_not(src: &str, n: Node, v: &mut Vec<Violation>) {
     v.push(at(
         n,
         "NegatedInCheck",
-        format!("`!` applies to `{x}` alone, so this asks whether the boolean `!{x}` is a member; write `!({x} {op} ...)`"),
+        format!("`!` applies to `{x}` alone, so this asks whether the boolean `!{x}` is a member; write `!({x} {op} ...)`", x = quoted(x)),
     ));
 }
 
@@ -411,7 +408,7 @@ pub(super) fn contradictory(src: &str, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 n,
                 "ContradictoryComparison",
-                format!("`{x}` can't equal two different constants, so this condition {what}; did you mean {fix}?"),
+                format!("`{x}` can't equal two different constants, so this condition {what}; did you mean {fix}?", x = quoted(x)),
             ));
             return;
         }
@@ -484,7 +481,7 @@ pub(super) fn size_check(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>
         "ImpossibleSizeCheck",
         format!(
             "A size is never negative, so `{}` is {}; compare with what was meant (> 0?)",
-            text(n, src),
+            quoted(text(n, src)),
             if always { "always true" } else { "never true" }
         ),
     ));
@@ -541,7 +538,7 @@ pub(super) fn case_converted(src: &str, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             n,
             "CaseConvertedComparison",
-            format!("After {method}() the value has no {case} letters, so it never equals '{s}'; write the string in the same case or use equalsIgnoreCase"),
+            format!("After {method}() the value has no {case} letters, so it never equals '{s}'; write the string in the same case or use equalsIgnoreCase", s = quoted(&s)),
         ));
     }
 }
@@ -599,11 +596,10 @@ pub(super) fn env_boolean(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation
         "JenkinsEnvBooleanComparison",
         format!(
             "Jenkins keeps `{}` as a string, so comparing it with {} is always {}; compare with '{}' or use .toBoolean()",
-            text(unparen(read), src),
-            text(unparen(b), src),
+            quoted(text(unparen(read), src)),
+            quoted(text(unparen(b), src)),
             if operator(n) == "==" { "false" } else { "true" },
-            text(unparen(b), src),
-        ),
+            quoted(text(unparen(b), src))),
     ));
 }
 
@@ -665,7 +661,7 @@ pub(super) fn if_chain(src: &str, n: Node, chained: &mut HashSet<usize>, v: &mut
                         v.push(at(
                             c,
                             "DuplicateCondition",
-                            format!("An earlier branch of this if/else chain already tests `{}`, so this branch never runs", text(unparen(c), src)),
+                            format!("An earlier branch of this if/else chain already tests `{}`, so this branch never runs", quoted(text(unparen(c), src))),
                         ));
                     }
                 }

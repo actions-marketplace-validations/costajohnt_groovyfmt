@@ -4,7 +4,7 @@
 
 use super::ast::Lazy;
 use super::options::{Opt, Options, Preset, RuleOptions};
-use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, unused};
+use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, quoted, unused};
 use crate::text;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -440,7 +440,11 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
             let rebinds = !star && rebound.contains(symbol);
             v.push(Violation {
                 fix: fix.filter(|_| !rebinds),
-                ..at(d, "DuplicateImport", format!("Duplicate import: {full}"))
+                ..at(
+                    d,
+                    "DuplicateImport",
+                    format!("Duplicate import: {full}", full = quoted(&full)),
+                )
             });
             continue;
         }
@@ -460,9 +464,16 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
                     "UnusedImport",
                     match alias {
                         Some(a) => {
-                            format!("The alias [{a}] of the [{name}] import is never referenced")
+                            format!(
+                                "The alias [{a}] of the [{name}] import is never referenced",
+                                a = quoted(a),
+                                name = quoted(&name)
+                            )
                         }
-                        None => format!("The [{name}] import is never referenced"),
+                        None => format!(
+                            "The [{name}] import is never referenced",
+                            name = quoted(&name)
+                        ),
                     },
                 )
             });
@@ -917,7 +928,7 @@ fn duplicate_map_key(src: &str, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 key,
                 "DuplicateMapKey",
-                format!("Key `{}` appears more than once in this map", k.1),
+                format!("Key `{}` appears more than once in this map", quoted(&k.1)),
             ));
         }
     }
@@ -944,7 +955,7 @@ fn duplicate_case(src: &str, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 val,
                 "DuplicateCaseStatement",
-                format!("Duplicate case label {}", text(val, src)),
+                format!("Duplicate case label {}", quoted(text(val, src))),
             ));
         }
     }
@@ -973,7 +984,7 @@ fn comparison_with_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>)
         v.push(at(
             n,
             "ComparisonWithSelf",
-            format!("Comparing `{}` with itself", text(l, src)),
+            format!("Comparing `{}` with itself", quoted(text(l, src))),
         ));
     }
 }

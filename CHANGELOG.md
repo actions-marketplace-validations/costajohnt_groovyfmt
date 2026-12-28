@@ -18,10 +18,11 @@
 ### Changed
 
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
+- The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
 
 ### Fixed
 
-- `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes them one rule at a time.
+- `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 
 ## 0.33.0 (2026-12-28)

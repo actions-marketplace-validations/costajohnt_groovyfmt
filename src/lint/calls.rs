@@ -6,7 +6,9 @@
 
 use super::ast::{is_path, operator, unparen};
 use super::themes::{ASSIGNMENTS, Cx, arguments, block_statements, type_name};
-use super::{Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal};
+use super::{
+    Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal, quoted,
+};
 use crate::text;
 use tree_sitter::Node;
 
@@ -658,7 +660,7 @@ pub(super) fn declaration(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "ConfusingMultipleReturns",
             format!(
                 "{} is null: only the last variable is set",
-                text(*d, cx.src)
+                quoted(text(*d, cx.src))
             ),
         ));
     }
@@ -671,7 +673,10 @@ pub(super) fn import(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             n,
             "ImportFromSunPackages",
-            format!("{name} is internal to one JDK; use a public class"),
+            format!(
+                "{name} is internal to one JDK; use a public class",
+                name = quoted(&name)
+            ),
         ));
     }
 }
@@ -700,7 +705,10 @@ pub(super) fn obsolete(cx: &Cx, leaves: &[Node], v: &mut Vec<Violation>) {
                 v.push(at(
                     *n,
                     rule,
-                    format!("{name} locks on every call; use {instead}"),
+                    format!(
+                        "{name} locks on every call; use {instead}",
+                        name = quoted(name)
+                    ),
                 ));
             }
         }
