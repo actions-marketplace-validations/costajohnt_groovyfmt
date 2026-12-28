@@ -338,7 +338,7 @@ Where these differ from CodeNarc on purpose:
 | LocaleSetDefault | off | `Locale.setDefault(...)` or `Locale.default = ...` |
 | LongLiteralWithLowerCaseL | off | a long literal that ends in `l` (`10l`). Fixable |
 | MultipleUnaryOperators | off | two of `!`, `~`, `-` and `+` in a row (not `!!`, which DoubleNegative reports, nor `~-x` and `-~x`) |
-| ParameterAssignmentInFilterClosure | on | `=` on the parameter, or a property of it, in the closure of `find`, `findAll`, `any`, `every`, `grep` and the like |
+| ParameterAssignmentInFilterClosure | on | `=` on the parameter, or a property of it, as the answer of the closure of `find`, `findAll`, `any`, `every`, `grep` and the like: its last statement, or in a `return` |
 | SimpleDateFormatMissingLocale | off | `new SimpleDateFormat(...)` without a locale |
 | UnnecessaryBooleanExpression | off | `&&` or `\|\|` with a constant (`x \|\| true`), or `!` before one |
 | UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)` |

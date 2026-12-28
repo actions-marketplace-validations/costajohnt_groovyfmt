@@ -5,7 +5,7 @@
 //! otherwise the function's comment says so.
 
 use super::ast::{is_path, operator, unparen};
-use super::themes::{ASSIGNMENTS, Cx, arguments, type_name};
+use super::themes::{ASSIGNMENTS, Cx, arguments, block_statements, type_name};
 use super::{Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal};
 use crate::text;
 use tree_sitter::Node;
@@ -141,7 +141,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ParameterAssignmentInFilterClosure",
         default: true,
-        description: "`=` on the parameter, or a property of it, in the closure of `find`, `findAll`, `any`, `every`, `grep` and the like",
+        description: "`=` on the parameter, or a property of it, as the answer of the closure of `find`, `findAll`, `any`, `every`, `grep` and the like: its last statement, or in a `return`",
         why: "`==` was meant: `=` changes the element, and the closure's answer is the assigned value.",
         bad: "def admins = users.findAll { it.role = 'admin' }",
         good: "def admins = users.findAll { it.role == 'admin' }",
@@ -272,6 +272,10 @@ pub(super) fn call<'t>(
         _ if filters(name) => {
             if let Some(c) = arguments(n).pop().filter(|c| c.kind() == "closure") {
                 cx.mark_filter(c);
+                let last = block_statements(c).pop();
+                if let Some(a) = last.filter(|s| s.kind() == "expression_statement") {
+                    cx.mark(a.named_child(0).unwrap_or(a));
+                }
             }
         }
         _ => {}
@@ -410,9 +414,19 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if cx.on.any(ASSIGNMENTS) {
         assigned(cx, n, l, r, v);
     }
-    if !cx.in_filter() {
+    // the closure's answer: its last statement, or in a `return`
+    let returned = || {
+        let before = cx.src[..n.start_byte()].trim_end();
+        before
+            .strip_suffix("return")
+            .is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c)))
+    };
+    let Some(parameters) = cx
+        .filter_parameters()
+        .filter(|_| cx.is_marked(n) || returned())
+    else {
         return;
-    }
+    };
     // the variable whose property this sets
     let mut root = l;
     while matches!(
@@ -424,13 +438,35 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         };
         root = o;
     }
-    if root.kind() == "identifier" && cx.filter_parameter(text(root, cx.src)) {
+    if root.kind() == "identifier"
+        && parameters.contains(&text(root, cx.src))
+        && !depends_on(cx.src, r, &parameters)
+    {
         v.push(at(
             n,
             "ParameterAssignmentInFilterClosure",
             "This sets the value instead of comparing it; was == meant?".into(),
         ));
     }
+}
+
+/// Whether a value assigned in a filter may differ from element to element, so that the
+/// filter can work by it: `{ it.ok = check(it) }`. `{ it.name = 'a' && it.b }` can't be meant.
+fn depends_on(src: &str, value: Node, parameters: &[&str]) -> bool {
+    let mut x = unparen(value);
+    let mut first = false;
+    while x.kind() == "binary_expression" && matches!(operator(x), "&&" | "||") {
+        let Some(l) = x.child_by_field_name("left") else {
+            return true;
+        };
+        x = unparen(l);
+        first = true;
+    }
+    if is_literal(x) && !has_interpolation(x) {
+        return false;
+    }
+    let root = text(x, src).split('.').next().unwrap_or("").trim();
+    first || !is_path(x) || parameters.contains(&root)
 }
 
 /// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.
@@ -677,8 +713,41 @@ mod tests {
         assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![1, 2]);
         assert_eq!(
             lines(src, "ParameterAssignmentInFilterClosure"),
-            vec![6, 7, 8, 12, 15]
+            vec![6, 7, 8, 15]
         );
+        let found = |closure: &str| {
+            let src = format!("def r = xs.find {closure}\n");
+            lines(&src, "ParameterAssignmentInFilterClosure").len()
+        };
+        for closure in [
+            "{ it.a = 'b' }",
+            "{ x -> f(x); x.a = 'b' // c\n }",
+            "{ if (it.b) return it.a = 1; false }",
+            "{ it.owner = owner }",
+            "{ it.@a = 'b' && it.c == d }",
+        ] {
+            assert_eq!(found(closure), 1, "{closure}");
+        }
+        for closure in [
+            // the answer is another
+            "{ it = it.role; it == 'admin' }",
+            "{ u -> u.seen = true; u.role == 'admin' }",
+            "{ u -> if (!u.role) { u.role = 'none' }; u.role == 'admin' }",
+            "{ u -> (u.match = u.role =~ /x/) && u.match.find() }",
+            "{ u -> u.xs.each { u.a = 1 } }",
+            "{ u -> u.xs.each { return u.a = 1 } }",
+            // it depends on the element
+            "{ it.ok = check(it) }",
+            "{ it.big = it.size > 3 }",
+            "{ it.copy = it.name }",
+            "{ it.label = \"$it.name\" }",
+            "{ it.ok = enabled && it.ready }",
+            // not the closure's parameter
+            "{ x -> it.a = 1 }",
+            "{ -> it.a = 1 }",
+        ] {
+            assert_eq!(found(closure), 0, "{closure}");
+        }
     }
 
     #[test]

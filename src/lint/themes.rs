@@ -306,9 +306,6 @@ struct File<'t> {
     locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
     /// The closures seen so far that a filtering method such as `findAll` calls.
     filters: RefCell<HashSet<usize>>,
-    /// For each parameter of the closures around the node, from the first one in `filters`
-    /// on, whether its closure is in `filters`; the innermost closure's last.
-    parameters: RefCell<HashMap<&'t str, Vec<bool>>>,
     /// Nodes that a node before them has something to say about, by id (`Cx::mark`).
     marked: RefCell<HashSet<usize>>,
     /// The classes a rule has seen something in, by the rule (`Cx::first`).
@@ -380,34 +377,6 @@ impl<'t> Type<'t> {
             .partition_point(|m| m.start_byte() <= n.start_byte());
         let m = *self.members[..next].last()?;
         (n.end_byte() <= m.end_byte()).then_some(m)
-    }
-}
-
-impl<'t> File<'t> {
-    /// Notes the parameters of a closure that the walk goes into.
-    fn enter(&self, src: &'t str, closure: Node<'t>) {
-        let filters = self.filters.borrow();
-        if filters.is_empty() {
-            return;
-        }
-        let filter = filters.contains(&closure.id());
-        let mut all = self.parameters.borrow_mut();
-        for name in closure_parameters(src, closure) {
-            all.entry(name).or_default().push(filter);
-        }
-    }
-
-    /// Drops the parameters of a closure that the walk has left.
-    fn leave(&self, src: &'t str, closure: Node<'t>) {
-        let mut all = self.parameters.borrow_mut();
-        if all.is_empty() {
-            return;
-        }
-        for name in closure_parameters(src, closure) {
-            if let Some(ps) = all.get_mut(name) {
-                ps.pop();
-            }
-        }
     }
 }
 
@@ -684,15 +653,14 @@ impl<'t> Cx<'t, '_> {
         self.file.filters.borrow_mut().insert(closure.id());
     }
 
-    /// Whether a closure `mark_filter` was told of may be around the node.
-    pub fn in_filter(&self) -> bool {
-        !self.file.parameters.borrow().is_empty()
-    }
-
-    /// Whether `name` is here the parameter of a closure `mark_filter` was told of.
-    pub fn filter_parameter(&self, name: &str) -> bool {
-        let all = self.file.parameters.borrow();
-        all.get(name).is_some_and(|ps| ps.last() == Some(&true))
+    /// The parameters of the closure that the node runs in, if `mark_filter` was told of it.
+    pub fn filter_parameters(&self) -> Option<Vec<&'t str>> {
+        let filters = self.file.filters.borrow();
+        if filters.is_empty() {
+            return None;
+        }
+        let closure = self.frame().filter(|f| filters.contains(&f.id()))?;
+        Some(closure_parameters(self.src, closure))
     }
 
     /// Whether the file calls `name.lock()`, `name.tryLock()` or the like.
@@ -878,9 +846,6 @@ pub(super) fn check(
             if returns(s.node.kind()) {
                 open.pop();
             }
-            if s.node.kind() == "closure" {
-                file.leave(src, s.node);
-            }
         }
         let cx = Cx {
             src,
@@ -1028,9 +993,6 @@ pub(super) fn check(
         }
         if opens_scope(kind) {
             around.push(Scope::new(src, n, &around));
-            if kind == "closure" {
-                file.enter(src, n);
-            }
             if returns(kind) {
                 open.push((n, None));
             }
