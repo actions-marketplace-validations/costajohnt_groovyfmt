@@ -152,6 +152,27 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = true
+AbstractClassName = true
+ClassName = true
+FieldName = true
+InterfaceName = true
+MethodName = true
+PackageName = true
+PackageNameMatchesFilePath = true
+ParameterName = true
+PropertyName = true
+VariableName = true
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = true
+ClassStartsWithBlankLine = true
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = true
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = false
+NoTabCharacter = true
+TrailingComma = false
 UnnecessaryCatchBlock = true
 UnnecessaryConstructor = true
 UnnecessaryDefInFieldDeclaration = true
@@ -167,16 +188,35 @@ UnnecessaryPublicModifier = true
 UnnecessaryReturnKeyword = false
 UnnecessaryTernaryExpression = true
 UnnecessaryTransientModifier = true
+UnnecessaryBigDecimalInstantiation = true
+UnnecessaryBigIntegerInstantiation = true
+UnnecessaryBooleanInstantiation = true
+UnnecessaryCallForLastElement = true
+UnnecessaryCallToSubstring = true
+UnnecessaryCast = true
+UnnecessaryCollectCall = true
+UnnecessaryDotClass = true
+UnnecessaryDoubleInstantiation = true
+UnnecessaryFail = true
+UnnecessaryFloatInstantiation = true
+UnnecessaryGetter = false
+UnnecessaryInstantiationToGetClass = true
+UnnecessaryIntegerInstantiation = true
+UnnecessaryLongInstantiation = true
+UnnecessaryObjectReferences = { maxReferencesAllowed = 8 }
+UnnecessaryPackageReference = true
+UnnecessaryParenthesesForMethodCallWithClosure = true
+UnnecessarySafeNavigationOperator = true
+UnnecessarySetter = false
+UnnecessaryStringInstantiation = true
+UnnecessaryToString = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (180):
-#   AbstractClassName, AbstractClassWithPublicConstructor,
-#   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BlankLineBeforePackage, BlockEndsWithBlankLine,
-#   BlockStartsWithBlankLine, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassEndsWithBlankLine,
-#   ClassName, ClassSize, ClassStartsWithBlankLine, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
+# Enabled in the source, no groovyfmt equivalent yet (139):
+#   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ChainedTest, ClassSize, CloseWithoutCloseable, ClosureAsLastMethodParameter,
 #   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
 #   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
 #   DirectConnectionManagement, ElseBlockBraces, EmptyMethodInAbstractClass,
@@ -188,17 +228,17 @@ UnnecessaryTransientModifier = true
 #   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, FieldTypeRequired,
-#   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
-#   GrailsDomainHasEquals, GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
+#   ForStatementBraces, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
+#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
 #   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
 #   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
 #   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
 #   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
 #   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, InterfaceName, InvertedCondition, InvertedIfElse,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   ImplementationAsType, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
+#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
+#   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
@@ -206,33 +246,21 @@ UnnecessaryTransientModifier = true
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount, MethodName,
+#   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount,
 #   MethodParameterTypeRequired, MethodReturnTypeRequired, MisorderedStaticImports,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage, NestedForLoop, NoDef,
-#   NoDouble, NoFloat, NoJavaUtilDate, NoTabCharacter, NoWildcardImports,
-#   NonFinalSubclassOfSensitiveInterface, PackageName, PackageNameMatchesFilePath,
-#   ParameterName, Println, PrivateFieldCouldBeFinal, PropertyName, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
-#   SpaceAfterSemicolon, SpaceAroundMapEntryColon, SpockIgnoreRestUsed, StatelessClass,
-#   StatelessSingleton, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
-#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
-#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
-#   UnnecessaryObjectReferences, UnnecessaryPackageReference,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
-#   UnnecessaryStringInstantiation, UnnecessaryToString,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableName, VariableTypeRequired, VolatileLongOrDoubleField,
-#   WhileStatementBraces
+#   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, Println, PrivateFieldCouldBeFinal,
+#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
+#   RequiredString, SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
+#   TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
+#   VariableTypeRequired, VolatileLongOrDoubleField, WhileStatementBraces
 
-# Formatting rules groovyfmt's formatter covers (16):
+# Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   FileEndsWithoutNewline: files always end with one newline
 #   Indentation: every line is re-indented (indent, continuation_indent, use_tabs)
@@ -243,9 +271,11 @@ UnnecessaryTransientModifier = true
 #   SpaceAfterFor: normalize_spacing = true
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true

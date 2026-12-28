@@ -149,6 +149,27 @@ UnusedArray = "error"
 UnusedObject = "error"
 VectorIsObsolete = true
 JUnitLostTest = false
+AbstractClassName = false
+ClassName = false
+FieldName = false
+InterfaceName = false
+MethodName = false
+PackageName = false
+PackageNameMatchesFilePath = true
+ParameterName = false
+PropertyName = false
+VariableName = false
+BlankLineBeforePackage = false
+BlockEndsWithBlankLine = false
+BlockStartsWithBlankLine = false
+ClassEndsWithBlankLine = false
+ClassStartsWithBlankLine = false
+ClosureStatementOnOpeningLineOfMultipleLineClosure = false
+MissingBlankLineAfterImports = false
+MissingBlankLineAfterPackage = false
+MissingBlankLineBeforeAnnotatedField = false
+NoTabCharacter = false
+TrailingComma = false
 UnnecessaryCatchBlock = false
 UnnecessaryConstructor = false
 UnnecessaryDefInFieldDeclaration = false
@@ -164,8 +185,30 @@ UnnecessaryPublicModifier = false
 UnnecessaryReturnKeyword = false
 UnnecessaryTernaryExpression = false
 UnnecessaryTransientModifier = false
+UnnecessaryBigDecimalInstantiation = false
+UnnecessaryBigIntegerInstantiation = false
+UnnecessaryBooleanInstantiation = false
+UnnecessaryCallForLastElement = false
+UnnecessaryCallToSubstring = false
+UnnecessaryCast = false
+UnnecessaryCollectCall = false
+UnnecessaryDotClass = false
+UnnecessaryDoubleInstantiation = false
+UnnecessaryFail = false
+UnnecessaryFloatInstantiation = false
+UnnecessaryGetter = false
+UnnecessaryInstantiationToGetClass = false
+UnnecessaryIntegerInstantiation = false
+UnnecessaryLongInstantiation = false
+UnnecessaryObjectReferences = false
+UnnecessaryPackageReference = false
+UnnecessaryParenthesesForMethodCallWithClosure = false
+UnnecessarySafeNavigationOperator = false
+UnnecessarySetter = false
+UnnecessaryStringInstantiation = false
+UnnecessaryToString = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (6):
-#   JavaIoPackageAccess, NonFinalSubclassOfSensitiveInterface, PackageNameMatchesFilePath,
-#   SwallowThreadDeath, SystemRunFinalizersOnExit, VolatileLongOrDoubleField
+# Enabled in the source, no groovyfmt equivalent yet (5):
+#   JavaIoPackageAccess, NonFinalSubclassOfSensitiveInterface, SwallowThreadDeath,
+#   SystemRunFinalizersOnExit, VolatileLongOrDoubleField

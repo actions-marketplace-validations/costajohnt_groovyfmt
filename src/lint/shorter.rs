@@ -948,7 +948,7 @@ fn package(cx: &Cx, n: Node, package: &str, name: Node, v: &mut Vec<Violation>) 
     let this_one =
         imported.is_some_and(|full| full.rsplit_once('.').is_some_and(|(p, _)| p == package));
     let of_all = || {
-        let star = |p: &str| facts.stars(cx).iter().any(|s| *s == p);
+        let star = |p: &str| facts.stars(cx).contains(&p);
         // another package imported whole may have a class of the name
         let others = facts
             .stars(cx)
