@@ -303,7 +303,7 @@ Unlike CodeNarc, LoggerForDifferentClass accepts the class around a nested one, 
 | ConfusingMethodName | off | a method whose name differs from another's with the same parameter types only in case, or from a field's at most in case |
 | EmptyClass | off | a class with nothing in it, not even a comment, that extends and implements nothing and has no annotation |
 | EmptyMethod | off | a method with an empty body, not even a comment, without `@Override` or `@Pointcut` and not in an abstract class |
-| GroovyLangImmutable | on | `@groovy.lang.Immutable`, or `@Immutable` without an import that could bring in another |
+| GroovyLangImmutable | on | `@groovy.lang.Immutable`, by its full name or an import |
 | InterfaceNameSameAsSuperInterface | off | an interface with the simple name of one it extends |
 | ReturnsNullInsteadOfEmptyArray | off | `return null` in a method declared to return an array, or that elsewhere returns a value cast to one |
 | ReturnsNullInsteadOfEmptyCollection | off | `return null` in a method declared to return a collection or map, or in a method or closure that elsewhere returns a new one |

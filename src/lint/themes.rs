@@ -293,7 +293,6 @@ impl<'t> Scope<'t> {
 #[derive(Default)]
 struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
-    imports_a_package: OnceCell<bool>,
     /// Where each `throw` starts, in order.
     throws: OnceCell<Vec<usize>>,
     /// Each class asked about, by its node id, and the script.
@@ -761,14 +760,6 @@ impl<'t> Cx<'t, '_> {
     /// The full name of the class the file imports as `name`.
     pub fn imported_as(&self, name: &str) -> Option<&str> {
         self.imported().get(name).map(String::as_str)
-    }
-
-    /// Whether the file imports every class of some package.
-    pub fn imports_a_package(&self) -> bool {
-        *self.file.imports_a_package.get_or_init(|| {
-            let mut all = self.nodes.iter();
-            all.any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
-        })
     }
 
     /// The class each simple name means by a single-class import.
