@@ -8,6 +8,36 @@ Files that don't parse are not linted, which keeps false positives out.
 
 Turn a rule on or off in the `[lint]` table of [`.groovyfmt.toml`](configuration.md). Coming from CodeNarc, `groovyfmt --import-codenarc` writes that table for you ([migrating from CodeNarc](#migrating-from-codenarc)).
 
+## Severity and the exit status
+
+A rule in the `[lint]` table is `false`, `true`, or a severity, which also turns it on:
+
+```toml
+[lint]
+DeadCode = "error"
+UnnecessaryGString = "info"
+UnusedImport = true         # the same as "warning"
+fail_on = "warning"         # "error", "warning", "info" (the default) or "none"
+```
+
+`true`, and a rule left at its default, is a warning. `--lint` exits 1 when a violation is at least as severe as `fail_on`. The default is `"info"`, the lowest, so any violation fails. `--fail-on <level>` overrides every config's `fail_on`; without it, each file is judged by its own config.
+
+Violations below the level are still reported, in every format, and the summary says how many there are. A severity never hides anything: turn a rule off, [suppress](#suppressing-reports) a report or use a [baseline](#baseline) for that.
+
+```console
+$ groovyfmt --lint --fail-on error
+src/A.groovy:4:1: UnusedImport: The [b.C] import is never referenced (fixable)
+src/A.groovy:9:9: UnnecessaryGString: The String 'x' can be wrapped in single quotes instead of double quotes (info) (fixable)
+2 violations in 1 files (UnnecessaryGString 1, UnusedImport 1), 1 warning, 1 info, 2 below the fail level
+```
+
+The text output marks an error or an info after the message and leaves a warning unmarked, so lines keep the shape `path:line:col: Rule: message` that scripts and CI problem matchers read, and output doesn't change until a config sets a severity. [Output formats](output-formats.md) says how the others carry it.
+
+- `--lint --fix` fixes violations of every severity. With `--diff`, which writes nothing, one that would be fixed still counts for the exit status.
+- A baseline holds a violation whatever its severity, and doesn't record the severity, so changing one doesn't make old violations new.
+- With `--strict`, skipped files and stale baseline entries fail the run whatever the level, `"none"` included.
+- A file that can't be read or written still exits 2.
+
 ## Rules
 
 ### General
@@ -235,7 +265,7 @@ A fix that fails the checks is dropped and its report stays; the file's other fi
 
 An import from the file's own package is removed only when the file declares no class of the same name. An `UnnecessaryGroovyImport` is never removed, since it can be what beats a same-named class in the package, which one file can't show.
 
-It then reports the violations that remain and exits 1 if there are any. Plain `--lint` marks fixable violations with ` (fixable)` (`"fixable": true` in JSON). A rule turned off in the config is neither fixed nor reported.
+It then reports the violations that remain and exits 1 if any reaches the [fail level](#severity-and-the-exit-status). Plain `--lint` marks fixable violations with ` (fixable)` (`"fixable": true` in JSON). A rule turned off in the config is neither fixed nor reported.
 
 ```console
 $ groovyfmt --lint --fix
@@ -361,16 +391,18 @@ It reads these formats:
 - Ruleset XML: `<ruleset-ref>` with `<include>`, `<exclude>` and `<rule-config>`, and `<rule class="...">` with its properties.
 - Groovy rulesets: `ruleset { }` holding `ruleset('...') { }` with `exclude` and `include`, rule names, `RuleName { property = value }` and `RuleName(property: value)`.
 - `codenarc.properties`, whose `RuleName.enabled = false` lines turn rules off. Named with rulesets, it adjusts the rules they define, as in CodeNarc.
-- npm-groovy-lint's `.groovylintrc.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
+- npm-groovy-lint's `.groovylintrc.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
 
 Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
+
+A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule the configuration sets no severity or priority for is a warning, though CodeNarc has a default priority for each rule and npm-groovy-lint shows that (`UnusedImport` has 3, info). `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line; its default is `info` too.
 
 The report after the table lists, of the rules the configuration enables:
 
 - the rules groovyfmt has no equivalent for yet
 - the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time.
 - the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Fifteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterOpeningBrace, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. The settings these need (`normalize_spacing`, and `indent` from Indentation's `spacesPerIndentLevel`) are suggested as comments above `[lint]`, since they change how files are formatted. CodeNarc's other formatting rules count as having no equivalent.
-- the properties set on the rules carried over (thresholds, `doNotApplyToFileNames`, `priority` and the like), which groovyfmt ignores
+- the properties set on the rules carried over (thresholds, `doNotApplyToFileNames` and the like), which groovyfmt ignores
 - whatever it couldn't interpret: custom rules, statements in a Groovy ruleset other than the forms above (a ruleset is code, and isn't run), rules CodeNarc doesn't know (renamed or removed ones), and referenced rulesets it can't or won't read
 
 With `-v` it also prints, on stderr, each ruleset read, each rule with whether it is on and where that comes from, and every property.
@@ -378,7 +410,7 @@ With `-v` it also prints, on stderr, each ruleset read, each rule with whether i
 ### Limits
 
 - Nothing is run and nothing is fetched.
-- The rulesets CodeNarc bundles (`rulesets/basic.xml` and so on) and npm-groovy-lint's presets come from tables generated from CodeNarc 4.0.0 and npm-groovy-lint 19.0.1 by `scripts/codenarc-data.py`.
+- The rulesets CodeNarc bundles (`rulesets/basic.xml` and so on) and npm-groovy-lint's presets come from tables generated from CodeNarc 4.0.0 and npm-groovy-lint 19.0.3 by `scripts/codenarc-data.py`.
 - Any other ruleset a configuration references is read only from inside the directory of the file named on the command line. It is looked up from the referencing file's directory and the directories above it, since CodeNarc reads `file:` paths from where the build runs. URLs (`http:` and the like), absolute paths and paths that lead out of that directory, symlinks included, are reported and skipped.
 - The XML reader takes CodeNarc's ruleset schema only. It refuses DTDs, entities other than XML's own and character references, and nesting deeper than 8.
 - Files over 1 MiB are refused, and rulesets may reference each other at most 8 deep. A directory, FIFO or device named as a ruleset is never opened.

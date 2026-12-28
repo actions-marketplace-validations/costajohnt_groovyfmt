@@ -4,7 +4,7 @@ use groovyfmt::fileio::{FORCE, read, read_as, write_atomic, write_new};
 use groovyfmt::fix::{self, Fix};
 use groovyfmt::format::{Outcome, Style, format, format_lines};
 use groovyfmt::git::git_changed;
-use groovyfmt::lint::{self, RULES};
+use groovyfmt::lint::{self, FailOn, RULES, Severity};
 use groovyfmt::output::{
     Diag, Out, OutputFormat, PARSE_ERROR, diag_if, die, lint_diagnostic, parse_diagnostics,
     patch_for, print_raw, report_syntax, say, shown, to_stderr,
@@ -41,7 +41,7 @@ above it; a nested config replaces its parent's, nothing is merged.
 Modes:
       (default)            Format files in place
       --check              List files that would be reformatted; exit 1 if any
-      --lint               Report lint violations; exit 1 if any
+      --lint               Report lint violations; exit 1 if any (see --fail-on)
       --syntax             Only parse: report each place groovyfmt could not parse;
                            exit 1 if any file has one
       --stdin              Format stdin to stdout (for editors)
@@ -69,6 +69,9 @@ Options:
                            (--check, --lint, --syntax, in place: one JSON document on
                            stdout, schema in docs/output-formats.md) or sarif (--lint,
                            --syntax)
+      --fail-on <LEVEL>    With --lint: exit 1 only for violations of this severity or
+                           above: error, warning, info (the default: any violation) or
+                           none (overrides the config's `fail_on`)
       --rules              List lint rules and whether each is on, then exit
       --explain <RULE>     Explain a lint rule: why it matters, an example, whether
                            --fix fixes it and how to turn it off
@@ -127,6 +130,8 @@ struct Args {
     strict: bool,
     /// `--baseline`: the baseline for every file instead of the config's; empty for none
     baseline: Option<PathBuf>,
+    /// `--fail-on`, instead of each config's `fail_on`
+    fail_on: Option<FailOn>,
     /// `--write-baseline`, with the file it names if any
     write_baseline: Option<Option<PathBuf>>,
 }
@@ -269,6 +274,14 @@ fn parse_args() -> Args {
             "--changed-since" => {
                 a.changed_since = Some(text("--changed-since", value("--changed-since")))
             }
+            "--fail-on" => {
+                let v = text("--fail-on", value("--fail-on"));
+                a.fail_on = Some(Severity::parse_fail_on(&v).unwrap_or_else(|| {
+                    die(format!(
+                        "unknown --fail-on `{v}` (error, warning, info or none)"
+                    ))
+                }));
+            }
             "--baseline" => a.baseline = Some(PathBuf::from(value("--baseline"))),
             // only `--write-baseline=FILE`: a separate word would read as a path to lint
             "--write-baseline" => a.write_baseline = Some(inline.take().map(PathBuf::from)),
@@ -319,6 +332,9 @@ fn parse_args() -> Args {
     }
     if a.fix && a.mode != Mode::Lint {
         die("--fix needs --lint");
+    }
+    if a.fail_on.is_some() && a.mode != Mode::Lint {
+        die("--fail-on needs --lint");
     }
     if (a.baseline.is_some() || a.write_baseline.is_some()) && a.mode != Mode::Lint {
         die("--baseline and --write-baseline need --lint");
@@ -516,10 +532,10 @@ fn explain(name: &str, cfg: &Config) -> i32 {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let here = if cfg.rule_enabled(r.name) {
-        "on"
-    } else {
-        "off"
+    let here = match cfg.severity(r.name) {
+        Some(Severity::Warning) => "on".to_string(),
+        Some(s) => format!("on ({})", s.name()),
+        None => "off".to_string(),
     };
     let fix = if r.fixable {
         "`groovyfmt --lint --fix` fixes it."
@@ -559,12 +575,13 @@ fn import_codenarc(a: &Args) -> i32 {
 
 fn rules(cfg: &Config) -> i32 {
     for r in RULES {
-        let on = if cfg.rule_enabled(r.name) {
-            "on "
-        } else {
-            "off"
-        };
-        say(&format!("{on}  {:<22} {}", r.name, r.description));
+        let severity = cfg.severity(r.name);
+        let on = if severity.is_some() { "on " } else { "off" };
+        // a severity other than the usual one goes last, so the other columns stay put
+        let severity = severity
+            .filter(|s| *s != Severity::Warning)
+            .map_or(String::new(), |s| format!(" [{}]", s.name()));
+        say(&format!("{on}  {:<22} {}{severity}", r.name, r.description));
     }
     0
 }
@@ -840,6 +857,9 @@ fn lint_files(
     });
     let mut total = 0usize;
     let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_severity: BTreeMap<Severity, usize> = BTreeMap::new();
+    // violations that fail the run, and ones below the fail level
+    let (mut failing, mut below, mut level_set) = (0usize, 0usize, a.fail_on.is_some());
     let (mut fixed_files, mut fixed_by_rule) = (0usize, BTreeMap::<&str, usize>::new());
     let (mut held, mut stale) = (0usize, 0usize);
     // --write-baseline: the entries, and the files they cover
@@ -877,8 +897,21 @@ fn lint_files(
                 }
                 let vs = r.violations;
                 total += vs.len();
+                let cfg = &cfgs[path];
+                let severity =
+                    |v: &lint::Violation| cfg.severity(v.rule).unwrap_or(Severity::Warning);
+                level_set |= cfg.fail_on.is_some();
+                let level = a.fail_on.or(cfg.fail_on).unwrap_or(Some(Severity::Info));
+                let fails = |v: &&lint::Violation| level.is_some_and(|l| severity(v) >= l);
+                let n = vs.iter().filter(fails).count();
+                (failing, below) = (failing + n, below + vs.len() - n);
+                if a.diff {
+                    // nothing was written, so the fixable violations are still there
+                    failing += r.fixed.iter().filter(fails).count();
+                }
                 for v in &vs {
                     *by_rule.entry(v.rule).or_default() += 1;
+                    *by_severity.entry(severity(v)).or_default() += 1;
                 }
                 if !out.text() {
                     let status = if r.fixed.is_empty() {
@@ -886,7 +919,13 @@ fn lint_files(
                     } else {
                         "fixed"
                     };
-                    let diagnostics = vs.into_iter().map(lint_diagnostic).collect();
+                    let diagnostics = vs
+                        .into_iter()
+                        .map(|v| {
+                            let s = severity(&v);
+                            lint_diagnostic(v, s)
+                        })
+                        .collect();
                     out.file(path, status, refused.as_deref(), diagnostics);
                     continue;
                 }
@@ -896,13 +935,19 @@ fn lint_files(
                         continue;
                     }
                     let message = printable(&v.message);
+                    let severity = severity(&v);
                     say(&if a.format == OutputFormat::Github {
                         let at = Some((v.line, v.col));
-                        report::github("warning", &shown(path), at, Some(v.rule), &message)
+                        report::github(severity.github(), &shown(path), at, Some(v.rule), &message)
                     } else {
                         let fixable = if v.fix.is_some() { " (fixable)" } else { "" };
+                        // after the message, so whatever reads `path:line:col: Rule: ` still does
+                        let severity = match severity {
+                            Severity::Warning => String::new(),
+                            s => format!(" ({})", s.name()),
+                        };
                         format!(
-                            "{}:{}:{}: {}: {message}{fixable}",
+                            "{}:{}:{}: {}: {message}{severity}{fixable}",
                             shown(path),
                             v.line,
                             v.col,
@@ -956,6 +1001,15 @@ fn lint_files(
         let parts: Vec<_> = by_rule.iter().map(|(r, n)| format!("{r} {n}")).collect();
         summary += &format!(" ({})", parts.join(", "));
     }
+    // all warnings, as they are unless the config says otherwise, needs no saying
+    if by_severity.keys().any(|s| *s != Severity::Warning) {
+        for (s, n) in by_severity.iter().rev() {
+            summary += &format!(", {n} {}", s.name());
+        }
+    }
+    if below > 0 {
+        summary += &format!(", {below} below the fail level");
+    }
     if held > 0 {
         summary += &format!(", {held} in the baseline");
     }
@@ -965,15 +1019,11 @@ fn lint_files(
     if !bases.is_empty() {
         out.extra = vec![("baselined", held), ("stale_baseline_entries", stale)];
     }
-    // with --diff nothing was written, so the fixable violations are still there
-    let left = total
-        + if a.diff {
-            fixed_by_rule.values().sum()
-        } else {
-            0
-        };
+    if level_set {
+        out.extra.push(("below_fail_level", below));
+    }
     // with --strict, a stale baseline fails too, so it can only shrink
-    let found = left > 0 || (a.strict && stale > 0);
+    let found = failing > 0 || (a.strict && stale > 0);
     out.finish(
         summary,
         (a.verbose || stats_only).then_some(t),

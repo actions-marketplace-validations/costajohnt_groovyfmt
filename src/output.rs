@@ -1,6 +1,7 @@
 //! What the command line prints: report lines, `--diff` patches, the JSON and SARIF
 //! documents (through `report`), and fatal errors.
 
+use crate::lint::Severity;
 use crate::report::{self, Diagnostic, FileReport};
 use crate::syntax::{self, SyntaxError};
 use crate::{diff, display_path, lint, printable, unsafe_char};
@@ -135,6 +136,7 @@ pub fn parse_diagnostics((errs, _): Diag) -> Vec<Diagnostic> {
     errs.into_iter()
         .map(|e| Diagnostic {
             rule: report::PARSE_RULE,
+            severity: Severity::Warning,
             message: e.message,
             line: e.line,
             col: e.col,
@@ -145,9 +147,10 @@ pub fn parse_diagnostics((errs, _): Diag) -> Vec<Diagnostic> {
         .collect()
 }
 
-pub fn lint_diagnostic(v: lint::Violation) -> Diagnostic {
+pub fn lint_diagnostic(v: lint::Violation, severity: Severity) -> Diagnostic {
     Diagnostic {
         rule: v.rule,
+        severity,
         message: v.message,
         line: v.line,
         col: v.col,

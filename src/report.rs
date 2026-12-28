@@ -2,7 +2,7 @@
 //! docs/output-formats.md, versioned by `JSON_VERSION`) and the SARIF 2.1.0 log of `--output-format sarif`.
 //! Written by hand to stay free of dependencies; every string goes through `string`.
 
-use crate::lint::RULES;
+use crate::lint::{RULES, Severity};
 use std::fmt::Write;
 
 /// Bumped on any change to the JSON document that could break a reader.
@@ -15,6 +15,7 @@ const PARSE_RULE_DESCRIPTION: &str = "a place groovyfmt could not parse; the fil
 
 pub struct Diagnostic {
     pub rule: &'static str,
+    pub severity: Severity,
     pub message: String,
     pub line: usize,
     pub col: usize,
@@ -89,8 +90,9 @@ pub fn json_with(files: &[FileReport], extra: &[(&str, usize)]) -> String {
             }
             let _ = write!(
                 s,
-                "{{\"rule\":{},\"severity\":\"warning\",\"message\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{},\"fixable\":{}}}",
+                "{{\"rule\":{},\"severity\":\"{}\",\"message\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{},\"fixable\":{}}}",
                 string(d.rule),
+                d.severity.name(),
                 string(&d.message),
                 d.line,
                 d.col,
@@ -210,8 +212,9 @@ pub fn sarif(files: &[FileReport], version: &str) -> String {
             first = false;
             let _ = write!(
                 s,
-                "{{\"ruleId\":{},\"ruleIndex\":{index},\"level\":\"warning\",\"message\":{{\"text\":{}}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":{}}},\"region\":{{\"startLine\":{},\"startColumn\":{},\"endLine\":{},\"endColumn\":{}}}}}}}]}}",
+                "{{\"ruleId\":{},\"ruleIndex\":{index},\"level\":\"{}\",\"message\":{{\"text\":{}}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":{}}},\"region\":{{\"startLine\":{},\"startColumn\":{},\"endLine\":{},\"endColumn\":{}}}}}}}]}}",
                 string(d.rule),
+                d.severity.sarif(),
                 string(&sarif_text(&d.message)),
                 string(&uri(&f.path)),
                 d.line,
@@ -261,6 +264,7 @@ mod tests {
             reason: None,
             diagnostics: vec![Diagnostic {
                 rule: "DeadCode",
+                severity: Severity::Info,
                 message: "[a](b)".into(),
                 line: 1,
                 col: 1,
@@ -269,7 +273,11 @@ mod tests {
                 fixable: false,
             }],
         };
-        assert!(sarif(&[file], "1").contains(r#""text":"[a] (b)""#));
+        let s = sarif(&[file], "1");
+        assert!(
+            s.contains(r#""level":"note","message":{"text":"[a] (b)""#),
+            "{s}"
+        );
     }
 
     #[test]
@@ -323,6 +331,7 @@ mod tests {
             reason: Some("::warning::##[error]\r".into()),
             diagnostics: vec![Diagnostic {
                 rule: PARSE_RULE,
+                severity: Severity::Warning,
                 message: "::error::##[e]\x07\n".into(),
                 line: 1,
                 col: 1,

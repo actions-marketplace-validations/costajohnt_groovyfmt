@@ -4917,3 +4917,160 @@ fn stats_fails_when_it_reads_nothing() {
         stdout(&o)
     );
 }
+
+/// LINTED has an UnusedImport and an UnnecessarySemicolon.
+fn severity_dir(name: &str, lint: &str) -> Dir {
+    let d = Dir::new(name);
+    d.write("A.groovy", LINTED);
+    d.write(".groovyfmt.toml", &format!("[lint]\n{lint}\n"));
+    d
+}
+
+const MIXED: &str = "UnusedImport = \"error\"\nUnnecessarySemicolon = \"info\"";
+
+#[test]
+fn severities_reach_every_output() {
+    let d = severity_dir("severity", MIXED);
+    let lint = |args: &[&str]| {
+        let o = run(&d.0, &[&["--lint"], args].concat(), None);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", stderr(&o));
+        (stdout(&o), stderr(&o))
+    };
+    // after the message, so `path:line:col: Rule: ` is where it was, and before `(fixable)`
+    let (out, err) = lint(&[]);
+    assert_eq!(
+        out,
+        "A.groovy:1:1: UnusedImport: The [a.b.Unused] import is never referenced (error) (fixable)\nA.groovy:2:10: UnnecessarySemicolon: Semicolons as line endings can be removed safely (info) (fixable)\n"
+    );
+    assert_eq!(
+        err,
+        "2 violations in 1 files (UnnecessarySemicolon 1, UnusedImport 1), 1 error, 1 info\n"
+    );
+    let (out, _) = lint(&["--output-format", "github"]);
+    assert!(out.starts_with("::error file=A.groovy,line=1,"), "{out}");
+    assert!(out.contains("\n::notice file=A.groovy,line=2,"), "{out}");
+    let (out, _) = lint(&["--output-format", "json"]);
+    assert!(
+        out.contains(r#""rule":"UnusedImport","severity":"error","#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#""rule":"UnnecessarySemicolon","severity":"info","#),
+        "{out}"
+    );
+    assert!(!out.contains("below_fail_level"), "no level set: {out}");
+    let (out, _) = lint(&["--output-format", "sarif"]);
+    assert!(
+        out.contains(r#""ruleId":"UnusedImport","ruleIndex":0,"level":"error""#),
+        "{out}"
+    );
+    assert_eq!(out.matches(r#""level":"note""#).count(), 1, "{out}");
+
+    let o = stdout(&run(&d.0, &["--rules"], None));
+    let line = |rule: &str| o.lines().find(|l| l.contains(rule)).unwrap().to_string();
+    assert!(line(" UnusedImport ").starts_with("on   UnusedImport "));
+    assert!(line(" UnusedImport ").ends_with(" [error]"), "{o}");
+    assert!(line(" UnnecessarySemicolon ").ends_with(" [info]"), "{o}");
+    assert_eq!(o.matches(" [").count(), 2, "warnings are unmarked: {o}");
+    let o = stdout(&run(&d.0, &["--explain", "UnusedImport"], None));
+    assert!(o.contains("Here: on (error)."), "{o}");
+}
+
+#[test]
+fn fail_on_decides_the_exit_status_and_hides_nothing() {
+    let d = severity_dir("fail-on", MIXED);
+    let code = |args: &[&str]| run(&d.0, &[&["--lint"], args].concat(), None).status.code();
+    for (level, want) in [("info", 1), ("warning", 1), ("error", 1), ("none", 0)] {
+        assert_eq!(code(&["--fail-on", level]), Some(want), "{level}");
+    }
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnnecessarySemicolon = \"info\"\n",
+    );
+    for (level, want) in [("info", 1), ("warning", 1), ("error", 0), ("none", 0)] {
+        assert_eq!(code(&["--fail-on", level]), Some(want), "{level}");
+    }
+    // what is below the level is still shown and counted
+    let o = run(&d.0, &["--lint", "--fail-on=error"], None);
+    assert_eq!(stdout(&o).lines().count(), 2);
+    assert_eq!(
+        stderr(&o),
+        "2 violations in 1 files (UnnecessarySemicolon 1, UnusedImport 1), 1 warning, 1 info, 2 below the fail level\n"
+    );
+    let o = run(
+        &d.0,
+        &["--lint", "--fail-on=warning", "--output-format=json"],
+        None,
+    );
+    assert!(
+        stdout(&o).contains(r#""diagnostics":2,"below_fail_level":1}"#),
+        "{}",
+        stdout(&o)
+    );
+
+    // each file by its own config; the option wins over all of them
+    d.write(".groovyfmt.toml", "[lint]\nfail_on = \"error\"\n");
+    assert_eq!(code(&[]), Some(0));
+    d.write("sub/A.groovy", LINTED);
+    d.write(
+        "sub/.groovyfmt.toml",
+        "[lint]\nUnusedImport = \"error\"\nfail_on = \"error\"\n",
+    );
+    assert_eq!(code(&[]), Some(1));
+    assert_eq!(code(&["A.groovy"]), Some(0));
+    assert_eq!(code(&["A.groovy", "--fail-on", "info"]), Some(1));
+
+    for (args, msg) in [
+        (
+            &["--lint", "--fail-on", "high"][..],
+            "unknown --fail-on `high`",
+        ),
+        (&["--check", "--fail-on", "error"], "--fail-on needs --lint"),
+    ] {
+        let o = run(&d.0, args, None);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&o).contains(msg), "{}", stderr(&o));
+    }
+}
+
+#[test]
+fn fail_on_with_fix_strict_and_baseline() {
+    let d = severity_dir(
+        "fail-on-fix",
+        "fail_on = \"error\"\nUnusedImport = \"error\"",
+    );
+    // --diff wrote nothing, so an error it would fix still fails; one below the level doesn't
+    let code = |args: &[&str]| run(&d.0, &[&["--lint"], args].concat(), None).status.code();
+    assert_eq!(code(&["--fix", "--diff"]), Some(1));
+    d.write("B.groovy", "def a = 1;\n");
+    assert_eq!(code(&["--fix", "--diff", "B.groovy"]), Some(0));
+
+    // the baseline holds a violation whatever its severity, and doesn't record one
+    let o = run(&d.0, &["--lint", "--write-baseline"], None);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stderr(&o).contains("wrote 3 violations"), "{}", stderr(&o));
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nUnnecessarySemicolon = \"error\"\n",
+    );
+    let base = ["--baseline", ".groovyfmt-baseline.json"];
+    let o = run(&d.0, &[&["--lint"], &base[..]].concat(), None);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(stderr(&o), "0 violations in 2 files, 3 in the baseline\n");
+    // --strict still fails on a stale entry and a skipped file, which have no severity
+    d.write("B.groovy", "def a = 1\n");
+    let strict = ["--strict", "--fail-on", "none"];
+    assert_eq!(code(&[&base[..], &strict].concat()), Some(1));
+    assert_eq!(code(&strict), Some(0));
+    d.write("B.groovy", "def a = {\n");
+    assert_eq!(code(&strict), Some(1));
+
+    // a suppressed violation is gone, however serious
+    d.write("B.groovy", "def a = 1; // groovyfmt-ignore\n");
+    assert_eq!(code(&["B.groovy"]), Some(0));
+    // --fix fixes every severity
+    d.write("B.groovy", LINTED);
+    d.write(".groovyfmt.toml", &format!("[lint]\n{MIXED}\n"));
+    assert_eq!(code(&["--fix", "--fail-on", "error"]), Some(0));
+    assert_eq!(d.read("B.groovy"), "def a = 1\n");
+}
