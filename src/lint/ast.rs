@@ -3,6 +3,9 @@
 
 use super::has_interpolation;
 use crate::text;
+use std::cell::{LazyCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// A statement read as a method call: `name args`, `name(args)`, `name(args) { body }`,
@@ -16,7 +19,7 @@ pub(super) struct Call<'a> {
     pub body: Option<Node<'a>>,
 }
 
-pub(super) fn call<'a>(n: Node<'a>, src: &'a str) -> Option<Call<'a>> {
+pub(super) fn call<'a>(n: Node<'a>, src: &'a Source<'a>) -> Option<Call<'a>> {
     let mut args = Vec::new();
     let name = match n.kind() {
         "command_chain" => {
@@ -29,7 +32,7 @@ pub(super) fn call<'a>(n: Node<'a>, src: &'a str) -> Option<Call<'a>> {
             let e = n.named_child(0)?;
             match e.kind() {
                 "identifier" => {
-                    args.extend(glued(n).and_then(|g| {
+                    args.extend(src.argument(n).and_then(|g| {
                         if g.kind() == "expression_statement" {
                             g.named_child(0)
                         } else {
@@ -83,30 +86,163 @@ pub(super) fn this_qualified<'a>(n: Node<'a>, src: &str) -> Option<Node<'a>> {
     .filter(|f| f.kind() == "identifier")
 }
 
-/// The grammar reads a command whose argument is an identifier or a method call, `agent any`
-/// or `compile project(':a')`, as two statements, `agent` and `any`. This is the second one:
-/// the statement right after a bare identifier, on the same line.
-pub(super) fn glued(n: Node) -> Option<Node> {
-    let next = n.next_named_sibling()?;
-    (n.kind() == "expression_statement"
-        && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
-        && !next.kind().contains("comment")
+/// A script's text, and what the checks ask of every node of its tree: the node around it
+/// and the ones beside it, which tree-sitter finds from the root down each time.
+///
+/// Also the statements that are one command. The grammar reads a command whose argument is an
+/// identifier or a method call, `agent any` or `compile project(':a')`, as two statements,
+/// `agent` and `any`: the second is the statement right after a bare identifier, on the same
+/// line. They pair up from the left: in `agent none; steps { }`, `none` is the second half of
+/// a command and takes no argument.
+pub(crate) struct Source<'a> {
+    text: &'a str,
+    root: Node<'a>,
+    /// By id, what is around each named node
+    places: HashMap<usize, Place<'a>>,
+    /// The lists made by `names`
+    names: RefCell<HashMap<(usize, &'static str), Names>>,
+}
+
+/// Names, each with the ids of the nodes that gave it, in order.
+type Names = Rc<HashMap<String, Vec<usize>>>;
+
+/// A `Source` made for the first check that needs it: most files have nothing to ask it.
+pub(crate) type Lazy<'a> = LazyCell<Source<'a>, Box<dyn FnOnce() -> Source<'a> + 'a>>;
+
+/// `Source::new`, when it's needed.
+pub(super) fn lazy<'a>(text: &'a str, root: Node<'a>) -> Lazy<'a> {
+    LazyCell::new(Box::new(move || Source::new(text, root)))
+}
+
+struct Place<'a> {
+    node: Node<'a>,
+    parent: Option<Node<'a>>,
+    /// The named nodes before and after it in its parent
+    before: Option<Node<'a>>,
+    after: Option<Node<'a>>,
+    /// Whether it is the second half of a command
+    second: bool,
+}
+
+impl<'a> Source<'a> {
+    /// `root` is of the tree of `text`; only named nodes of that tree can be asked about.
+    pub fn new(text: &'a str, root: Node<'a>) -> Source<'a> {
+        let mut places: HashMap<usize, Place> = HashMap::new();
+        // the nodes around the one at hand, each with the last named node seen in it
+        let mut around: Vec<(Node, Option<Node>)> = Vec::new();
+        crate::preorder_depth(root, |n, depth| {
+            around.truncate(depth);
+            if n.is_named() {
+                let parent = around.last().map(|p| p.0);
+                let before = around.last_mut().and_then(|p| p.1.replace(n));
+                let mut second = false;
+                if let Some(b) = before
+                    && let Some(place) = places.get_mut(&b.id())
+                {
+                    place.after = Some(n);
+                    second = !place.second && takes(b, n);
+                }
+                let place = Place {
+                    node: n,
+                    parent,
+                    before,
+                    after: None,
+                    second,
+                };
+                places.insert(n.id(), place);
+            }
+            around.push((n, None));
+            true
+        });
+        Source {
+            text,
+            root,
+            places,
+            names: RefCell::default(),
+        }
+    }
+
+    pub fn root(&self) -> Node<'a> {
+        self.root
+    }
+
+    /// The node `names` gave the id of.
+    pub fn node(&self, id: usize) -> Option<Node<'a>> {
+        self.places.get(&id).map(|p| p.node)
+    }
+
+    pub fn parent(&self, n: Node) -> Option<Node<'a>> {
+        self.places.get(&n.id())?.parent
+    }
+
+    /// The named node before `n` in its parent.
+    pub fn before(&self, n: Node) -> Option<Node<'a>> {
+        self.places.get(&n.id())?.before
+    }
+
+    /// The named node after `n` in its parent.
+    pub fn after(&self, n: Node) -> Option<Node<'a>> {
+        self.places.get(&n.id())?.after
+    }
+
+    /// The statement that is the argument of the bare identifier `n`.
+    fn argument(&self, n: Node) -> Option<Node<'a>> {
+        self.after(n).filter(|a| self.is_argument(*a))
+    }
+
+    fn is_argument(&self, n: Node) -> bool {
+        self.places.get(&n.id()).is_some_and(|p| p.second)
+    }
+
+    /// The named nodes around `n`, the innermost first.
+    pub fn above(&self, n: Node) -> impl Iterator<Item = Node<'a>> + '_ {
+        std::iter::successors(self.parent(n), |p| self.parent(*p))
+    }
+
+    /// The names `list` finds in `block`, which it is called for once. `what` says which.
+    pub fn names<'n>(
+        &self,
+        block: Node,
+        what: &'static str,
+        list: impl FnOnce() -> Vec<(String, Node<'n>)>,
+    ) -> Names {
+        let key = (block.id(), what);
+        if let Some(names) = self.names.borrow().get(&key) {
+            return names.clone();
+        }
+        let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+        for (name, n) in list() {
+            names.entry(name).or_default().push(n.id());
+        }
+        let names = Rc::new(names);
+        self.names.borrow_mut().insert(key, names.clone());
+        names
+    }
+}
+
+/// Whether the statement `n` is a bare identifier and `next`, the node after it, is on its
+/// line: the two halves of a command, if `n` isn't one itself.
+fn takes(n: Node, next: Node) -> bool {
+    n.kind() == "expression_statement"
         && next.start_position().row == n.end_position().row
-        // `n` isn't itself the second half: in `agent none; steps { }`, `none` takes no argument
-        && n.prev_named_sibling().and_then(glued) != Some(n))
-    .then_some(next)
+        && !is_comment(next)
+        && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
+}
+
+impl std::ops::Deref for Source<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.text
+    }
 }
 
 /// The statements of a closure, without comments, and without the second half of a
-/// command the grammar split in two (`glued`).
-pub(super) fn statements(body: Node) -> Vec<Node> {
+/// command the grammar split in two (`Source`).
+pub(super) fn statements<'a>(body: Node<'a>, src: &Source) -> Vec<Node<'a>> {
     let mut c = body.walk();
     body.named_children(&mut c)
-        .filter(|s| {
-            !s.kind().contains("comment")
-                && s.kind() != "closure_parameters"
-                && s.prev_named_sibling().and_then(glued) != Some(*s)
-        })
+        .filter(|s| !is_comment(*s) && s.kind() != "closure_parameters" && !src.is_argument(*s))
         .collect()
 }
 
@@ -151,9 +287,8 @@ pub(super) fn prev_statement(n: Node) -> Option<Node> {
 
 /// Whether `n` sits in the code of `top` itself, not in a closure, lambda, method or class
 /// declared inside it, whose code runs some other time.
-pub(super) fn same_frame(n: Node, top: Node) -> bool {
-    let mut p = n.parent();
-    while let Some(a) = p {
+pub(super) fn same_frame(tree: &Lazy, n: Node, top: Node) -> bool {
+    for a in tree.above(n) {
         if a == top {
             return true;
         }
@@ -163,7 +298,6 @@ pub(super) fn same_frame(n: Node, top: Node) -> bool {
         ) {
             return false;
         }
-        p = a.parent();
     }
     false
 }

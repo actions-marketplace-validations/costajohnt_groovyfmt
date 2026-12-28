@@ -67,8 +67,14 @@ pub fn keys(src: &str, vs: &[Violation]) -> Keys {
     order.sort_by_key(|&i| (vs[i].line, vs[i].col));
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
     let mut out = vec![(String::new(), String::new(), 0); vs.len()];
+    let mut last = (0, String::new());
     for i in order {
-        let fp = fingerprint(lines.get(vs[i].line - 1).copied().unwrap_or(""));
+        // in line order, so a line's text is hashed once, however many violations it has
+        if last.0 != vs[i].line {
+            let line = lines.get(vs[i].line - 1).copied().unwrap_or("");
+            last = (vs[i].line, fingerprint(line));
+        }
+        let fp = last.1.clone();
         let n = seen
             .entry((vs[i].rule.to_string(), fp.clone()))
             .or_default();
@@ -460,6 +466,19 @@ mod tests {
         let e = Baseline::load(&secret).unwrap_err();
         assert!(!e.contains("SECRET") && !e.contains("root:x"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_line_of_violations_is_keyed_in_linear_time() {
+        // SARIF and GitLab fingerprints: 20,000 on one line of 200 KB took 11 s, as the line
+        // was hashed for each
+        let run = |n: usize| {
+            let src = format!("m = [z: 1{}]\n", ", a: 1".repeat(n));
+            let vs = crate::lint::lint(&src).unwrap();
+            let ks = keys(&src, &vs);
+            assert_eq!(ks.last().map(|k| k.2), Some(n - 2));
+        };
+        crate::scaling::assert_scales_up_to("keys on a line", run, 1_000, 64_000, 4, 8);
     }
 
     #[test]

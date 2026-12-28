@@ -1,7 +1,7 @@
 //! Rules on comparisons and conditions: constant, contradictory, repeated or misread ones.
 
 use super::super::ast::{
-    call_args, called_method, is_path, operator, parent_past_parens, plain_quoted, unparen,
+    Lazy, call_args, called_method, is_path, operator, parent_past_parens, plain_quoted, unparen,
 };
 use super::super::{Violation, at, has_interpolation, is_literal};
 use crate::text;
@@ -424,7 +424,7 @@ pub(super) fn contradictory(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// nothing (`res.size() >= 0 && res.size() <= 2`, in doris) and is left alone. So are
 /// assertions and Spock conditions: of 46 on the corpus, 45 were tests checking on purpose
 /// only that a call returns (`result.size() >= 0 // may be 0`); the one `if` was a bug.
-pub(super) fn size_check(src: &str, n: Node, v: &mut Vec<Violation>) {
+pub(super) fn size_check(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let (Some(l), Some(r)) = (
         n.child_by_field_name("left"),
         n.child_by_field_name("right"),
@@ -456,7 +456,9 @@ pub(super) fn size_check(src: &str, n: Node, v: &mut Vec<Violation>) {
     let mut c = n;
     let mut value = always;
     let in_condition = loop {
-        let Some(p) = c.parent() else { break false };
+        let Some(p) = tree.parent(c) else {
+            break false;
+        };
         match p.kind() {
             "parenthesized_expression" => {}
             "unary_expression" if operator(p) == "!" => value = !value,
@@ -548,7 +550,7 @@ pub(super) fn case_converted(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// side: Jenkins keeps environment variables as strings. A file declaring its own `env`
 /// (a variable, field, method, closure or catch parameter, loop variable, or a script
 /// binding assigned `env = ...`) is left alone.
-pub(super) fn env_boolean(src: &str, n: Node, v: &mut Vec<Violation>) {
+pub(super) fn env_boolean(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let (Some(l), Some(r)) = (
         n.child_by_field_name("left"),
         n.child_by_field_name("right"),
@@ -569,29 +571,27 @@ pub(super) fn env_boolean(src: &str, n: Node, v: &mut Vec<Violation>) {
     } else {
         return;
     };
-    let mut root = n;
-    while let Some(p) = root.parent() {
-        root = p;
-    }
-    let mut own = false;
-    crate::preorder(root, |d| {
-        let named = |field: &str| {
-            d.child_by_field_name(field)
-                .is_some_and(|x| text(x, src) == "env")
-        };
-        own |= match d.kind() {
-            "variable_declarator"
-            | "formal_parameter"
-            | "closure_parameter"
-            | "catch_formal_parameter" => named("name"),
-            "for_in_statement" => named("variable"),
-            // a script binding, `env = [ok: true]`
-            "assignment_expression" => named("left"),
-            _ => false,
-        };
-        !own
+    // the names the file declares or binds; only `env` matters
+    let own = tree.names(tree.root(), "env", || {
+        let mut own = Vec::new();
+        crate::preorder(tree.root(), |d| {
+            let name = match d.kind() {
+                "variable_declarator"
+                | "formal_parameter"
+                | "closure_parameter"
+                | "catch_formal_parameter" => d.child_by_field_name("name"),
+                "for_in_statement" => d.child_by_field_name("variable"),
+                // a script binding, `env = [ok: true]`
+                "assignment_expression" => d.child_by_field_name("left"),
+                _ => None,
+            };
+            let name = name.filter(|x| text(*x, src) == "env");
+            own.extend(name.map(|x| ("env".to_string(), x)));
+            own.is_empty()
+        });
+        own
     });
-    if own {
+    if own.contains_key("env") {
         return;
     }
     v.push(at(

@@ -1,7 +1,7 @@
 //! Rules on declaring `equals`, `hashCode` and `toString`.
 
 use super::super::ast::{
-    annotations, has_modifier, is_comment, method_name, object_param, params, unparen,
+    Lazy, annotations, has_modifier, is_comment, method_name, object_param, params, unparen,
 };
 use super::super::{Violation, at};
 use crate::text;
@@ -161,23 +161,25 @@ pub(super) fn calls_abstract(src: &str, class_body: Node, equals: Node) -> bool 
 
 /// Whether class `c`, or a superclass declared in the same file, declares `equals(Object)`,
 /// which can delegate to a typed overload.
-pub(super) fn declares_object_equals(src: &str, mut c: Node) -> bool {
-    let mut root = c;
-    while let Some(p) = root.parent() {
-        root = p;
-    }
+pub(super) fn declares_object_equals<'a>(src: &str, tree: &Lazy<'a>, mut c: Node<'a>) -> bool {
     // ponytail: a bounded walk up `extends`, which also stops a cycle
     for _ in 0..8 {
         let Some(body) = c.child_by_field_name("body") else {
             return false;
         };
-        let mut w = body.walk();
-        if body.named_children(&mut w).any(|m| {
-            matches!(m.kind(), "method_declaration" | "constructor_declaration")
-                && method_name(src, m) == "equals"
-                && !has_modifier(m, "static")
-                && matches!(params(m)[..], [p] if object_param(src, p))
-        }) {
+        let equals = tree.names(body, "equals", || {
+            let mut w = body.walk();
+            body.named_children(&mut w)
+                .filter(|m| {
+                    matches!(m.kind(), "method_declaration" | "constructor_declaration")
+                        && method_name(src, *m) == "equals"
+                        && !has_modifier(*m, "static")
+                        && matches!(params(*m)[..], [p] if object_param(src, p))
+                })
+                .map(|m| ("equals".to_string(), m))
+                .collect()
+        });
+        if equals.contains_key("equals") {
             return true;
         }
         let Some(sup) = c
@@ -195,17 +197,19 @@ pub(super) fn declares_object_equals(src: &str, mut c: Node) -> bool {
         else {
             return false;
         };
-        let mut next = None;
-        crate::preorder(root, |x| {
-            if next.is_none()
-                && x.kind() == "class_declaration"
-                && x.child_by_field_name("name")
-                    .is_some_and(|n| text(n, src) == sup)
-            {
-                next = Some(x);
-            }
-            next.is_none()
+        let classes = tree.names(tree.root(), "classes", || {
+            let mut all = Vec::new();
+            crate::preorder(tree.root(), |x| {
+                if x.kind() == "class_declaration"
+                    && let Some(n) = x.child_by_field_name("name")
+                {
+                    all.push((text(n, src).to_string(), x));
+                }
+                true
+            });
+            all
         });
+        let next = classes.get(sup).and_then(|c| tree.node(*c.first()?));
         let Some(next) = next else { return false };
         c = next;
     }
@@ -213,7 +217,7 @@ pub(super) fn declares_object_equals(src: &str, mut c: Node) -> bool {
 }
 
 /// EqualsOverloaded, ObjectOverrideMisspelledMethodName, ToStringReturnsNull.
-pub(super) fn method(src: &str, m: Node, v: &mut Vec<Violation>) {
+pub(super) fn method<'a>(src: &str, tree: &Lazy<'a>, m: Node<'a>, v: &mut Vec<Violation>) {
     let name = method_name(src, m);
     // only equal(s), hashCode and toString in any case
     if !matches!(name.len(), 5 | 6 | 8) || has_modifier(m, "static") {
@@ -233,7 +237,7 @@ pub(super) fn method(src: &str, m: Node, v: &mut Vec<Violation>) {
         && !m
             .parent()
             .and_then(|b| b.parent())
-            .is_some_and(|c| declares_object_equals(src, c))
+            .is_some_and(|c| declares_object_equals(src, tree, c))
     {
         v.push(at_name(
             "EqualsOverloaded",

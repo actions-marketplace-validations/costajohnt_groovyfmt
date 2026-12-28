@@ -1,7 +1,7 @@
 //! Rules on strings, lists, sets and maps.
 
 use super::super::ast::{
-    call_args, called_method, is_comment, is_path, operator, plain_quoted, unparen,
+    Lazy, call_args, called_method, is_comment, is_path, operator, plain_quoted, unparen,
 };
 use super::super::{Violation, at, has_interpolation, is_literal};
 use super::conditions::plain_subject;
@@ -16,7 +16,7 @@ use tree_sitter::Node;
 /// statement's value goes nowhere: not the last statement of a closure, method or script
 /// (#212). The message offers fixes without naming one: in geoclimate, `+=` alone would have
 /// built broken SQL from a string later joined to others (#229).
-pub(super) fn string_left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
+pub(super) fn string_left_shift(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let Some(stmt) = n.parent().filter(|p| p.kind() == "expression_statement") else {
         return;
     };
@@ -31,26 +31,32 @@ pub(super) fn string_left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
         };
         left = l;
     }
-    if left.kind() != "identifier" || value_used(src, stmt) {
+    if left.kind() != "identifier" || value_used(src, tree, stmt) {
         return;
     }
     let name = text(left, src);
-    let Some(scope) = string_local(src, stmt, name) else {
+    let Some(scope) = string_local(src, tree, stmt, name) else {
         return;
     };
-    let mut reassigned = false;
-    crate::preorder(scope, |x| {
-        reassigned |= x.kind() == "assignment_expression"
-            && x.child_by_field_name("left")
-                .is_some_and(|l| l.kind() == "identifier" && text(l, src) == name)
-            && !(x
-                .child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "=")
-                && x.child_by_field_name("right")
-                    .is_some_and(|r| r.kind() == "string_literal" && !has_interpolation(r)));
-        !reassigned
+    let reassigned = tree.names(scope, "reassigned", || {
+        let mut all = Vec::new();
+        crate::preorder(scope, |x| {
+            if x.kind() == "assignment_expression"
+                && let Some(l) = x.child_by_field_name("left")
+                && l.kind() == "identifier"
+                && !(x
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| o.kind() == "=")
+                    && x.child_by_field_name("right")
+                        .is_some_and(|r| r.kind() == "string_literal" && !has_interpolation(r)))
+            {
+                all.push((text(l, src).to_string(), l));
+            }
+            true
+        });
+        all
     });
-    if !reassigned {
+    if !reassigned.contains_key(name) {
         v.push(at(
             stmt,
             "StringLeftShiftDiscarded",
@@ -62,14 +68,14 @@ pub(super) fn string_left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// Whether a statement's value can be used: it is, or ends, what a closure (but one passed to
 /// `.each { }` and the like), a non-void method or a script returns, or the statement isn't in
 /// a plain block or branch.
-pub(super) fn value_used(src: &str, stmt: Node) -> bool {
+pub(super) fn value_used(src: &str, tree: &Lazy, stmt: Node) -> bool {
     let mut n = stmt;
-    while let Some(p) = n.parent() {
+    for p in tree.above(stmt) {
         match p.kind() {
             "block" | "closure" | "source_file" => {
                 // a script's methods and classes aren't statements: the last statement before
                 // them is the script's result (#230)
-                let mut next = n.next_named_sibling();
+                let mut next = tree.after(n);
                 while next.is_some_and(|x| {
                     is_comment(x)
                         || p.kind() == "source_file"
@@ -79,7 +85,7 @@ pub(super) fn value_used(src: &str, stmt: Node) -> bool {
                                 "local_variable_declaration" | "multi_assignment_declaration"
                             )
                 }) {
-                    next = next.and_then(|x| x.next_named_sibling());
+                    next = next.and_then(|x| tree.after(x));
                 }
                 if next.is_some() {
                     return false;
@@ -108,10 +114,15 @@ pub(super) fn value_used(src: &str, stmt: Node) -> bool {
 
 /// The block declaring `name` as a String local, seen from `at`: the nearest declaration
 /// before it, walking out through blocks and closures (whose parameters shadow it).
-pub(super) fn string_local<'a>(src: &str, at: Node<'a>, name: &str) -> Option<Node<'a>> {
+pub(super) fn string_local<'a>(
+    src: &str,
+    tree: &Lazy<'a>,
+    at: Node,
+    name: &str,
+) -> Option<Node<'a>> {
     let named = |x: Option<Node>| x.is_some_and(|x| text(x, src) == name);
-    let mut n = at;
-    while let Some(p) = n.parent() {
+    let mut before = at.start_byte();
+    for p in tree.above(at) {
         match p.kind() {
             "method_declaration"
             | "constructor_declaration"
@@ -143,41 +154,56 @@ pub(super) fn string_local<'a>(src: &str, at: Node<'a>, name: &str) -> Option<No
             "for_in_statement" if named(p.child_by_field_name("variable")) => return None,
             _ => {}
         }
-        let mut s = n.prev_named_sibling();
-        while let Some(d) = s {
-            match d.kind() {
-                "local_variable_declaration" => {
-                    let ty = d.child_by_field_name("type").map(|t| text(t, src));
-                    let mut c = d.walk();
-                    let decls: Vec<Node> = if d.child_by_field_name("name").is_some() {
-                        vec![d]
-                    } else {
-                        d.named_children(&mut c)
-                            .filter(|x| x.kind() == "variable_declarator")
-                            .collect()
-                    };
-                    if let Some(x) = decls.iter().find(|x| named(x.child_by_field_name("name"))) {
-                        let literal = x
-                            .child_by_field_name("value")
-                            .is_some_and(|v| v.kind() == "string_literal" && !has_interpolation(v));
-                        return (ty == Some("String") || ty.is_none() && literal).then_some(p);
-                    }
-                }
-                "multi_assignment_declaration" => {
-                    let mut c = d.walk();
-                    if d.named_children(&mut c)
-                        .any(|x| named(x.child_by_field_name("name")))
-                    {
-                        return None;
-                    }
-                }
-                _ => {}
+        let locals = tree.names(p, "locals", || locals(src, p));
+        let earlier = locals.get(name).and_then(|all| {
+            let is_before = |x: &usize| tree.node(*x).is_some_and(|x| x.start_byte() < before);
+            let i = all.partition_point(is_before);
+            tree.node(*all[..i].last()?)
+        });
+        if let Some(x) = earlier {
+            let d = match x.kind() {
+                "variable_declarator" => tree.parent(x)?,
+                _ => x,
+            };
+            if d.kind() != "local_variable_declaration" {
+                return None;
             }
-            s = d.prev_named_sibling();
+            let ty = d.child_by_field_name("type").map(|t| text(t, src));
+            let literal = x
+                .child_by_field_name("value")
+                .is_some_and(|v| v.kind() == "string_literal" && !has_interpolation(v));
+            return (ty == Some("String") || ty.is_none() && literal).then_some(p);
         }
-        n = p;
+        before = p.start_byte();
     }
     None
+}
+
+/// The locals the statements of `block` declare: the declarator of each, or the declaration
+/// when it has no declarators or is one of a tuple.
+fn locals<'a>(src: &str, block: Node<'a>) -> Vec<(String, Node<'a>)> {
+    let mut out = Vec::new();
+    let mut c = block.walk();
+    for d in block.named_children(&mut c) {
+        let tuple = d.kind() == "multi_assignment_declaration";
+        if !tuple && d.kind() != "local_variable_declaration" {
+            continue;
+        }
+        let name = |x: Node| Some(text(x.child_by_field_name("name")?, src).to_string());
+        if !tuple && let Some(name) = name(d) {
+            out.push((name, d));
+            continue;
+        }
+        let mut c = d.walk();
+        for x in d.named_children(&mut c) {
+            if (tuple || x.kind() == "variable_declarator")
+                && let Some(name) = name(x)
+            {
+                out.push((name, if tuple { d } else { x }));
+            }
+        }
+    }
+    out
 }
 
 /// The value of a constant element, for comparing set elements: `'a'` and `"a"` are equal,
