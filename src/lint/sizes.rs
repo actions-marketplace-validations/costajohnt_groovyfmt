@@ -845,7 +845,7 @@ fn count(src: &str, n: Node) -> Count {
             };
             c.branches = usize::from(!on.is_some_and(|f| reads(f.kind()) || cast(f)));
         }
-        // `println x`, which the grammar takes for two statements; `Type x` declares
+        // `a b c d`, which the grammar takes for four statements
         "expression_statement" => {
             let word = n
                 .named_child(0)
@@ -1188,6 +1188,8 @@ def j(a, b) { }
             ("builder.x 1, { y { } }", vec![]),
             ("foo.x(builder.y { z { } }) { }", vec![1]),
             ("builders.x { }", vec![1]),
+            // no method `fileTree` that starts again (#345)
+            ("a { delete fileTree(b) { c { } } }", vec![1, 2, 3]),
         ] {
             assert_eq!(deep(code), want, "{code}");
         }

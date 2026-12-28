@@ -237,7 +237,7 @@ fn argument_count(u: &Use) -> Option<Option<usize>> {
         "command_chain" if p.child_by_field_name("receiver") == Some(n) => {
             (p.children_by_field_name("argument", &mut c).collect(), 0)
         }
-        // the grammar reads `rollback x` as two statements
+        // the grammar reads `rollback x y z` as four statements
         "expression_statement" | "return_statement" => {
             return u.followed.then_some(Some(1));
         }
@@ -297,7 +297,7 @@ fn member(of: Use) -> Option<Use> {
 struct Use<'a> {
     name: Node<'a>,
     parent: Option<Node<'a>>,
-    /// The parent is a statement and another begins on its last line, as in `rollback x`.
+    /// The parent is a statement and another begins on its last line, as in `rollback x y z`.
     followed: bool,
 }
 
@@ -642,7 +642,7 @@ fn directive(n: Node, up: &[Above]) -> bool {
             ..
         } = up[head - 1];
         let starts = match a.kind() {
-            // the grammar reads `label dep('x')` as two statements
+            // the grammar reads `label dep c d` as four statements
             "expression_statement" if bare_before.is_some() => return false,
             "expression_statement" => true,
             "command_chain" => a.child_by_field_name("receiver") == Some(inner),
@@ -701,6 +701,8 @@ mod tests {
             "^dep 'prod'",
             "^dep x",
             "^dep x, y",
+            "^dep x(y) { z }",
+            "foo ^dep(y) { z }",
             "^dep { sh 'x' }",
             "^dep('x') { sh 'x' }",
             "^dep('x') { y -> sh y }",
@@ -943,6 +945,12 @@ mod tests {
              x.dep()\nfoo(dep: ^dep)\ndef f(dep) { dep() }\ndef g() { def dep = ^dep(); dep.x }\n",
         );
         check_references("dep", None, false, "dep = 1\ndep()\n");
+        check_references(
+            "dep",
+            None,
+            false,
+            "^dep x\nfoo ^dep(y) { z }\n^dep x(y) { foo ^dep }\n",
+        );
         check_references("dep", None, false, "call()\ndef call() { }\n");
         check_references(
             "dep",

@@ -89,11 +89,10 @@ pub(super) fn this_qualified<'a>(n: Node<'a>, src: &str) -> Option<Node<'a>> {
 /// A script's text, and what the checks ask of every node of its tree: the node around it
 /// and the ones beside it, which tree-sitter finds from the root down each time.
 ///
-/// Also the statements that are one command. The grammar reads a command whose argument is an
-/// identifier or a method call, `agent any` or `compile project(':a')`, as two statements,
-/// `agent` and `any`: the second is the statement right after a bare identifier, on the same
-/// line. They pair up from the left: in `agent none; steps { }`, `none` is the second half of
-/// a command and takes no argument.
+/// Also the statements that are one command. The grammar reads a chain of commands, `a b c d`
+/// for `a(b).c(d)`, as a statement for each name, and `label foo/* */(x)` as two: the second
+/// is the statement right after a bare identifier, on the same line. They pair up from the
+/// left: in `a b c d`, `b` is the second half of a command and takes no argument.
 pub(crate) struct Source<'a> {
     text: &'a str,
     root: Node<'a>,

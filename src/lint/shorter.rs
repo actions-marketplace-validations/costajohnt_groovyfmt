@@ -1845,6 +1845,8 @@ mod tests {
                 "xs.each { it.setB(1) }\n",
                 "class A { def f() { setB(1) } }\n",
                 "a.setB 1\n",
+                "a.setB b\n",
+                "class A { def f() { setB b.c } }\n",
             ],
         );
         silent(

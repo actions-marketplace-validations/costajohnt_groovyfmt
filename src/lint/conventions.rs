@@ -459,7 +459,7 @@ impl<'t> Pass<'t, '_> {
         }) {
             return;
         }
-        // the grammar reads `a b` as two statements, and Groovy takes no `return a b`
+        // Groovy takes no `return a b`; the grammar reads `a b c d` as four statements
         let own_line = |l: Node| {
             let from = before.map_or(body.start_byte() + 1, |b: Node| b.end_byte());
             before.is_none() || self.src[from - 1..l.start_byte()].contains(['\n', ';'])

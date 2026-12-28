@@ -666,10 +666,14 @@ impl Ctx<'_> {
                     flags |= MID;
                 }
                 // A line holding two statements is left alone. Without a `;` between them it
-                // is a command call the grammar split in two (`println a + b` read as
-                // `println` and `a + b`); with one, the second would trail the last piece.
+                // is a chain of commands the grammar split up (`a b c + d` read as `a`, `b`
+                // and `c + d`); with one, the second would trail the last piece.
                 let k = n.kind();
-                if n.is_named() && (k.ends_with("statement") || k.ends_with("declaration")) {
+                if n.is_named()
+                    && (k.ends_with("statement")
+                        || k.ends_with("declaration")
+                        || k == "command_chain")
+                {
                     if let Some((row, semi)) = f.3
                         && row == sr
                     {
@@ -1406,6 +1410,26 @@ mod tests {
             fmt("def f() {\n    return alphaAlpha == betaBeta && gammaDelta\n}\n"),
             "def f() {\n    return alphaAlpha == betaBeta &&\n        gammaDelta\n}\n"
         );
+    }
+
+    /// #345: `f { } == x` compares what the call returns, and `foo a` isn't two statements.
+    #[test]
+    fn a_call_with_a_closure_breaks_at_what_follows_it() {
+        assert_eq!(
+            fmt("resultOf { alpha(beta) } == 'gammaGammaGamma'\n"),
+            "resultOf { alpha(beta) } ==\n    'gammaGammaGamma'\n"
+        );
+        assert_eq!(
+            fmt("resultOf { alpha }.beta().gamma().delta(eps)\n"),
+            "resultOf { alpha }\n    .beta()\n    .gamma()\n    .delta(eps)\n"
+        );
+        // a command call's own arguments stay as written
+        for src in [
+            "println alphaAlphaAlpha + betaBetaBetaBeta + gamma\n",
+            "alpha beta(gammaGamma, delta) epsilon zetaZeta\n",
+        ] {
+            assert_eq!(fmt(src), src);
+        }
     }
 
     #[test]

@@ -726,5 +726,8 @@ mod tests {
         let src = "class A {\n  private f(a, b) { a }\n  def g(a, b) { \"$b\" }\n  @Override def h(a) { 1 }\n  private i(ignored, _) { 1 }\n  A(a) { 1 }\n  static main(args) { 1 }\n  abstract j(a)\n  private k(a, b = a) { b }\n  private l(a) { new B() { def m() { a } } }\n  def n = new C() { def o(a) { 1 } }\n}\nclass BCategory {\n  static f(String self) { 1 }\n}\n";
         assert_eq!(lines(src, "UnusedPrivateMethodParameter"), vec![2]);
         assert_eq!(lines(src, "UnusedMethodParameter"), vec![3, 6]);
+        // a call with a closure, which read as a method with a parameter `true` (#345)
+        let src = "class A { def f() { render foo(true) { 1 } } }\n";
+        assert_eq!(lines(src, "UnusedMethodParameter"), Vec::<usize>::new());
     }
 }
