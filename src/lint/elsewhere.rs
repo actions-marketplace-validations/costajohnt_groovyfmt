@@ -15,7 +15,7 @@
 //! unscanned files might use.
 
 use super::unused::{lcfirst, property_names};
-use super::{Stamp, Violation, stamp};
+use super::{Rule, Stamp, Violation, stamp};
 use crate::config::{self, Config, Resolver};
 use crate::walk::{entries, governing, par_fold, par_map};
 use std::borrow::Cow;
@@ -155,6 +155,8 @@ pub struct Context<'a> {
     pub(super) themes: super::themes::On,
     /// What the config tells the rules.
     pub(super) options: &'a Options,
+    /// Rules that `is_off` counts as off too.
+    left_out: Vec<&'static str>,
 }
 
 impl<'a> Context<'a> {
@@ -166,6 +168,7 @@ impl<'a> Context<'a> {
             gradle: None,
             themes: super::themes::On::ALL,
             options: &options::NONE,
+            left_out: Vec::new(),
         }
     }
 
@@ -190,9 +193,28 @@ impl<'a> Context<'a> {
         Context { options, ..self }
     }
 
+    /// The same for fixing a file, with the `options` and the rules to leave out from
+    /// `Options::for_fixing`. Those have no fix, and neither have the rules on sizes and texts,
+    /// which `fix` doesn't compare: their patterns would be paid for in every lint.
+    pub(crate) fn for_fixing<'b>(
+        &'b self,
+        (options, left_out): &'b (Options, Vec<&'static str>),
+    ) -> Context<'b> {
+        let on = |r: &Rule| {
+            !self.is_off(r.name) && !super::is_measure(r.name) && !left_out.contains(&r.name)
+        };
+        Context {
+            spec_base: Box::new(|name| (self.spec_base)(name)),
+            gradle: self.gradle,
+            themes: super::themes::On::new(on),
+            options,
+            left_out: left_out.clone(),
+        }
+    }
+
     /// Whether `rule` is one the config has off, and that is only worked out when it is on.
     pub(crate) fn is_off(&self, rule: &str) -> bool {
-        self.themes.is_off(rule)
+        self.themes.is_off(rule) || self.left_out.contains(&rule)
     }
 }
 

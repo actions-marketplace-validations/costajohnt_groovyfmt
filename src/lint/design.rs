@@ -8,7 +8,7 @@ use super::ast::{annotations, has_modifier, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{CLASS_SHAPE, CONFUSING_NAMES, Cx, members, name_of, named_types, type_name};
 use super::unused::{index, uses};
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -225,7 +225,7 @@ pub(super) fn compare_to(cx: &Cx, m: Node, v: &mut Vec<Violation>) {
             "CompareToWithoutComparable",
             format!(
                 "sort() and <=> don't use this unless {} implements Comparable",
-                name_of(src, class)
+                quoted(name_of(src, class))
             ),
         ));
     }
@@ -254,7 +254,10 @@ fn shape(cx: &Cx, n: Node, id: Node, v: &mut Vec<Violation>) {
             } else {
                 "ClassNameSameAsSuperclass"
             },
-            format!("{name} extends another {name}, so what the name means depends on the imports"),
+            format!(
+                "{name} extends another {name}, so what the name means depends on the imports",
+                name = quoted(name)
+            ),
         ));
     }
     if n.kind() != "class_declaration" {
@@ -275,7 +278,8 @@ fn shape(cx: &Cx, n: Node, id: Node, v: &mut Vec<Violation>) {
             id,
             "CloneableWithoutClone",
             format!(
-                "{name} is Cloneable but has no clone() of its own; add one, or use @AutoClone"
+                "{name} is Cloneable but has no clone() of its own; add one, or use @AutoClone",
+                name = quoted(name)
             ),
         ));
     }
@@ -288,7 +292,10 @@ fn shape(cx: &Cx, n: Node, id: Node, v: &mut Vec<Violation>) {
         v.push(at(
             id,
             "EmptyClass",
-            format!("{name} has nothing in it; remove it, or finish it"),
+            format!(
+                "{name} has nothing in it; remove it, or finish it",
+                name = quoted(name)
+            ),
         ));
     }
 }
@@ -340,7 +347,10 @@ fn confusing_names(src: &str, n: Node, v: &mut Vec<Violation>) {
                 v.push(at(
                     id,
                     "ConfusingMethodName",
-                    format!("Another closure differs from {name} only in case"),
+                    format!(
+                        "Another closure differs from {name} only in case",
+                        name = quoted(name)
+                    ),
                 ));
             }
         }
@@ -368,13 +378,16 @@ fn confusing_names(src: &str, n: Node, v: &mut Vec<Violation>) {
         } else if methods.contains(&(lower.clone(), types.clone())) {
             Some("another method".to_string())
         } else {
-            field.map(|f| format!("the field {f}"))
+            field.map(|f| format!("the field {f}", f = quoted(f)))
         };
         if let Some(what) = what {
             v.push(at(
                 m.child_by_field_name("name").unwrap_or(*m),
                 "ConfusingMethodName",
-                format!("{name} is easily taken for {what} of nearly the same name"),
+                format!(
+                    "{name} is easily taken for {what} of nearly the same name",
+                    name = quoted(name)
+                ),
             ));
         }
         methods.insert((lower, types));
@@ -401,7 +414,10 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             id,
             "BuilderMethodWithSideEffects",
-            format!("{name} reads as if it returned what it makes, but it is void"),
+            format!(
+                "{name} reads as if it returned what it makes, but it is void",
+                name = quoted(name)
+            ),
         ));
     }
     if super::is_empty_block(n.child_by_field_name("body"))
@@ -413,7 +429,10 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             id,
             "EmptyMethod",
-            format!("{name} does nothing; say why in a comment, or remove it"),
+            format!(
+                "{name} does nothing; say why in a comment, or remove it",
+                name = quoted(name)
+            ),
         ));
     }
 }
@@ -491,7 +510,8 @@ pub(super) fn unused_parameters(
                 parameter_rule(p.method),
                 format!(
                     "{} never uses its parameter {name}; remove it, or use it",
-                    name_of(src, p.method)
+                    quoted(name_of(src, p.method)),
+                    name = quoted(name)
                 ),
             ));
         }
@@ -514,7 +534,10 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             n,
             "AssignmentToStaticFieldFromInstanceMethod",
-            format!("{name} is static, so this changes it for every object and thread"),
+            format!(
+                "{name} is static, so this changes it for every object and thread",
+                name = quoted(name)
+            ),
         ));
     }
 }

@@ -3,7 +3,7 @@
 use super::super::ast::{
     Lazy, is_comment, is_jump, next_statement, prev_statement, same_frame, unparen,
 };
-use super::super::{Violation, at};
+use super::super::{Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -134,8 +134,7 @@ pub(super) fn missing_new(src: &str, n: Node, v: &mut Vec<Violation>) {
             "MissingNewInThrowStatement",
             format!(
                 "This throw is missing `new`: it calls a method named {} (or throws the class itself) instead of creating the exception; write `throw new {0}(...)`",
-                text(f, src)
-            ),
+                quoted(text(f, src))),
         ));
     }
 }
@@ -177,7 +176,10 @@ pub(super) fn exception_not_thrown(src: &str, tree: &Lazy, n: Node, v: &mut Vec<
     v.push(at(
         e,
         "ExceptionNotThrown",
-        format!("This creates a {simple} and drops it; did you mean `throw new {simple}(...)`?"),
+        format!(
+            "This creates a {simple} and drops it; did you mean `throw new {simple}(...)`?",
+            simple = quoted(simple)
+        ),
     ));
 }
 

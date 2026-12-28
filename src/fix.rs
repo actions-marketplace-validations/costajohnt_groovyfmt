@@ -62,7 +62,8 @@ const OTHER_KINDS: &[(&str, &str, &str)] = &[
 /// in the baseline) accepts; it is also given the text the violation is in. `compile` is
 /// the config's `gradle_compile_replacement`, which makes `compile` dependencies fixable.
 /// `cx` gives the Gradle files around a build script (`Projects::gradle_context`); every
-/// rule is checked, without Spock bases from the project.
+/// rule is checked, without Spock bases from the project, but for those without a fix that
+/// a pattern or a list of names in the config is for, and those on sizes and texts.
 pub fn fix(
     path: &Path,
     src: &str,
@@ -70,6 +71,10 @@ pub fn fix(
     cx: &Context,
     wanted: impl Fn(&Violation, &str) -> bool,
 ) -> Fix {
+    // one budget for the patterns in the config, however many lints this takes
+    let _fixing = crate::lint::fixing();
+    let needed = crate::lint::for_fixing(cx);
+    let cx = &cx.for_fixing(&needed);
     let mut text = src.to_string();
     let mut fixed = Vec::new();
     // why a fix was dropped, reported when no other fix is made
@@ -523,6 +528,62 @@ mod tests {
         match fixed(src) {
             Fix::Fixed(t, _) => t,
             other => panic!("{src:?}: {other:?}"),
+        }
+    }
+
+    /// What `--lint --fix` does: lint, fix, and lint the result.
+    fn as_main_does(src: &str, cfg: &str) -> (Fix, usize, usize) {
+        let cfg = crate::config::Config::parse(cfg).unwrap();
+        let projects = crate::lint::Projects::new(None);
+        let (path, done) = (Path::new("A.groovy"), crate::lint::work_done);
+        let lint = |src: &str| {
+            let before = done();
+            crate::lint::run(path, path, src, &cfg, &projects).unwrap();
+            done() - before
+        };
+        let (start, once) = (done(), lint(src));
+        let cx = projects.gradle_context().for_config(&cfg);
+        let fixed = fix(path, src, None, &cx, |v, _| cfg.rule_enabled(v.rule));
+        if let Fix::Fixed(out, _) = &fixed {
+            lint(out);
+        }
+        (fixed, once, done() - start)
+    }
+
+    #[test]
+    fn fixing_does_not_pay_for_patterns_in_each_lint() {
+        // a fix that is refused, one that exposes another, and one for each of many rounds
+        let src = "FOO;\nbar()\na = 1;;\n".to_string() + &"a = 1\n".repeat(300);
+        let long = "x".repeat(300);
+        let filter = |what: &str| format!("{{ {what} = 'A,{long}' }}");
+        for rules in [
+            "IllegalRegex = { regex = '(?s)(a.*?){9}z|a' }".to_string(),
+            "IllegalRegex = [{ regex = 'a[^b]*b|a' }, { regex = '[^b]a' }]".into(),
+            "VariableName = { regex = '(?s)(?:.?){300}' }\nMethodName = { regex = 'x{200}|.*' }".into(),
+            "EmptyCatchBlock = { ignoreRegex = 'x{900}' }\nUnusedVariable = { ignoreVariableNames = '*a*b' }".into(),
+            format!("UnusedImport = {}", filter("applyToClassNames")),
+        ] {
+            let more = "try { f() } catch (e) { }\ndef xyz = 1\n";
+            for semicolon in [filter("applyToClassNames"), filter("doNotApplyToFileNames")] {
+                let cfg = format!("[lint]\n{rules}\nUnnecessarySemicolon = {semicolon}\n");
+                let (fixed, once, all) = as_main_does(&(src.clone() + more), &cfg);
+                assert!(matches!(fixed, Fix::Fixed(..)), "{cfg}: {fixed:?}");
+                // two lints, and the filters of the rules with a fix once more
+                assert!(once > 300 && all <= once * 3 + 100, "{rules}: {once} {all}");
+                if rules.starts_with("Illegal") {
+                    assert!(all <= once * 2 + once / 10, "{rules}: {once} {all}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_filter_too_long_to_ask_leaves_the_code_alone() {
+        let long = format!("{}A", "x*,".repeat(200_000_000 / 3 / 40));
+        for option in ["applyToClassNames", "doNotApplyToClassNames"] {
+            let cfg = format!("[lint]\nUnnecessarySemicolon = {{ {option} = '{long}' }}\n");
+            let src = format!("class {} {{ int a; }}\n", "x".repeat(250));
+            assert_eq!(as_main_does(&src, &cfg).0, Fix::Nothing);
         }
     }
 

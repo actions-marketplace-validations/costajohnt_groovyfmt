@@ -197,8 +197,12 @@ pub(crate) use general::{
 };
 pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
 pub(crate) use jenkins::library_step;
+#[cfg(test)]
+pub(crate) use pattern::done as work_done;
+pub(crate) use pattern::fixing;
+pub use pattern::refused;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Violation {
     pub line: usize, // 1-based
     pub col: usize,  // 1-based, in characters
@@ -264,7 +268,29 @@ pub fn lint_opt_in(
     let mut vs = lint_with(path, src, base)?;
     opt_in_fixes(&mut vs, src, compile);
     base.options.scope(path, src, &mut vs);
+    // whatever the config and the file say of the rule's reports: a run that misses some must
+    // not look like one that found none
+    let cut = pattern::cut().into_iter().map(|rule| Violation {
+        line: 1,
+        col: 1,
+        end_line: 1,
+        end_col: 1,
+        rule,
+        message: "the patterns for this file take too much work, so this rule may miss places here or report too many".into(),
+        fix: None,
+        span: 0..0,
+        owner: None,
+    });
+    vs.splice(0..0, cut);
     Ok(vs)
+}
+
+/// The settings that fixing a file needs of `cx`, and the rules it can do without.
+pub(crate) fn for_fixing(cx: &Context) -> (options::Options, Vec<&'static str>) {
+    let fixes = |rule: &str| {
+        PARTLY_FIXABLE.contains(&rule) || RULES.iter().any(|r| r.name == rule && r.fixable)
+    };
+    cx.options.for_fixing(fixes)
 }
 
 /// Whether `rule` measures the file or looks at its text, so that a fix of another rule's
@@ -319,6 +345,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if tree.root_node().has_error() {
         return Err("parse error");
     }
+    pattern::start();
     // every node in preorder, and what `kinds` says of each
     let (mut nodes, mut about) = (Vec::new(), Vec::new());
     let table = kinds();
@@ -1132,6 +1159,56 @@ mod tests {
         }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
         assert_eq!(emitted, all);
+    }
+
+    /// Every report has its own copy of its message, so a message that quoted a long name in
+    /// full would take that much memory for each report.
+    #[test]
+    fn messages_cut_long_names() {
+        let long = "x".repeat(2_000);
+        let mut found = std::collections::BTreeSet::new();
+        for r in RULES {
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
+            let words: HashSet<&str> = r
+                .bad
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|w| w.starts_with(|c: char| c.is_alphabetic()))
+                .collect();
+            let path = match &r.name[..r.name.len().min(6)] {
+                "Jenkin" => "Jenkinsfile",
+                "Gradle" => "build.gradle",
+                _ => "Example.groovy",
+            };
+            for w in words {
+                for name in [format!("{w}{long}"), format!("{long}{w}")] {
+                    let src = replace_word(r.bad, w, &name);
+                    for v in lint_opt_in(Path::new(path), &src, None, &cx).unwrap_or_default() {
+                        // the string's own text, which no other report has
+                        if v.message.len() > 1_000 && v.rule != "UnnecessaryGString" {
+                            let start: String = v.message.chars().take(150).collect();
+                            found.insert(format!("{} for {w}: {start}", v.rule));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// `src` with `to` for each whole word `w`.
+    fn replace_word(src: &str, w: &str, to: &str) -> String {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let mut out = String::new();
+        let mut end = 0;
+        for (i, _) in src.match_indices(w) {
+            if !src[..i].ends_with(part) && !src[i + w.len()..].starts_with(part) {
+                out.push_str(&src[end..i]);
+                out.push_str(to);
+                end = i + w.len();
+            }
+        }
+        out + &src[end..]
     }
 
     #[test]

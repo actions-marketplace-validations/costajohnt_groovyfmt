@@ -19,6 +19,7 @@ How it treats documents:
 - `--config` and `--indent` apply as on the command line.
 - Only `file:` documents are served, so an unsaved buffer with no path gets nothing.
 - It never writes a file. The edits go back to the client, which applies them.
+- A change is linted once, for the diagnostics and the fixes offered, and not at all when a newer change is already waiting. A request for the fixes is then answered with "content modified". A config whose [patterns](lint.md#what-a-project-rules-out) take seconds delays the diagnostics, and any request after the change, by that long.
 - It honors the config's lint [baseline](lint.md#baseline).
 
 It is a formatter and linter server first. There is no completion or rename, and nothing covers classes, fields, variables or other methods.

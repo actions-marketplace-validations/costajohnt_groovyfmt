@@ -18,6 +18,7 @@
 ### Changed
 
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
+- The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
 
 ### Fixed
 

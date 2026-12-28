@@ -11,7 +11,7 @@ use super::themes::{
     Cx, Field, OBJECT_FIELDS, arguments, block_statements, called, is_static, members, name_of,
     named_types, type_name,
 };
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use std::collections::HashMap;
 use tree_sitter::Node;
@@ -353,7 +353,7 @@ pub(super) fn double_checked(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             a,
             "DoubleCheckedLocking",
-            format!("Another thread can see {x} set before its object is fully built; make {x} volatile, or use @Lazy volatile"),
+            format!("Another thread can see {x} set before its object is fully built; make {x} volatile, or use @Lazy volatile", x = quoted(x)),
         ));
     }
 }
@@ -563,7 +563,7 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 n,
                 rule,
-                format!("{name} isn't safe for threads to share, and a static field is shared; use java.time, or make one for each use"),
+                format!("{name} isn't safe for threads to share, and a static field is shared; use java.time, or make one for each use", name = quoted(name)),
             ));
         }
     }
@@ -578,7 +578,8 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             n.child_by_field_name("name").unwrap_or(n),
             "SynchronizedMethod",
             format!(
-                "{name} locks the object itself, which other code can lock too; use a private lock"
+                "{name} locks the object itself, which other code can lock too; use a private lock",
+                name = quoted(name)
             ),
         ));
     }
@@ -681,19 +682,22 @@ pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         v.push(at(
             n,
             "SynchronizedOnReentrantLock",
-            format!("synchronized doesn't take the lock {name}; call {name}.lock() and unlock()"),
+            format!(
+                "synchronized doesn't take the lock {name}; call {name}.lock() and unlock()",
+                name = quoted(name)
+            ),
         ));
     } else if cx.is_jdk(&t, "java.lang", "String") {
         v.push(at(
             n,
             "SynchronizedOnString",
-            format!("Equal string constants are one object, so other code can hold the lock {name}; lock an Object"),
+            format!("Equal string constants are one object, so other code can hold the lock {name}; lock an Object", name = quoted(name)),
         ));
     } else if BOXED.iter().any(|b| cx.is_jdk(&t, "java.lang", b)) {
         v.push(at(
             n,
             "SynchronizedOnBoxedPrimitive",
-            format!("Equal {t} values can be one object, so other code can hold the lock {name}; lock an Object"),
+            format!("Equal {t} values can be one object, so other code can hold the lock {name}; lock an Object", name = quoted(name)),
         ));
     }
 }
@@ -834,7 +838,8 @@ pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                     rule,
                     format!(
                         "{} isn't {how} but {} is, so the lock protects neither",
-                        without.name, with.name
+                        quoted(without.name),
+                        quoted(with.name)
                     ),
                 ));
             }
@@ -857,7 +862,7 @@ pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 id(alone.method),
                 "InconsistentPropertySynchronization",
-                format!("{} is synchronized but the {other}{property} Groovy generates isn't, so the lock protects neither", alone.name),
+                format!("{} is synchronized but the {other}{property} Groovy generates isn't, so the lock protects neither", quoted(alone.name), property = quoted(&property)),
             ));
         }
     }
