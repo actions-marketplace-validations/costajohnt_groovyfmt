@@ -189,18 +189,26 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
 TrailingComma = true
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = true
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = "info"
+WhileStatementBraces = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (164):
+# Enabled in the source, no groovyfmt equivalent yet (155):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
-#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
-#   ChainedTest, CloseWithoutCloseable, ClosureAsLastMethodParameter, CompileStatic,
-#   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
-#   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
-#   CrapMetric, DirectConnectionManagement, DuplicateListLiteral, DuplicateMapLiteral,
-#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
-#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
+#   CloseWithoutCloseable, ClosureAsLastMethodParameter, CompileStatic, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, CrapMetric,
+#   DirectConnectionManagement, DuplicateListLiteral, DuplicateMapLiteral,
+#   DuplicateNumberLiteral, DuplicateStringLiteral, EmptyMethodInAbstractClass,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -209,11 +217,10 @@ TrailingComma = true
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
 #   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
-#   ForStatementBraces, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
-#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
-#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
-#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
-#   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
+#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
+#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
+#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
+#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
 #   IfStatementCouldBeTernary, ImplementationAsType, ImplicitClosureParameter,
 #   ImplicitReturnStatement, Instanceof, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
@@ -246,8 +253,7 @@ TrailingComma = true
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField,
-#   WhileStatementBraces
+#   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass
