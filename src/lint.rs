@@ -109,6 +109,7 @@ const PARTS: &[&[Rule]] = &[
     junit::RULES,
     layout::RULES,
     braces::RULES,
+    conventions::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -157,6 +158,7 @@ mod basic;
 mod braces;
 mod calls;
 mod concurrency;
+mod conventions;
 mod design;
 mod elsewhere;
 mod exceptions;
@@ -236,8 +238,18 @@ pub(crate) fn is_layout(rule: &str) -> bool {
 /// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
 /// places in it, for the rules whose fix keeps the code it goes around.
 pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
-    let _ = src;
-    braces::adds_braces(rule).then(|| (Vec::new(), braces::added(&e.with)))
+    if braces::adds_braces(rule) {
+        return Some((Vec::new(), braces::added(&e.with)));
+    }
+    conventions::rewritten(rule, src, e)
+}
+
+/// A name as a message quotes it: a long one without its end.
+fn shortened(name: &str) -> String {
+    match name.char_indices().nth(60) {
+        Some((at, _)) => format!("`{}...`", &name[..at]),
+        None => format!("`{name}`"),
+    }
 }
 
 type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
@@ -386,6 +398,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         if base.themes.any(themes::BRACES) {
             braces::check(base.options, &lines, &about, &mut v);
         }
+    }
+    if base.themes.any(themes::CONVENTIONS) {
+        conventions::check(path, src, base.options, &nodes, &about, &mut v);
     }
     themes::check(
         path,
