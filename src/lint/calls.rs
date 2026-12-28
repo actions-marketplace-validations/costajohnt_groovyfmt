@@ -5,7 +5,7 @@
 //! otherwise the function's comment says so.
 
 use super::ast::{is_path, operator, unparen};
-use super::themes::{ASSIGNMENTS, Cx, arguments, type_name};
+use super::themes::{ASSIGNMENTS, Cx, arguments, block_statements, type_name};
 use super::{Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal};
 use crate::text;
 use tree_sitter::Node;
@@ -32,9 +32,9 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "CollectAllIsDeprecated",
-        default: true,
-        description: "`xs.collectAll { }`",
-        why: "Groovy 1.8.1 renamed it to `collectNested`, and Groovy 4 no longer has it.",
+        default: false,
+        description: "`xs.collectAll { }`, in a file with no `collectAll` of its own",
+        why: "Groovy 1.8.1 renamed it to `collectNested`, and Groovy 4 no longer has it. `xs` may also be of a class with a `collectAll` of its own, so the rule is off by default.",
         bad: "def lengths = [['a'], ['bc']].collectAll { it.size() }",
         good: "def lengths = [['a'], ['bc']].collectNested { it.size() }",
         fixable: false,
@@ -141,7 +141,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ParameterAssignmentInFilterClosure",
         default: true,
-        description: "`=` on the parameter, or a property of it, in the closure of `find`, `findAll`, `any`, `every`, `grep` and the like",
+        description: "`=` on the parameter, or a property of it, as the answer of the closure of `find`, `findAll`, `any`, `every`, `grep` and the like: its last statement, or in a `return`",
         why: "`==` was meant: `=` changes the element, and the closure's answer is the assigned value.",
         bad: "def admins = users.findAll { it.role = 'admin' }",
         good: "def admins = users.findAll { it.role == 'admin' }",
@@ -168,7 +168,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnnecessaryCollectionCall",
         default: true,
-        description: "`xs.containsAll(xs)` or `xs.retainAll(xs)`",
+        description: "`xs.containsAll(xs)` or `xs.retainAll(xs)`, outside test files",
         why: "A collection contains all of itself, so the call does nothing. Another variable was meant.",
         bad: "assert names.containsAll(names)",
         good: "assert names.containsAll(expected)",
@@ -186,7 +186,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnusedArray",
         default: true,
-        description: "a new array as a statement, not the last of its block",
+        description: "a new array of a fixed size, or of values that call nothing, as a statement that isn't the last of its block",
         why: "Nothing can use the array: an assignment or a `return` is missing.",
         bad: "def f() {\n    new String[3]\n    println 'done'\n}",
         good: "def f() {\n    def names = new String[3]\n    println names.length\n}",
@@ -242,10 +242,16 @@ pub(super) fn call<'t>(
             "ClassForName",
             "Class.forName looks only in the caller's class loader; use ClassLoader.loadClass",
         ),
-        "collectAll" if object.is_some() && matches!(arguments(n).len(), 1 | 2) => push(
-            "CollectAllIsDeprecated",
-            "Groovy 4 has no collectAll; use collectNested",
-        ),
+        "collectAll"
+            if object.is_some()
+                && matches!(arguments(n)[..], [c] | [_, c] if c.kind() == "closure")
+                && !cx.has_method(name) =>
+        {
+            push(
+                "CollectAllIsDeprecated",
+                "Groovy 4 has no collectAll; use collectNested",
+            )
+        }
         "gc" | "runFinalization" if arguments(n).is_empty() => {
             let runtime = object.is_some_and(|o| {
                 matches!(text(o, cx.src), "Runtime.runtime" | "Runtime.getRuntime()")
@@ -262,6 +268,8 @@ pub(super) fn call<'t>(
             if let ([a], Some(o)) = (&arguments(n)[..], object)
                 && is_path(o)
                 && text(o, cx.src) == text(*a, cx.src)
+                // which may be of a collection of its own
+                && !cx.in_test_file()
             {
                 push(
                     "UnnecessaryCollectionCall",
@@ -272,6 +280,10 @@ pub(super) fn call<'t>(
         _ if filters(name) => {
             if let Some(c) = arguments(n).pop().filter(|c| c.kind() == "closure") {
                 cx.mark_filter(c);
+                let last = block_statements(c).pop();
+                if let Some(a) = last.filter(|s| s.kind() == "expression_statement") {
+                    cx.mark(a.named_child(0).unwrap_or(a));
+                }
             }
         }
         _ => {}
@@ -359,7 +371,14 @@ fn discarded(cx: &Cx, n: Node) -> bool {
         .next();
     !rest.is_empty()
         && !rest.starts_with('}')
-        && !matches!(word, Some("case" | "default" | "else"))
+        // `break` ends a `case`, whose last value a `switch` returns
+        && !matches!(word, Some("case" | "default" | "else" | "break"))
+        // a label, such as Spock's `then:`, ends a block too
+        && !word.is_some_and(|w| {
+            let after = rest[w.len()..].trim_start_matches([' ', '\t']);
+            !w.is_empty() && after.starts_with(':') && !after.starts_with("::")
+        })
+        && !rest.starts_with("@interface")
         // a script's last statement, before its methods
         && cx.node_after(next).is_none_or(|d| {
             d.start_byte() != next
@@ -387,15 +406,34 @@ fn skip_blank(src: &str, mut i: usize) -> usize {
     }
 }
 
-/// UnusedArray.
+/// UnusedArray. Not one that can fail or do something, `new int[n]` or `new int[]{f()}`: a
+/// test may want just that.
 pub(super) fn array(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if discarded(cx, n) {
+    if discarded(cx, n) && !has_effects(n) {
         v.push(at(
             n,
             "UnusedArray",
             "Nothing uses this array; is an assignment or a return missing?".into(),
         ));
     }
+}
+
+fn has_effects(array: Node) -> bool {
+    let mut found = false;
+    crate::preorder(array, |x| {
+        found |= match x.kind() {
+            "dimension_expression" => {
+                let mut c = x.walk();
+                // up to six digits, which any heap has room for
+                !x.named_children(&mut c)
+                    .all(|d| d.kind() == "number_literal" && d.byte_range().len() < 7)
+            }
+            "method_invocation" | "command_chain" | "object_creation_expression" => true,
+            _ => false,
+        };
+        !found
+    });
+    found
 }
 
 /// The rules on `=`: UnnecessarySelfAssignment, ParameterAssignmentInFilterClosure and
@@ -410,7 +448,14 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if cx.on.any(ASSIGNMENTS) {
         assigned(cx, n, l, r, v);
     }
-    if !cx.in_filter() {
+    // the closure's answer: its last statement, or in a `return`
+    let returned = || {
+        let before = cx.src[..n.start_byte()].trim_end();
+        before
+            .strip_suffix("return")
+            .is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c)))
+    };
+    if !cx.in_filter() || !(cx.is_marked(n) || returned()) {
         return;
     }
     // the variable whose property this sets
@@ -424,13 +469,33 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         };
         root = o;
     }
-    if root.kind() == "identifier" && cx.filter_parameter(text(root, cx.src)) {
+    if root.kind() == "identifier" && cx.filter_parameter(text(root, cx.src)) && !depends_on(cx, r)
+    {
         v.push(at(
             n,
             "ParameterAssignmentInFilterClosure",
             "This sets the value instead of comparing it; was == meant?".into(),
         ));
     }
+}
+
+/// Whether a value assigned in a filter may differ from element to element, so that the
+/// filter can work by it: `{ it.ok = check(it) }`. `{ it.name = 'a' && it.b }` can't be meant.
+fn depends_on(cx: &Cx, value: Node) -> bool {
+    let mut x = unparen(value);
+    let mut first = false;
+    while x.kind() == "binary_expression" && matches!(operator(x), "&&" | "||") {
+        let Some(l) = x.child_by_field_name("left") else {
+            return true;
+        };
+        x = unparen(l);
+        first = true;
+    }
+    if is_literal(x) && !has_interpolation(x) {
+        return false;
+    }
+    let root = text(x, cx.src).split('.').next().unwrap_or("").trim();
+    first || !is_path(x) || cx.filter_parameter(root)
 }
 
 /// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.
@@ -522,11 +587,12 @@ pub(super) fn unary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 /// LongLiteralWithLowerCaseL. CodeNarc looks only at a literal at the end of a line.
 pub(super) fn number(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if text(n, cx.src).ends_with('l') {
+    if let Some(digits) = text(n, cx.src).strip_suffix('l') {
         v.push(Violation {
+            // the whole literal: `--fix` compares the tokens outside an edit
             fix: Some(Edit {
-                range: n.end_byte() - 1..n.end_byte(),
-                with: "L".into(),
+                range: n.byte_range(),
+                with: format!("{digits}L"),
             }),
             ..at(
                 n,
@@ -662,6 +728,22 @@ mod tests {
     }
 
     #[test]
+    fn a_collection_with_itself() {
+        let src = "assert xs.containsAll(xs)\n";
+        let rule = "UnnecessaryCollectionCall";
+        assert_eq!(lines(src, rule), [1]);
+        assert_eq!(lines_in("MyListTest.groovy", src, rule), []);
+    }
+
+    #[test]
+    fn collect_all_of_the_file_itself() {
+        let found = |src: &str| lines(src, "CollectAllIsDeprecated");
+        assert_eq!(found("xs.collectAll(names)\n"), []);
+        let class = "class A { int collectAll(Closure c) { 1 } }\n";
+        assert_eq!(found(&format!("{class}new A().collectAll {{ it }}\n")), []);
+    }
+
+    #[test]
     fn windows_paths() {
         let src = "new File('a\\\\b')\nnew File(\"C:\\\\a$b\")\nnew File('a/b')\nnew File(d, 'a\\\\b')\nnew File(/C:\\a/)\nf('a\\\\b')\nnew File(\"a/$b\\\\c\")\nnew File('C:/a')\nnew File('a\\tb')\n";
         assert_eq!(
@@ -677,8 +759,41 @@ mod tests {
         assert_eq!(lines(src, "UnnecessarySelfAssignment"), vec![1, 2]);
         assert_eq!(
             lines(src, "ParameterAssignmentInFilterClosure"),
-            vec![6, 7, 8, 12, 15]
+            vec![6, 7, 8, 15]
         );
+        let found = |closure: &str| {
+            let src = format!("def r = xs.find {closure}\n");
+            lines(&src, "ParameterAssignmentInFilterClosure").len()
+        };
+        for closure in [
+            "{ it.a = 'b' }",
+            "{ x -> f(x); x.a = 'b' // c\n }",
+            "{ if (it.b) return it.a = 1; false }",
+            "{ it.owner = owner }",
+            "{ it.@a = 'b' && it.c == d }",
+        ] {
+            assert_eq!(found(closure), 1, "{closure}");
+        }
+        for closure in [
+            // the answer is another
+            "{ it = it.role; it == 'admin' }",
+            "{ u -> u.seen = true; u.role == 'admin' }",
+            "{ u -> if (!u.role) { u.role = 'none' }; u.role == 'admin' }",
+            "{ u -> (u.match = u.role =~ /x/) && u.match.find() }",
+            "{ u -> u.xs.each { u.a = 1 } }",
+            "{ u -> u.xs.each { return u.a = 1 } }",
+            // it depends on the element
+            "{ it.ok = check(it) }",
+            "{ it.big = it.size > 3 }",
+            "{ it.copy = it.name }",
+            "{ it.label = \"$it.name\" }",
+            "{ it.ok = enabled && it.ready }",
+            // not the closure's parameter
+            "{ x -> it.a = 1 }",
+            "{ -> it.a = 1 }",
+        ] {
+            assert_eq!(found(closure), 0, "{closure}");
+        }
     }
 
     #[test]
@@ -699,7 +814,7 @@ mod tests {
         assert_eq!(lines(src, "GStringExpressionWithinString"), vec![6, 7, 11]);
         let v = lint("x = 1l + 2\n").unwrap();
         let fix = v[0].fix.clone().unwrap();
-        assert_eq!((fix.range, fix.with.as_str()), (5..6, "L"));
+        assert_eq!((fix.range, fix.with.as_str()), (4..6, "1L"));
     }
 
     #[test]
@@ -721,6 +836,33 @@ mod tests {
         assert_eq!(lines_in("ATest.groovy", src, "UnusedObject"), vec![]);
         // a script's last statement, before its methods
         assert_eq!(lines("new A()\ndef f() { 1 }\n", "UnusedObject"), vec![]);
+        for (src, at) in [
+            ("def f() {\n  new int[3]\n  g()\n}\n", vec![2]),
+            ("def f() {\n  new int[]{1, a}\n  g()\n}\n", vec![2]),
+            ("new int[3]\nbreaks()\n", vec![1]),
+            ("new int[3]\na ? b : c\n", vec![1]),
+            // what a `switch` returns
+            (
+                "def f(n) {\n  switch (n) {\n    case 0:\n      new String[0]\n      break\n    default:\n      new String[1]\n  }\n}\n",
+                vec![],
+            ),
+            // the last of a Spock block, and of a script
+            (
+                "def f() {\n  when:\n  new int[1]\n  then:\n  thrown(A)\n}\n",
+                vec![],
+            ),
+            ("new int[1]\n@interface A { }\n", vec![]),
+            // it may be there to fail, or to call something
+            (
+                "def f() {\n  try {\n    new int[n]\n    g()\n  } catch (e) { }\n}\n",
+                vec![],
+            ),
+            ("new int[-1]\nfail()\n", vec![]),
+            ("new byte[2147483647]\nfail()\n", vec![]),
+            ("new int[]{f()}\ng()\n", vec![]),
+        ] {
+            assert_eq!(lines(src, "UnusedArray"), at, "{src}");
+        }
     }
 
     #[test]

@@ -62,9 +62,9 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "CompareToWithoutComparable",
-        default: true,
+        default: false,
         description: "a class with an `int compareTo(x)` that extends and implements nothing",
-        why: "Sorting, `<=>`, `<` and sorted collections use `compareTo` only on a `Comparable`.",
+        why: "Sorting, `<=>`, `<` and sorted collections use `compareTo` only on a `Comparable`. Code that calls `compareTo` itself works without, so the rule is off by default.",
         bad: "class Version {\n    int number\n    int compareTo(Version other) { number <=> other.number }\n}",
         good: "class Version implements Comparable<Version> {\n    int number\n    int compareTo(Version other) { number <=> other.number }\n}",
         fixable: false,
@@ -99,9 +99,9 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "GroovyLangImmutable",
         default: true,
-        description: "`@groovy.lang.Immutable`, or `@Immutable` without an import that could bring in another",
+        description: "`@groovy.lang.Immutable`, by its full name or an import",
         why: "Groovy 2.0 removed the annotation: `groovy.transform.Immutable` took its place in 1.8, and needs an import.",
-        bad: "@Immutable\nclass Point {\n    int x, y\n}",
+        bad: "import groovy.lang.Immutable\n\n@Immutable\nclass Point {\n    int x, y\n}",
         good: "import groovy.transform.Immutable\n\n@Immutable\nclass Point {\n    int x, y\n}",
         fixable: false,
     },
@@ -191,7 +191,7 @@ pub(super) fn compare_to(cx: &Cx, m: Node, v: &mut Vec<Violation>) {
             m.child_by_field_name("name").unwrap_or(m),
             "CompareToWithoutComparable",
             format!(
-                "Nothing calls this unless {} implements Comparable",
+                "sort() and <=> don't use this unless {} implements Comparable",
                 name_of(src, class)
             ),
         ));
@@ -260,25 +260,17 @@ fn shape(cx: &Cx, n: Node, id: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// GroovyLangImmutable. An `@Immutable` that any star import, or an import of the name,
-/// may bring in is left alone.
+/// GroovyLangImmutable, by its full name or an import. An `@Immutable` without one is the
+/// project's own if the code compiles, as no Groovy since 2.0 has it.
 fn immutable(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let mut c = n.walk();
     for a in n.children(&mut c).filter(|a| a.kind() == "annotation") {
         let Some(name) = a.child_by_field_name("name").map(|x| text(x, cx.src)) else {
             continue;
         };
+        const OLD: &str = "groovy.lang.Immutable";
         // under its own name, or one an import gives it
-        if name.rsplit('.').next() != Some("Immutable") && !cx.imports_immutable() {
-            continue;
-        }
-        let old = match cx.imported_as(name) {
-            Some(full) => full == "groovy.lang.Immutable",
-            None => {
-                name == "groovy.lang.Immutable" || (name == "Immutable" && !cx.imports_a_package())
-            }
-        };
-        if old {
+        if name == OLD || (cx.imports_immutable() && cx.imported_as(name) == Some(OLD)) {
             v.push(at(
                 a,
                 "GroovyLangImmutable",
@@ -471,13 +463,10 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     else {
         return;
     };
-    let Some(method) = cx
+    let in_method = cx
         .declaration()
-        .filter(|m| m.kind() == "method_declaration" && !has_modifier(*m, "static"))
-    else {
-        return;
-    };
-    if cx.field(name).is_some_and(|f| has_modifier(f, "static")) && !cx.declares(method, name) {
+        .is_some_and(|m| m.kind() == "method_declaration" && !has_modifier(m, "static"));
+    if in_method && cx.field(name).is_some_and(|f| f.is_static) {
         v.push(at(
             n,
             "AssignmentToStaticFieldFromInstanceMethod",
@@ -644,7 +633,12 @@ mod tests {
     #[test]
     fn immutable() {
         let f = |src: &str| lines(src, "GroovyLangImmutable").len();
-        assert_eq!(f("@Immutable class A { }\n"), 1);
+        // the project's own, or it wouldn't compile
+        assert_eq!(f("@Immutable class A { }\n"), 0);
+        assert_eq!(
+            f("package x\n@interface Immutable { }\n@Immutable class A { }\n"),
+            0
+        );
         assert_eq!(f("@groovy.lang.Immutable class A { }\n"), 1);
         assert_eq!(f("import groovy.lang.Immutable as I\n@I class A { }\n"), 1);
         assert_eq!(

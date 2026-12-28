@@ -184,7 +184,7 @@ require("conform").setup({
 
 ## Linting through stdin
 
-`groovyfmt --lint --stdin --stdin-filepath <path>` reports the violations in stdin, as `groovyfmt --lint <path>` would if the file held that text: with that path's config and baseline, in any [output format](output-formats.md), and with the same exit status. The file need not exist, and nothing is written.
+`groovyfmt --lint --stdin --stdin-filepath <path>` reports the violations in stdin, as `groovyfmt --lint <path>` would if the file held that text: with that path's config and baseline, in any [output format](output-formats.md), and with the same exit status, except under `--strict`: for a path that `exclude` matches it is 0 here, and 1 for `groovyfmt --lint --strict <path>`, which then finds no file. The file need not exist, and nothing is written.
 
 ```console
 $ groovyfmt --lint --stdin --stdin-filepath app/build.gradle < buffer

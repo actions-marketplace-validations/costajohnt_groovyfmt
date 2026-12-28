@@ -3,7 +3,7 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{has_modifier, operator};
+use super::ast::{annotations, has_modifier, operator};
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
     logging, security, serialization,
@@ -166,10 +166,17 @@ const NEED_MORE: On = On(RETURNS.0
     ])
     .0);
 
-/// Rules CodeNarc doesn't run on `*Test.groovy`, `*Spec.groovy` and the like, and neither
-/// does groovyfmt.
+/// Rules that leave out `*Test.groovy`, `*Spec.groovy` and the like: the ones CodeNarc
+/// doesn't run there, and those whose code is right in a test.
 #[cfg(test)]
-pub(super) const NOT_IN_TESTS: &[&str] = &["FileCreateTempFile", "InsecureRandom", "UnusedObject"];
+pub(super) const NOT_IN_TESTS: &[&str] = &[
+    "FileCreateTempFile",
+    "InsecureRandom",
+    "UnusedObject",
+    "StaticDateFormatField",
+    "StaticSimpleDateFormatField",
+    "UnnecessaryCollectionCall",
+];
 
 /// The node kinds `check` looks at.
 pub(super) const KINDS: &[&str] = &[
@@ -293,18 +300,24 @@ impl<'t> Scope<'t> {
 #[derive(Default)]
 struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
-    imports_a_package: OnceCell<bool>,
     /// Where each `throw` starts, in order.
     throws: OnceCell<Vec<usize>>,
-    /// The fields of each class asked about, by the class's node id.
-    fields: RefCell<HashMap<usize, HashMap<&'t str, Node<'t>>>>,
-    /// The parameters and variables of each method asked about, by its node id.
+    /// Each class asked about, by its node id, and the script.
+    types: RefCell<HashMap<usize, Type<'t>>>,
+    script: OnceCell<Type<'t>>,
+    /// What the file calls `lock()` or the like on.
+    locks: OnceCell<HashSet<&'t str>>,
+    /// The names in the file's `synchronized` blocks and methods.
+    guarded: OnceCell<HashSet<&'t str>>,
+    /// The methods the file declares, and those it calls, by name.
+    methods: OnceCell<HashSet<&'t str>>,
+    called: OnceCell<HashSet<&'t str>>,
+    /// The parameters and variables of each method or other member asked about, by its node
+    /// id.
     locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
-    /// The closures seen so far that a filtering method such as `findAll` calls.
-    filters: RefCell<HashSet<usize>>,
-    /// For each parameter of the closures around the node, from the first one in `filters`
-    /// on, whether its closure is in `filters`; the innermost closure's last.
-    parameters: RefCell<HashMap<&'t str, Vec<bool>>>,
+    /// The closures seen so far that a filtering method such as `findAll` calls, each with
+    /// its parameters.
+    filters: RefCell<HashMap<usize, HashSet<&'t str>>>,
     /// Nodes that a node before them has something to say about, by id (`Cx::mark`).
     marked: RefCell<HashSet<usize>>,
     /// The classes a rule has seen something in, by the rule (`Cx::first`).
@@ -314,31 +327,96 @@ struct File<'t> {
     immutable: OnceCell<bool>,
 }
 
-impl<'t> File<'t> {
-    /// Notes the parameters of a closure that the walk goes into.
-    fn enter(&self, src: &'t str, closure: Node<'t>) {
-        let filters = self.filters.borrow();
-        if filters.is_empty() {
-            return;
+/// A field, with what the rules ask of it: worked out once, as one declaration can be of
+/// many fields.
+#[derive(Clone, Copy)]
+pub(super) struct Field<'t> {
+    pub declaration: Node<'t>,
+    pub of_type: Option<Node<'t>>,
+    pub value: Option<Node<'t>>,
+    pub is_static: bool,
+    pub is_final: bool,
+    pub is_volatile: bool,
+}
+
+/// What `Cx::field` asks of a class, or of a script's own code.
+struct Type<'t> {
+    /// In order.
+    members: Vec<Node<'t>>,
+    fields: HashMap<&'t str, Field<'t>>,
+    /// Whether it extends or implements something, as an anonymous class always does.
+    has_parent: bool,
+}
+
+impl<'t> Type<'t> {
+    fn new(src: &'t str, n: Node<'t>) -> Type<'t> {
+        let mut c = n.walk();
+        let has_parent = !is_type(n.kind())
+            || n.children(&mut c).any(|k| {
+                matches!(
+                    k.kind(),
+                    "superclass" | "super_interfaces" | "extends_interfaces"
+                )
+            });
+        Type::of(src, members(n), has_parent, |m| {
+            m.kind() == "field_declaration"
+        })
+    }
+
+    /// The script that `n` is in, whose fields are the variables marked `@Field`.
+    fn script(src: &'t str, n: Node<'t>) -> Type<'t> {
+        let mut root = n;
+        while let Some(p) = root.parent() {
+            root = p;
         }
-        let filter = filters.contains(&closure.id());
-        let mut all = self.parameters.borrow_mut();
-        for name in closure_parameters(src, closure) {
-            all.entry(name).or_default().push(filter);
+        let mut c = root.walk();
+        let members = root.named_children(&mut c).collect();
+        Type::of(src, members, false, |m| {
+            m.kind().ends_with("_declaration") && annotations(src, *m).contains(&"Field")
+        })
+    }
+
+    fn of(
+        src: &'t str,
+        members: Vec<Node<'t>>,
+        has_parent: bool,
+        is_field: impl Fn(&Node<'t>) -> bool,
+    ) -> Type<'t> {
+        let mut fields = HashMap::new();
+        for m in members.iter().copied().filter(is_field) {
+            let field = Field {
+                declaration: m,
+                of_type: m.child_by_field_name("type"),
+                value: m.child_by_field_name("value"),
+                is_static: is_static(m),
+                is_final: has_modifier(m, "final"),
+                is_volatile: has_modifier(m, "volatile"),
+            };
+            if m.child_by_field_name("name").is_some() {
+                fields.insert(name_of(src, m), field);
+            }
+            let mut c = m.walk();
+            for d in m.named_children(&mut c) {
+                if d.kind() == "variable_declarator" {
+                    let value = d.child_by_field_name("value");
+                    fields.insert(name_of(src, d), Field { value, ..field });
+                }
+            }
+        }
+        Type {
+            members,
+            fields,
+            has_parent,
         }
     }
 
-    /// Drops the parameters of a closure that the walk has left.
-    fn leave(&self, src: &'t str, closure: Node<'t>) {
-        let mut all = self.parameters.borrow_mut();
-        if all.is_empty() {
-            return;
-        }
-        for name in closure_parameters(src, closure) {
-            if let Some(ps) = all.get_mut(name) {
-                ps.pop();
-            }
-        }
+    /// The member that `n` is in.
+    fn member_at(&self, n: Node) -> Option<Node<'t>> {
+        let next = self
+            .members
+            .partition_point(|m| m.start_byte() <= n.start_byte());
+        let m = *self.members[..next].last()?;
+        (n.end_byte() <= m.end_byte()).then_some(m)
     }
 }
 
@@ -533,42 +611,76 @@ impl<'t> Cx<'t, '_> {
         t.strip_suffix(name).and_then(|p| p.strip_suffix('.')) == Some(package)
     }
 
-    /// The declaration of the field or property `name` that the name means where the node
-    /// is, if no local hides it: of the class it is in, or of one around that.
-    pub fn field(&self, name: &str) -> Option<Node<'t>> {
-        let mut all = self.file.fields.borrow_mut();
-        self.classes().find_map(|class| {
-            let fields = all.entry(class.id()).or_insert_with(|| {
-                members(class)
-                    .into_iter()
-                    .filter(|m| m.kind() == "field_declaration")
-                    .flat_map(|m| {
-                        super::unused::declarators(self.src, m)
-                            .into_iter()
-                            .map(move |(name, _)| (name, m))
-                    })
-                    .collect()
-            });
-            fields.get(name).copied()
-        })
+    /// The declaration of the field or property that `name` means where the node is: of the
+    /// class it is in, of one around that, or a script's `@Field`. `None` also when that
+    /// can't be told from the file: when the method or closure declares the name anywhere,
+    /// or a class on the way has a parent, which may have a field of that name. So `None`
+    /// doesn't mean that there is no such field.
+    pub fn field(&self, name: &str) -> Option<Field<'t>> {
+        let at = self.nodes[self.at];
+        for scope in self.around.iter().rev().map(|s| s.node) {
+            let kind = scope.kind();
+            if is_function(kind) && self.declares(scope, name) {
+                return None;
+            }
+            let anonymous =
+                kind == "object_creation_expression" && scope.child_by_field_name("body").is_some();
+            if !is_type(kind) && !anonymous {
+                continue;
+            }
+            let mut all = self.file.types.borrow_mut();
+            let class = all
+                .entry(scope.id())
+                .or_insert_with(|| Type::new(self.src, scope));
+            // a closure that a field is set to, or an initializer; of a class in this one
+            // the scopes were looked at above
+            let member = class.member_at(at).filter(|m| !is_type(m.kind()));
+            if member.is_some_and(|m| self.declares(m, name)) {
+                return None;
+            }
+            if let Some(f) = class.fields.get(name) {
+                return Some(*f);
+            }
+            if class.has_parent {
+                return None;
+            }
+        }
+        if self.classes().next().is_some() {
+            return None; // a class doesn't see the variables of the script it is in
+        }
+        let script = self.file.script.get_or_init(|| Type::script(self.src, at));
+        if script.member_at(at).is_some_and(|m| self.declares(m, name)) {
+            return None;
+        }
+        script.fields.get(name).copied()
     }
 
-    /// Whether `method` has a parameter or variable `name` anywhere in it.
-    pub fn declares(&self, method: Node<'t>, name: &str) -> bool {
+    /// Whether `n` declares a parameter or variable `name` anywhere in it, the methods in it
+    /// left out.
+    fn declares(&self, n: Node<'t>, name: &str) -> bool {
         let mut all = self.file.locals.borrow_mut();
-        let names = all.entry(method.id()).or_insert_with(|| {
+        let names = all.entry(n.id()).or_insert_with(|| {
             let mut names = HashSet::new();
-            crate::preorder(method, |x| {
+            crate::preorder(n, |x| {
                 match x.kind() {
                     "local_variable_declaration" | "multi_assignment_declaration" => {
                         let all = super::unused::declarators(self.src, x);
                         names.extend(all.into_iter().map(|(name, _)| name));
                     }
-                    "formal_parameter" | "closure_parameter" => {
+                    "formal_parameter"
+                    | "closure_parameter"
+                    | "catch_formal_parameter"
+                    | "resource"
+                    | "type_pattern"
+                    | "instanceof_expression" => {
                         names.insert(name_of(self.src, x));
                     }
+                    "for_in_statement" => {
+                        let all = ["variable", "index"].map(|f| x.child_by_field_name(f));
+                        names.extend(all.into_iter().flatten().map(|v| text(v, self.src)));
+                    }
                     // has its own
-                    "method_declaration" if x != method => return false,
+                    "method_declaration" if x != n => return false,
                     _ => {}
                 }
                 true
@@ -579,32 +691,118 @@ impl<'t> Cx<'t, '_> {
     }
 
     /// Notes that a filtering method such as `findAll` calls `closure`.
-    pub fn mark_filter(&self, closure: Node) {
-        self.file.filters.borrow_mut().insert(closure.id());
+    pub fn mark_filter(&self, closure: Node<'t>) {
+        let parameters = closure_parameters(self.src, closure);
+        let mut all = self.file.filters.borrow_mut();
+        all.insert(closure.id(), parameters.into_iter().collect());
     }
 
-    /// Whether a closure `mark_filter` was told of may be around the node.
+    /// Whether the node runs in a closure that `mark_filter` was told of.
     pub fn in_filter(&self) -> bool {
-        !self.file.parameters.borrow().is_empty()
+        let all = self.file.filters.borrow();
+        !all.is_empty() && self.frame().is_some_and(|f| all.contains_key(&f.id()))
     }
 
-    /// Whether `name` is here the parameter of a closure `mark_filter` was told of.
+    /// Whether `name` is a parameter of that closure.
     pub fn filter_parameter(&self, name: &str) -> bool {
-        let all = self.file.parameters.borrow();
-        all.get(name).is_some_and(|ps| ps.last() == Some(&true))
+        let all = self.file.filters.borrow();
+        self.frame()
+            .and_then(|f| all.get(&f.id()))
+            .is_some_and(|ps| ps.contains(name))
+    }
+
+    /// Whether the file calls `name.lock()`, `name.tryLock()` or the like.
+    pub fn taken_as_lock(&self, name: &str) -> bool {
+        let all = self.file.locks.get_or_init(|| {
+            self.calls()
+                .filter(|(_, f)| f.to_ascii_lowercase().contains("lock"))
+                .filter_map(|(o, _)| o.map(|o| text(o, self.src).trim_start_matches("this.")))
+                .collect()
+        });
+        all.contains(name)
+    }
+
+    /// Whether the file calls a method `name` on anything, or refers to one (`x.&name`).
+    pub fn is_called(&self, name: &str) -> bool {
+        let all = self.file.called.get_or_init(|| {
+            let mut all: HashSet<&str> = self.calls().map(|(_, name)| name).collect();
+            // `'a name'()`
+            for n in self
+                .nodes
+                .iter()
+                .filter(|n| n.kind() == "method_invocation")
+            {
+                let f = n.child(0).map_or("", |f| text(f, self.src));
+                if let Some(q) = f.chars().next_back().filter(|c| matches!(c, '\'' | '"')) {
+                    all.extend(f[..f.len() - 1].rsplit(q).next());
+                }
+            }
+            for mark in [".&", "::"] {
+                all.extend(self.src.split(mark).skip(1).filter_map(|s| {
+                    let s = s.trim_start();
+                    s.split(|c: char| !c.is_alphanumeric() && c != '_').next()
+                }));
+            }
+            all
+        });
+        all.contains(name)
+    }
+
+    /// Whether `name` is in a `synchronized` block or method of the file, or in
+    /// `name.clone()`.
+    pub fn is_guarded(&self, name: &str) -> bool {
+        let all = self.file.guarded.get_or_init(|| {
+            let mut all: HashSet<&str> = self
+                .calls()
+                .filter(|(_, f)| *f == "clone")
+                .filter_map(|(o, _)| o.map(|o| text(o, self.src)))
+                .collect();
+            let mut end = 0;
+            for n in self.nodes {
+                let guards = match n.kind() {
+                    "synchronized_statement" => true,
+                    // a method without a type looks like a constructor
+                    "method_declaration" | "constructor_declaration" => {
+                        has_modifier(*n, "synchronized")
+                            || annotations(self.src, *n).iter().any(|a| {
+                                matches!(*a, "Synchronized" | "WithReadLock" | "WithWriteLock")
+                            })
+                    }
+                    _ => false,
+                };
+                // one in another adds nothing
+                if guards && n.end_byte() > end {
+                    end = n.end_byte();
+                    let words = text(*n, self.src);
+                    all.extend(words.split(|c: char| !c.is_alphanumeric() && c != '_'));
+                }
+            }
+            all
+        });
+        all.contains(name)
+    }
+
+    /// Whether the file declares a method `name`.
+    pub fn has_method(&self, name: &str) -> bool {
+        let all = self.file.methods.get_or_init(|| {
+            let methods = self.nodes.iter().filter(|n| is_function(n.kind()));
+            methods.map(|n| name_of(self.src, *n)).collect()
+        });
+        all.contains(name)
+    }
+
+    /// The method calls of the whole file.
+    fn calls(&self) -> impl Iterator<Item = (Option<Node<'t>>, &'t str)> + '_ {
+        let calls = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind(), "method_invocation" | "command_chain"));
+        calls.filter_map(|n| called(self.src, *n))
     }
 
     /// The full name of the class the file imports as `name`.
     pub fn imported_as(&self, name: &str) -> Option<&str> {
         self.imported().get(name).map(String::as_str)
-    }
-
-    /// Whether the file imports every class of some package.
-    pub fn imports_a_package(&self) -> bool {
-        *self.file.imports_a_package.get_or_init(|| {
-            let mut all = self.nodes.iter();
-            all.any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
-        })
     }
 
     /// The class each simple name means by a single-class import.
@@ -757,9 +955,6 @@ pub(super) fn check(
             if returns(s.node.kind()) {
                 open.pop();
             }
-            if s.node.kind() == "closure" {
-                file.leave(src, s.node);
-            }
         }
         let cx = Cx {
             src,
@@ -868,7 +1063,10 @@ pub(super) fn check(
             "while_statement" | "for_statement" if on.any(BUSY_WAIT) => {
                 concurrency::busy_wait(&cx, n, v)
             }
-            "if_statement" => concurrency::double_checked(&cx, n, v),
+            "if_statement" => {
+                concurrency::waits(&cx, n);
+                concurrency::double_checked(&cx, n, v);
+            }
             "import_declaration" if on.any(IMPORTS) => calls::import(&cx, n, v),
             "local_variable_declaration" => calls::declaration(&cx, n, v),
             "assignment_expression" if operator(n) == "=" => {
@@ -907,9 +1105,6 @@ pub(super) fn check(
         }
         if opens_scope(kind) {
             around.push(Scope::new(src, n, &around));
-            if kind == "closure" {
-                file.enter(src, n);
-            }
             if returns(kind) {
                 open.push((n, None));
             }
@@ -1038,5 +1233,75 @@ pub(super) mod tests {
             lint(&format!("class A {{\n{}}}\n", f.repeat(n)));
         };
         crate::scaling::assert_scales_up_to("loggers in a class", loggers, 250, 16_000, 4, 8);
+        for one in [
+            "  a = 1\n",
+            "  return a = 1\n",
+            "  it.b = 1\n",
+            "  return it.b = 1\n",
+        ] {
+            let filter = |n: usize| lint(&format!("xs.find {{\n{}}}\n", one.repeat(n)));
+            crate::scaling::assert_scales_up_to(one, filter, 250, 16_000, 4, 8);
+        }
+        let parameters = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let sets: String = names
+                .iter()
+                .map(|a| format!("  return {a}.b = 1\n"))
+                .collect();
+            lint(&format!("xs.find {{ {} ->\n{sets}}}\n", names.join(", ")));
+        };
+        crate::scaling::assert_scales_up_to("parameters", parameters, 250, 8_000, 4, 8);
+    }
+
+    #[test]
+    fn looking_up_a_name_is_linear() {
+        let lint = |src: String| {
+            std::hint::black_box(crate::lint::lint(&src).expect("parses"));
+        };
+        let lock = "if (a == null) { synchronized (a) { if (a == null) { a = f() } } }\n";
+        // in one method, in a method each, and in a script
+        let one = |n: usize| {
+            lint(format!(
+                "class A {{\n  def a\n  def f() {{\n{}}}\n}}\n",
+                lock.repeat(n)
+            ))
+        };
+        crate::scaling::assert_scales_up_to("locks in a method", one, 250, 8_000, 4, 8);
+        let each = |n: usize| {
+            let methods = format!("  def f() {{ {lock} }}\n").repeat(n);
+            lint(format!("class A {{\n  def a\n{methods}}}\n"))
+        };
+        crate::scaling::assert_scales_up_to("methods with a lock", each, 250, 8_000, 4, 8);
+        let script = |n: usize| lint(format!("@Field def a\n{}", lock.repeat(n)));
+        crate::scaling::assert_scales_up_to("locks in a script", script, 250, 8_000, 4, 8);
+        // fields of one declaration
+        let fields = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let locks: String = names
+                .iter()
+                .map(|a| format!("synchronized ({a}) {{ }}\n"))
+                .collect();
+            lint(format!(
+                "class A {{\n  def {}\n  def f() {{\n{locks}}}\n}}\n",
+                names.join(", ")
+            ))
+        };
+        crate::scaling::assert_scales_up_to("fields", fields, 250, 8_000, 4, 8);
+        // tests that nothing calls
+        let tests = |n: usize| {
+            let methods: String = (0..n)
+                .map(|i| format!("  void testA{i}() {{ f{i}() }}\n"))
+                .collect();
+            lint(format!(
+                "import org.junit.Test\nclass ATest {{\n{methods}}}\n"
+            ))
+        };
+        crate::scaling::assert_scales_up_to("lost tests", tests, 250, 8_000, 4, 8);
+        // classes in classes, none of which has the field
+        let nested = |n: usize| {
+            let (open, close) = ("class A {\n".repeat(n), "}\n".repeat(n));
+            lint(format!("{open}def f = {{ {lock} }}\n{close}"))
+        };
+        crate::scaling::assert_scales_up_to("classes in classes", nested, 50, 800, 4, 8);
     }
 }

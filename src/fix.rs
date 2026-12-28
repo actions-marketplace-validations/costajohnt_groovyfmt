@@ -430,6 +430,25 @@ mod tests {
     }
 
     #[test]
+    fn every_fixable_rule_fixes_its_own_example() {
+        for r in crate::lint::RULES.iter().filter(|r| r.fixable) {
+            let path = match &r.name[..r.name.len().min(6)] {
+                "Jenkin" => "Jenkinsfile",
+                "Gradle" => "build.gradle",
+                _ => "MathSpec.groovy",
+            };
+            let cx = Context::new(|_| None);
+            let only = |v: &Violation, _: &str| v.rule == r.name;
+            let fixed = match fix(Path::new(path), r.bad, None, &cx, only) {
+                Fix::Fixed(t, _) => t,
+                other => panic!("{}: {other:?}", r.name),
+            };
+            let left = lint_file(Path::new(path), &fixed).expect("parses");
+            assert!(left.iter().all(|v| v.rule != r.name), "{}: {fixed}", r.name);
+        }
+    }
+
+    #[test]
     fn removes_unused_and_duplicate_import_lines_and_semicolons() {
         let src = "import a.Used\nimport a.Unused\nimport a.Used\nimport b.X;\n\nUsed u = new Used();\nprintln u;\n";
         assert_eq!(
