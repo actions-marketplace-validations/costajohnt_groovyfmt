@@ -6,6 +6,12 @@
 
 - 41 lint rules on exceptions and on code that several threads run, named as in CodeNarc so that its configurations carry over: 17 on exceptions (`CatchException`, `ThrowRuntimeException`, `ReturnNullFromCatchBlock` and others) and 24 on concurrency (`StaticDateFormatField`, `DoubleCheckedLocking`, `SynchronizedOnString` and others). 13 of the concurrency rules are on by default, the rest off. `--import-codenarc` carries them all over.
 - 17 more CodeNarc rules, on security (`GrailsMassAssignment`, `InsecureRandom`, `NonFinalPublicField` and others), serialization (`SerialVersionUID` and others) and logging (`PrintStackTrace`, `LoggerForDifferentClass` and others). Three of the serialization rules are on by default.
+- A lint rule can have a severity: `DeadCode = "error"`, `"warning"` (what `true` means) or `"info"` in `[lint]`. It shows in every output format and in editors. `--fail-on error|warning|info|none`, or `fail_on` in `[lint]`, sets which severities make `--lint` exit 1; by default any violation does, as before. `--import-codenarc` carries over npm-groovy-lint severities and CodeNarc priorities.
+- Lint presets: `extends = ["recommended", "gradle"]` in `[lint]`, with `recommended` (the defaults), `all`, `gradle`, `jenkins` and `spock`. A rule's own setting wins. `--rules` says in brackets what in the config decides a rule's state.
+- `--lint --fix=UnusedImport,DuplicateImport` fixes only those rules, and `--fix=-UnusedImport` all but that one.
+- `--lint --stdin` reports the violations in stdin, in every output format, as the file `--stdin-filepath` names.
+- `--output-format checkstyle` (Jenkins and other CI tools), `gitlab` (Code Quality) and `html` for `--lint` and `--syntax`.
+- SARIF: each rule has a `fullDescription` and a `helpUri`, and each lint result a partial fingerprint that doesn't change when its line moves.
 
 ### Fixed
 
@@ -40,8 +46,10 @@
 
 ### Changed
 
+- The Linux binaries (the release archives, npm and Docker) lint and check about 4 times faster on x86_64 and 8 times on arm64. On the spock repository, medians of 11 runs on two 6-core machines: `--lint` went from 1663 to 460 ms on a busy x86_64 one and from 569 to 69 ms on an idle arm64 one, and `--check` from 1477 to 357 ms and from 447 to 49 ms. They are static musl builds, and musl's `malloc` takes one lock for the whole process, so with several threads they mostly waited for it. They now use mimalloc, and use more memory: 92 MB at the peak to lint spock, where it was 19 MB.
 - The Gradle plugin checks the binary it downloads for its own version against a checksum it carries, not the one beside the release. ([#313](https://github.com/costajohnt/groovyfmt/issues/313))
 - `--lint` is faster in large projects. The project-wide scans behind the Spock and unused private member rules use every core, and the Spock scan doesn't run when every Spock rule and UnusedSuppression are off. `--lint --fix` no longer lints a file a second time when it has nothing to fix. ([#316](https://github.com/costajohnt/groovyfmt/issues/316))
+- `--lint` takes about a third less time on large projects. To know whether a base class is a Spock spec it parsed every file of the project; now it parses only the files that may declare that class. The search for uses of private members builds its index on every core.
 - The language server skips the diagnostics of a change when a newer one of the same document is already waiting, so it keeps up with typing in a large file. After a save it parses only the files that changed for the Spock rules, not the whole project. A client that supports `codeAction/resolve` gets a fix's edit when the user picks it, so moving the cursor no longer works out every fix. ([#317](https://github.com/costajohnt/groovyfmt/issues/317))
 
 ## 0.32.1 (2026-12-23)

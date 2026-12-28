@@ -205,7 +205,6 @@ fn return_null(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     // a closure's `return` in a void method is the closure's
     let void = cx
         .frame()
-        .last()
         .and_then(|m| m.child_by_field_name("return_type"))
         .is_some_and(|t| text(t, cx.src) == "void");
     if null && !void {

@@ -349,12 +349,7 @@ pub(super) fn call(cx: &Cx, n: Node, object: Option<Node>, name: &str, v: &mut V
             "notify() may wake a thread that waits for something else; use notifyAll()".into(),
         )),
         "getThreadGroup" if arguments(n).is_empty() => thread_group(n, v),
-        "wait"
-            if arguments(n).is_empty()
-                && !cx.frame().any(|a| {
-                    a.kind().ends_with("while_statement") || a.kind() == "for_statement"
-                }) =>
-        {
+        "wait" if arguments(n).is_empty() && !cx.looped() => {
             v.push(at(
                 n,
                 "WaitOutsideOfWhileLoop",
@@ -387,13 +382,7 @@ pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// ThisReferenceEscapesConstructor: `f(this)` or `f(a: this)` in a constructor, closures in
 /// it included, as in CodeNarc.
 fn escapes(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    let Some(class) = cx.class() else { return };
-    let constructor = cx.around.iter().any(|a| {
-        a.kind() == "constructor_declaration"
-            && a.start_byte() > class.start_byte()
-            && name_of(cx.src, *a) == name_of(cx.src, class)
-    });
-    if !constructor {
+    if !cx.in_constructor() {
         return;
     }
     let this = |x: &Node| {
@@ -562,7 +551,7 @@ fn field_type(src: &str, f: Node) -> Option<String> {
 
 /// The rules on what a `synchronized` block locks, and on where it is.
 pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if cx.frame().any(|a| a.kind() == "synchronized_statement") {
+    if cx.locked() {
         v.push(at(
             n,
             "NestedSynchronization",

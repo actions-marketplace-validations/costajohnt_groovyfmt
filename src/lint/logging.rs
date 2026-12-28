@@ -115,12 +115,8 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let Some((id, made_for)) = logger(cx, n) else {
         return;
     };
-    let mut classes = cx
-        .around
-        .iter()
-        .filter(|a| a.kind().ends_with("_declaration"));
     if let Some(other) = class_named(cx.src, made_for)
-        && !classes.any(|c| name_of(cx.src, *c) == other)
+        && !cx.classes().any(|c| name_of(cx.src, c) == other)
     {
         v.push(at(
             made_for,
@@ -137,13 +133,7 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "Make the logger private static final".into(),
         ));
     }
-    let earlier = n.parent().is_some_and(|body| {
-        let mut c = body.walk();
-        body.named_children(&mut c)
-            .take_while(|m| m.start_byte() < n.start_byte())
-            .any(|m| m.kind() == "field_declaration" && logger(cx, m).is_some())
-    });
-    if earlier {
+    if cx.another_logger() {
         v.push(at(
             id,
             "MultipleLoggers",
@@ -181,13 +171,11 @@ pub(super) fn catch(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if calls.is_empty() {
         return;
     }
-    let mut traced = false;
-    crate::preorder(body, |x| {
-        traced |= x.kind() == "throw_statement";
-        !traced
-    });
+    if cx.throws(body) {
+        return;
+    }
     for c in calls {
-        if !traced && arguments(c).len() == 1 {
+        if arguments(c).len() == 1 {
             v.push(at(
                 c,
                 "LoggingSwallowsStacktrace",
