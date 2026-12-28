@@ -855,7 +855,11 @@ fn setter(cx: &Cx, x: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
     v.push(at(
         x,
         "UnnecessarySetter",
-        format!("{}(...) can be written as {} = ...", quoted(name), quoted(&p)),
+        format!(
+            "{}(...) can be written as {} = ...",
+            quoted(name),
+            quoted(&p)
+        ),
     ));
 }
 
