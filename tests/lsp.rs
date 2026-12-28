@@ -1642,7 +1642,9 @@ fn a_link_out_of_the_repository_has_no_references() {
     let d = Dir::new("references-links");
     let repo = linked_steps(&d);
     d.write("repo/Jenkinsfile", "inside()\noutside()\n");
-    d.write("repo/linked/Jenkinsfile", "secret()\n");
+    for dir in ["linked", "git", "config"] {
+        d.write(&format!("repo/{dir}/Jenkinsfile"), "secret()\n");
+    }
     let mut srv = Server::start(&repo);
     srv.initialize("[\"utf-16\"]");
     for (file, text, want) in [
@@ -1656,6 +1658,8 @@ fn a_link_out_of_the_repository_has_no_references() {
         ),
         ("Jenkinsfile", "inside()\n^outside()\n", None),
         ("linked/Jenkinsfile", "^secret()\n", None),
+        ("git/Jenkinsfile", "^secret()\n", None),
+        ("config/Jenkinsfile", "^secret()\n", None),
     ] {
         let file = repo.join(file);
         open_at(&mut srv, &file, text);
