@@ -6,8 +6,8 @@
 use super::ast::{annotations, has_modifier, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    layout, logging, security, serialization,
+    Rule, Violation, braces, calls, concurrency, design, exceptions, import_has, import_name,
+    junit, layout, logging, security, serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -26,6 +26,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     layout::RULES,
+    braces::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -159,6 +160,7 @@ const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
 /// than the file's first lines.
 pub(super) const LAYOUT: On = On::theme(layout::RULES);
+pub(super) const BRACES: On = On::theme(braces::RULES);
 pub(super) const LAYOUT_NODES: On = On::of(&[
     "BlockEndsWithBlankLine",
     "BlockStartsWithBlankLine",

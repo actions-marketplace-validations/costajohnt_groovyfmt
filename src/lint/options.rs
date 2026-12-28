@@ -6,7 +6,7 @@
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
 use super::pattern::{Names, Pattern};
-use super::{Rule, Violation, design, general, layout, unused};
+use super::{Rule, Violation, braces, design, general, layout, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -31,6 +31,8 @@ pub enum Preset {
     /// A whole number, 0 or more.
     Int(i64),
     Bool(bool),
+    /// Yes or no, where no setting is a third answer.
+    Flag,
     /// Names separated by commas, with wildcards.
     Names(&'static str),
     Regex(&'static str),
@@ -52,6 +54,7 @@ const PARTS: &[&[RuleOptions]] = &[
     unused::OPTIONS,
     design::OPTIONS,
     layout::OPTIONS,
+    braces::OPTIONS,
 ];
 
 /// The options of every rule.
@@ -123,7 +126,7 @@ impl Preset {
     fn is_none(self) -> bool {
         matches!(
             self,
-            Preset::Names("") | Preset::Regex("") | Preset::Text("")
+            Preset::Flag | Preset::Names("") | Preset::Regex("") | Preset::Text("")
         )
     }
 
@@ -131,6 +134,7 @@ impl Preset {
         self.read(&match self {
             Preset::Int(n) => toml::Value::Integer(n),
             Preset::Bool(b) => toml::Value::Boolean(b),
+            Preset::Flag => toml::Value::Boolean(false),
             Preset::Names(t) | Preset::Regex(t) | Preset::Text(t) => toml::Value::String(t.into()),
         })
         .ok()
@@ -142,8 +146,8 @@ impl Preset {
         Ok(match (self, to) {
             (Preset::Int(_), Integer(n)) if *n >= 0 => Value::Int(*n),
             (Preset::Int(_), _) => return Err(" must be a whole number, 0 or more".into()),
-            (Preset::Bool(_), Boolean(b)) => Value::Bool(*b),
-            (Preset::Bool(_), _) => return Err(" must be true or false".into()),
+            (Preset::Bool(_) | Preset::Flag, Boolean(b)) => Value::Bool(*b),
+            (Preset::Bool(_) | Preset::Flag, _) => return Err(" must be true or false".into()),
             (Preset::Names(_), String(t)) => Value::Names(Names::new(t)),
             (Preset::Names(_), _) => {
                 return Err(" must be a string of names separated by commas".into());
@@ -193,7 +197,7 @@ pub fn from_codenarc(rule: &str, name: &str, value: &str) -> Result<toml::Value,
     let o = find(rule, name).ok_or("groovyfmt has no such option")?;
     let to = match o.default {
         Preset::Int(_) => value.trim().parse().ok().map(toml::Value::Integer),
-        Preset::Bool(_) => value.trim().parse().ok().map(toml::Value::Boolean),
+        Preset::Bool(_) | Preset::Flag => value.trim().parse().ok().map(toml::Value::Boolean),
         _ => Some(toml::Value::String(value.into())),
     };
     let to = to.unwrap_or_else(|| toml::Value::String(value.into()));
@@ -270,6 +274,14 @@ impl Options {
     /// Whether an option is on.
     pub fn bool(&self, rule: &'static str, name: &'static str) -> bool {
         matches!(self.get(rule, name), Some(Value::Bool(true)))
+    }
+
+    /// Whether a `Preset::Flag` is on, `None` when it isn't set.
+    pub fn flag(&self, rule: &'static str, name: &'static str) -> Option<bool> {
+        match self.get(rule, name) {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
     }
 
     /// Whether `s` is one of the names of an option.

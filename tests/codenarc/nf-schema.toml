@@ -160,6 +160,15 @@ MissingBlankLineAfterPackage = false
 MissingBlankLineBeforeAnnotatedField = false
 NoTabCharacter = false
 TrailingComma = false
+BracesForClass = false
+BracesForForLoop = false
+BracesForIfElse = false
+BracesForMethod = false
+BracesForTryCatchFinally = false
+ElseBlockBraces = false
+ForStatementBraces = false
+IfStatementBraces = false
+WhileStatementBraces = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (6):

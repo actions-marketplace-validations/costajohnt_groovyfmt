@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 199 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 208 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -103,6 +103,21 @@ These rules have options of their own:
 
 | Rule | Option | Default | What it does |
 |---|---|---|---|
+| BracesForClass | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForForLoop | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForIfElse | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForIfElse | `validateElse` | `false` | look at `else` as well |
+| BracesForIfElse | `elseOnSameLineAsClosingBrace` | | with `validateElse`: whether `else` goes on the line of the `}` before it; as `sameLine` unless set |
+| BracesForIfElse | `elseOnSameLineAsOpeningBrace` | | with `validateElse`: whether the `{` goes on the line of the `else`; as `sameLine` unless set |
+| BracesForMethod | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForMethod | `allowBraceOnNextLineForMultilineDeclarations` | `false` | with `sameLine`: leave a `{` on a line of its own after a declaration of several lines |
+| BracesForTryCatchFinally | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForTryCatchFinally | `validateCatch` | `false` | look at `catch` as well |
+| BracesForTryCatchFinally | `catchOnSameLineAsClosingBrace` | | with `validateCatch`: whether `catch` goes on the line of the `}` before it; as `sameLine` unless set |
+| BracesForTryCatchFinally | `catchOnSameLineAsOpeningBrace` | | with `validateCatch`: whether the `{` goes on the line of the `catch`; as `sameLine` unless set |
+| BracesForTryCatchFinally | `validateFinally` | `false` | look at `finally` as well |
+| BracesForTryCatchFinally | `finallyOnSameLineAsClosingBrace` | | with `validateFinally`: whether `finally` goes on the line of the `}` before it; as `sameLine` unless set |
+| BracesForTryCatchFinally | `finallyOnSameLineAsOpeningBrace` | | with `validateFinally`: whether the `{` goes on the line of the `finally`; as `sameLine` unless set |
 | BuilderMethodWithSideEffects | `methodNameRegex` | `create.*\|make.*\|build.*` | the names, as a whole, of methods that read as if they returned something |
 | ClassEndsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
 | ClassEndsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
@@ -110,6 +125,7 @@ These rules have options of their own:
 | ClassStartsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
 | ClassStartsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
 | ClassStartsWithBlankLine | `ignoreSingleLineClasses` | `true` | `false`: with `blankLineRequired`, report classes on one line as well |
+| ElseBlockBraces | `bracesRequiredForElseIf` | `false` | report `else if` as well, without a fix |
 | EmptyCatchBlock | `ignoreRegex` | `ignore\|ignored` | leave out a `catch` whose parameter's whole name matches |
 | TrailingComma | `checkList` | `true` | look at lists |
 | TrailingComma | `checkMap` | `true` | look at maps |
@@ -449,6 +465,30 @@ Where these differ from CodeNarc on purpose:
 - The Block rules also look after a brace with a comment beside it, and at a block whose header takes several lines.
 - TrailingComma goes by where the last element ends, so `[a, {` ... `}]` isn't reported.
 
+### Braces
+
+| Rule | Default | Flags |
+|---|---|---|
+| BracesForClass | off | a class, interface, trait, enum or record whose `{` is on a line of its own. Fixable |
+| BracesForForLoop | off | a `for` loop whose `{` isn't on the line its `)` is on. Fixable |
+| BracesForIfElse | off | an `if` whose `{` isn't on the line its `)` is on. Fixable |
+| BracesForMethod | off | a method or constructor whose `{` isn't on the line its declaration ends on. Fixable |
+| BracesForTryCatchFinally | off | a `try` whose `{` isn't on its line. Fixable |
+| ElseBlockBraces | off | an `else` without braces; not `else if`. Fixable |
+| ForStatementBraces | off | a `for` loop without braces. Fixable |
+| IfStatementBraces | off | an `if` without braces. Fixable |
+| WhileStatementBraces | off | a `while` loop without braces. Fixable |
+
+The fix that adds braces keeps every other token, and leaves the statement on its line where it is on the line of the condition: `if (a) return` becomes `if (a) { return }`. A statement that starts there and goes on over more lines gets lines of its own. An `else` on a line of its own goes on the line of the new `}`.
+
+There is no fix for a declaration (`if (a) def b = c`), a label, an empty statement, `else if`, a line that has more code on it after the statement, and braces with a comment beside them on the line that would move.
+
+A brace on the wrong line is a lint rule, not a setting of the formatter: formatting leaves it on the line it is on, so what these ask for stays, either way `sameLine` is set. Where these differ from CodeNarc on purpose:
+
+- An `else` is reported where it is, not at its `if`.
+- BracesForForLoop goes by the line of the `)`, so a header of several lines isn't reported.
+- With `validateFinally`, the `{` after `finally` goes by finallyOnSameLineAsOpeningBrace alone. CodeNarc also looks at what is set for `catch`.
+
 ### Jenkinsfiles
 
 These rules catch what the Declarative Pipeline plugin rejects when a build starts. They check a top-level `pipeline { }` in either of these:
@@ -543,6 +583,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - `Groovy24EmptyElement`: the extra comma is removed, with the whitespace back to the comma before it, `foo(a,,b)` becoming `foo(a,b)` (only the comma when a comment is between them). Groovy 2.4 drops the empty element, so the call, list or map is the one 2.4 already compiled, and Groovy 3 and later now accept it. It is fixed only when it is the only empty element in its brackets and no trailing comma follows: Groovy 2.4 rejects `foo(a,,,b)`, `foo(a,,b,,c)` and `[1,,2,]` as well, so code like that compiled nowhere, and it is only reported
 - `UnnecessaryGString` (when turned on): `"text"` becomes `'text'` and `"""text"""` becomes `'''text'''`, the content kept as written. Groovy compiles both to the same String, and its escapes (`\t`, `\"`, a line-ending `\`) mean the same in either. A string holding a `\u` escape is only reported, since Groovy reads `\u0027` as a quote before it reads the string
 - `LongLiteralWithLowerCaseL` (when turned on): the `l` becomes `L`
+- the [braces](#braces) rules (when turned on): braces around the statement, or the brace moves
 - the [layout](#layout) rules (when turned on): the blank line is added or removed, and the comma added. Every token stays as it was but that comma. ClassStartsWithBlankLine and ClassEndsWithBlankLine are only reported where a member shares the line of the brace. For `ClosureStatementOnOpeningLineOfMultipleLineClosure` the statements go on lines of their own, indented as the file is
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is

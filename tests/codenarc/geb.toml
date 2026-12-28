@@ -163,28 +163,35 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
 TrailingComma = false
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = { doNotApplyToClassNames = "RemoteWebDriverWithExpectations, ModuleBaseDefinitionDelegate, GebTestManager" }
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = true
+WhileStatementBraces = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (122):
+# Enabled in the source, no groovyfmt equivalent yet (113):
 #   AbstractClassName, AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
-#   BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
-#   BracesForTryCatchFinally, ClassName, ClosureAsLastMethodParameter, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
-#   CouldBeSwitchStatement, DuplicateListLiteral, DuplicateMapLiteral,
-#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   ClassName, ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, CouldBeElvis, CouldBeSwitchStatement,
+#   DuplicateListLiteral, DuplicateMapLiteral, DuplicateNumberLiteral,
+#   DuplicateStringLiteral, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
 #   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
 #   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, ForStatementBraces, IfStatementBraces,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass, InterfaceName,
-#   InvertedCondition, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
-#   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
-#   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
+#   ExplicitTreeSetInstantiation, FieldName, IfStatementCouldBeTernary,
+#   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
+#   IllegalString, IllegalSubclass, InterfaceName, InvertedCondition,
+#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
+#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
+#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription, LineLength,
 #   MethodName, MisorderedStaticImports, NoDouble, NoFloat, NoJavaUtilDate,
@@ -206,7 +213,7 @@ TrailingComma = false
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
 #   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
 #   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
-#   UseCollectMany, UseCollectNested, VariableName, WhileStatementBraces
+#   UseCollectMany, UseCollectNested, VariableName
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

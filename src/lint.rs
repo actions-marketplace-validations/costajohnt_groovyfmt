@@ -108,6 +108,7 @@ const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     layout::RULES,
+    braces::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -153,6 +154,7 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
 
 pub(crate) mod ast;
 mod basic;
+mod braces;
 mod calls;
 mod concurrency;
 mod design;
@@ -228,8 +230,17 @@ pub fn opt_in_fixes(vs: &mut [Violation], src: &str, compile: Option<&str>) {
 
 /// Whether `rule` is on the layout of the code only.
 pub(crate) fn is_layout(rule: &str) -> bool {
-    layout::holds(rule)
+    layout::holds(rule) || braces::holds(rule)
 }
+
+/// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
+/// places in it, for the rules whose fix keeps the code it goes around.
+pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
+    let _ = src;
+    braces::adds_braces(rule).then(|| (Vec::new(), braces::added(&e.with)))
+}
+
+type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
 
 /// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, that the options in
 /// `base` don't leave out, judged without the project's Spock base classes. What `fix` checks
@@ -369,9 +380,12 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         &mut v,
     );
     imports::check(path, src, &import_nodes, &mut v);
-    if base.themes.any(themes::LAYOUT) {
+    if base.themes.any(themes::LAYOUT) || base.themes.any(themes::BRACES) {
         let lines = layout::Lines::new(src, &nodes);
         layout::check(base.themes, base.options, &lines, &about, &mut v);
+        if base.themes.any(themes::BRACES) {
+            braces::check(base.options, &lines, &about, &mut v);
+        }
     }
     themes::check(
         path,
@@ -1133,7 +1147,7 @@ mod tests {
     #[test]
     fn empty_loop_body_semicolon_is_never_reported() {
         // The `;` is the loop's whole body: removing it would make `println` the body.
-        assert_eq!(lint("while (it.next());\nprintln 'x'\n"), Ok(vec![]));
+        assert_eq!(themes::tests::unthemed("while (it.next());\nprintln 'x'\n"), []);
     }
 
     #[test]

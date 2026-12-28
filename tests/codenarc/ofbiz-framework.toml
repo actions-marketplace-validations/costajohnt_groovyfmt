@@ -163,34 +163,41 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = false
 NoTabCharacter = true
 TrailingComma = false
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = true
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = true
+WhileStatementBraces = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (183):
+# Enabled in the source, no groovyfmt equivalent yet (174):
 #   AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassName, ClassSize,
-#   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
-#   ElseBlockBraces, EmptyMethodInAbstractClass, ExplicitArrayListInstantiation,
-#   ExplicitCallToAndMethod, ExplicitCallToCompareToMethod, ExplicitCallToDivMethod,
-#   ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod,
-#   ExplicitCallToMinusMethod, ExplicitCallToModMethod, ExplicitCallToMultiplyMethod,
-#   ExplicitCallToOrMethod, ExplicitCallToPlusMethod, ExplicitCallToPowerMethod,
-#   ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod,
-#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
-#   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
-#   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldName,
-#   FieldTypeRequired, FinalClassWithProtectedMember, ForStatementBraces,
-#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
-#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
-#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
-#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
-#   IfStatementBraces, IfStatementCouldBeTernary, IllegalClassMember,
-#   IllegalClassReference, IllegalPackageReference, IllegalRegex, IllegalString,
-#   IllegalSubclass, ImplementationAsType, InterfaceName, InvertedCondition,
-#   InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   AssignCollectionUnique, ChainedTest, ClassName, ClassSize, CloseWithoutCloseable,
+#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
+#   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
+#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
+#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
+#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
+#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
+#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
+#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
+#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
+#   ExplicitTreeSetInstantiation, FieldName, FieldTypeRequired,
+#   FinalClassWithProtectedMember, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
+#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
+#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
+#   GrailsServletContextReference, GrailsStatelessService, IfStatementCouldBeTernary,
+#   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
+#   IllegalString, IllegalSubclass, ImplementationAsType, InterfaceName,
+#   InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
 #   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicNonTestMethod,
 #   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
 #   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
@@ -227,8 +234,7 @@ TrailingComma = false
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableName, VariableTypeRequired, VolatileLongOrDoubleField,
-#   WhileStatementBraces
+#   UseCollectNested, VariableName, VariableTypeRequired, VolatileLongOrDoubleField
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

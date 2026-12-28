@@ -163,15 +163,23 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
 TrailingComma = false
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = true
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = true
+WhileStatementBraces = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (142):
+# Enabled in the source, no groovyfmt equivalent yet (133):
 #   AbstractClassName, AbstractClassWithPublicConstructor, AddEmptyString,
-#   AssignCollectionSort, AssignCollectionUnique, BracesForClass, BracesForForLoop,
-#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassName,
+#   AssignCollectionSort, AssignCollectionUnique, ChainedTest, ClassName,
 #   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CoupledTestCase, ElseBlockBraces, ExplicitArrayListInstantiation,
+#   CouldBeElvis, CoupledTestCase, ExplicitArrayListInstantiation,
 #   ExplicitCallToAndMethod, ExplicitCallToDivMethod, ExplicitCallToGetAtMethod,
 #   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod, ExplicitCallToModMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
@@ -179,11 +187,10 @@ TrailingComma = false
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
 #   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldName,
-#   FieldTypeRequired, FinalClassWithProtectedMember, ForStatementBraces,
-#   GetterMethodCouldBeProperty, IfStatementBraces, IllegalClassMember,
-#   IllegalClassReference, IllegalPackageReference, IllegalRegex, IllegalString,
-#   IllegalSubclass, ImplementationAsType, InterfaceName, InvertedCondition,
-#   InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   FieldTypeRequired, FinalClassWithProtectedMember, GetterMethodCouldBeProperty,
+#   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
+#   IllegalString, IllegalSubclass, ImplementationAsType, InterfaceName,
+#   InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
 #   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
@@ -212,7 +219,7 @@ TrailingComma = false
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
 #   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, VariableName,
-#   VolatileLongOrDoubleField, WhileStatementBraces
+#   VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass
