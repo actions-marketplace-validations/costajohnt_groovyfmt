@@ -684,7 +684,7 @@ A brace on the wrong line is a lint rule, not a setting of the formatter: format
 | NoWildcardImports | off | an import of everything in a package or class: `import a.*`, `import static a.B.*` |
 | VariableTypeRequired | off | a local variable without a type |
 
-ClosureAsLastMethodParameter has no fix where there is a comment between the parentheses other than in an argument. ImplicitReturnStatement has none where the last statement can't follow `return`: a call without parentheses (`println x`), a declaration, an `assert`, or one with a label. MisorderedStaticImports moves the static imports above the others (or below, with `comesBefore = false`), each group in the order it was in. It has no fix where an import has an annotation or a comment, shares its line, or has code between it and the next, nor where one name is imported both ways.
+ClosureAsLastMethodParameter has no fix where there is a comment between the parentheses other than in an argument, where the closure is the only argument of a call that a longer statement starts with (`f({ }).g()`), or before a space in front of the `(`, which `normalize_spacing` removes. ImplicitReturnStatement has none where the last statement can't follow `return`: a call without parentheses (`println x`), a declaration, an `assert`, or one with a label. MisorderedStaticImports moves the static imports above the others (or below, with `comesBefore = false`), each group in the order it was in. It has no fix where an import has an annotation or a comment, shares its line, or has code between it and the next, nor where one name is imported both ways.
 
 Where these differ from CodeNarc on purpose:
 
