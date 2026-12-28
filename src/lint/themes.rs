@@ -37,6 +37,8 @@ pub(super) fn themed(rule: &str) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct On(u128);
 
+const _: () = assert!(super::count(PARTS) <= 128);
+
 impl On {
     pub const ALL: On = On(u128::MAX);
 
