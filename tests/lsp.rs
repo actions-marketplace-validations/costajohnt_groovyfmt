@@ -1532,3 +1532,43 @@ fn too_many_files_to_search_is_an_error_not_a_partial_list() {
     let (_, log) = srv.finish();
     assert!(log.contains("over 2000 files mention build"), "{log}");
 }
+
+#[test]
+fn a_steps_help() {
+    let d = Dir::new("hover");
+    let step = "@NonCPS\ndef call(Map a = [:]) { }\nvoid call(String s) { }\ndef roll(x) { }\n";
+    d.write("vars/deploy.groovy", step);
+    d.write("vars/deploy.txt", "\nDeploys <b>it</b>. é😀\n\n");
+    d.write("vars/plain.groovy", "def call() { }\n");
+    d.write("vars/log.groovy", "def info() { }\n");
+    d.write("vars/broken.groovy", "def call( {\n");
+    d.write("vars/broken.txt", "Help.\n");
+    d.write("vars/long.groovy", "def info() { }\n");
+    d.write("vars/long.txt", &"é".repeat(10_000));
+    let mut srv = Server::start(&d.0);
+    let caps = srv.initialize("[\"utf-16\"]");
+    assert_eq!(
+        caps.get("capabilities").get("hoverProvider"),
+        &Value::Bool(true)
+    );
+    let file = d.0.join("Jenkinsfile");
+    let mut hover = |text: &str| {
+        open_at(&mut srv, &file, text);
+        let v = srv.result("textDocument/hover", &position(&file, text));
+        let c = v.get("contents");
+        assert!(v.is_null() || c.get("kind").str() == Some("plaintext"));
+        c.get("value").str().map(str::to_string)
+    };
+    let both = "def call(Map a = [:])\nvoid call(String s)\n\nDeploys <b>it</b>. é😀";
+    assert_eq!(hover("^deploy a: 1\n").as_deref(), Some(both));
+    assert_eq!(hover("^deploy.roll()\n").as_deref(), Some(both));
+    assert_eq!(hover("deploy.^roll()\n").as_deref(), Some("def roll(x)"));
+    assert_eq!(hover("^plain()\n").as_deref(), Some("def call()"));
+    assert_eq!(hover("^broken()\n").as_deref(), Some("Help."));
+    assert_eq!(hover("^log.info()\n"), None);
+    assert_eq!(hover("^sh 'x'\n"), None);
+    assert_eq!(hover("def deploy = 1\n^deploy()\n"), None);
+    let long = hover("^long.info()\n").unwrap();
+    assert_eq!(long.len(), 16 * 1024 + 3);
+    srv.finish();
+}

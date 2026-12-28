@@ -8,7 +8,7 @@ Editors use groovyfmt in one of two ways. A language server client runs `groovyf
 
 - formatting, of the whole file and of a selection
 - parse errors and lint violations as you type
-- go to definition and find references for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
+- go to definition, find references and hover for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
 - the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation
 
 How it treats documents:
@@ -21,7 +21,7 @@ How it treats documents:
 - It never writes a file. The edits go back to the client, which applies them.
 - It honors the config's lint [baseline](lint.md#baseline).
 
-It is a formatter and linter server first. There is no completion, hover or rename, and nothing navigates to classes, fields, variables or other methods.
+It is a formatter and linter server first. There is no completion or rename, and nothing covers classes, fields, variables or other methods.
 
 ### Jenkins shared library steps
 
@@ -38,6 +38,8 @@ Find references works from the same places, and from the name of a `call` or oth
 - For another method: `deployApp.rollback()` in the project, and `rollback()` in the step's own file.
 - A use counts when go to definition from it leads to the same file. Files that don't parse are left out, and the server's log says how many.
 - If over 2,000 files hold the step's name, the request fails and the log says so.
+
+Hover shows the signatures that go to definition leads to. For a step it adds the text of `vars/deployApp.txt`, the help Jenkins shows, as plain text and up to 16 KB.
 
 Which file defines a step:
 

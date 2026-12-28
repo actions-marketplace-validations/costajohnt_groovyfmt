@@ -4,7 +4,7 @@
 
 ### Added
 
-- `groovyfmt --lsp` goes to the definition of a Jenkins shared library step: from `deployApp(...)` to the `call` methods of `vars/deployApp.groovy`, and from `rollback` in `deployApp.rollback()` to that method. Find references lists the uses of a step, or of one of its methods, in the project. ([#346](https://github.com/costajohnt/groovyfmt/issues/346))
+- `groovyfmt --lsp` goes to the definition of a Jenkins shared library step: from `deployApp(...)` to the `call` methods of `vars/deployApp.groovy`, and from `rollback` in `deployApp.rollback()` to that method. Find references lists the uses of a step, or of one of its methods, in the project. Hover shows a step's signatures and its help, `vars/deployApp.txt`. ([#346](https://github.com/costajohnt/groovyfmt/issues/346))
 
 ### Fixed
 

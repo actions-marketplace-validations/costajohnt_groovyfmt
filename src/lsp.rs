@@ -2,7 +2,7 @@
 //! It formats, range-formats, publishes parse errors and lint violations, and offers the
 //! `--lint --fix` fixes as code actions, each exactly as the CLI would for the same text and
 //! file path (`--stdin --stdin-filepath`, `--lines`, `--lint`, `--syntax`, `--lint --fix`).
-//! It also finds the definition and the uses of a Jenkins shared library step (`nav`).
+//! It also finds the definition, the uses and the help of a Jenkins shared library step (`nav`).
 //!
 //! JSON-RPC 2.0 with `Content-Length` framing, one message at a time; logs go to stderr. The
 //! document text comes only from the client; the file path in its `file:` URI is used only to
@@ -40,6 +40,9 @@ const MAX_QUICK_FIXES: usize = 10;
 
 /// Files parsed for one `textDocument/references` request, which nothing can interrupt.
 const MAX_FILES_PARSED: usize = 2_000;
+
+/// Bytes of a step's help shown in a hover.
+const MAX_HELP: usize = 16 * 1024;
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -821,6 +824,44 @@ impl Server {
         })
     }
 
+    /// `textDocument/hover`: the signatures of the shared library step, or the method of one,
+    /// under the cursor, and for a step the help that Jenkins shows, `vars/<step>.txt`. As plain
+    /// text, since the help may hold HTML. `null` when there is neither.
+    fn hover(&self, params: &Value) -> Reply {
+        let Some(step) = self.step_at(params)? else {
+            return Ok("null".into());
+        };
+        let method = step.target.method.as_deref();
+        let mut parts = Vec::new();
+        for f in &step.files {
+            let signatures = nav::signatures(&self.text_of(f).1, method.unwrap_or("call"));
+            if !signatures.is_empty() {
+                parts.push(signatures.join("\n"));
+            }
+            if method.is_none() {
+                let (_, help) = self.text_of(&f.with_extension("txt"));
+                let help = help.trim();
+                if help.len() > MAX_HELP {
+                    let mut end = MAX_HELP;
+                    while !help.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    parts.push(format!("{}...", &help[..end]));
+                } else if !help.is_empty() {
+                    parts.push(help.to_string());
+                }
+            }
+        }
+        Ok(if parts.is_empty() {
+            "null".into()
+        } else {
+            format!(
+                "{{\"contents\":{{\"kind\":\"plaintext\",\"value\":{}}}}}",
+                js(&parts.join("\n\n"))
+            )
+        })
+    }
+
     /// `textDocument/references`: the uses in the project of the step, or the method of one,
     /// under the cursor, as a list of Locations; `null` when it isn't one. An error, and not
     /// some of them, if there are too many files to look in.
@@ -961,7 +1002,7 @@ impl Server {
             ""
         };
         Ok(format!(
-            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
+            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
             if self.utf8 { "utf-8" } else { "utf-16" },
             env!("CARGO_PKG_VERSION")
         ))
@@ -989,6 +1030,7 @@ impl Server {
             "textDocument/formatting" => self.formatting(params, false),
             "textDocument/rangeFormatting" => self.formatting(params, true),
             "textDocument/definition" => self.definition(params),
+            "textDocument/hover" => self.hover(params),
             "textDocument/references" => self.references(params),
             "textDocument/codeAction" => self.code_actions(params),
             "codeAction/resolve" => self.resolve(params),

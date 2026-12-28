@@ -124,6 +124,30 @@ pub fn methods(src: &str, name: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The signatures of the top-level methods called `name` of a step's file, as `src` has them,
+/// without annotations: `def call(Map args = [:], Closure body)`.
+pub fn signatures(src: &str, name: &str) -> Vec<String> {
+    let tree = parse(src);
+    let root = tree.root_node();
+    if root.has_error() {
+        return Vec::new();
+    }
+    let signature = |name: &Node| {
+        let m = name.parent()?;
+        let mut c = m.walk();
+        let start = m
+            .children(&mut c)
+            .find(|n| n.kind() != "annotation" && !is_comment(*n))?
+            .start_byte();
+        let end = m.child_by_field_name("parameters")?.end_byte();
+        src.get(start..end).map(str::to_string)
+    };
+    declarations(root, src, name)
+        .iter()
+        .filter_map(signature)
+        .collect()
+}
+
 /// The names of the top-level methods called `name`.
 fn declarations<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
     let mut c = root.walk();
@@ -901,6 +925,22 @@ mod tests {
         }
         assert_eq!(at("def ^call() { }"), None);
         assert_eq!(at("dep.^call()").as_deref(), Some("dep"));
+    }
+
+    #[test]
+    fn a_steps_signatures() {
+        let src = "@NonCPS\nprivate static List<String> call(Map a = [:], // why\n  Closure b) { }\n\
+                   /** doc */ def call() { }\nvoid other(x) { }\n";
+        assert_eq!(
+            signatures(src, "call"),
+            [
+                "private static List<String> call(Map a = [:], // why\n  Closure b)",
+                "def call()"
+            ]
+        );
+        assert_eq!(signatures(src, "other"), ["void other(x)"]);
+        assert!(signatures(src, "none").is_empty());
+        assert!(signatures("def call() { }\nfoo(", "call").is_empty());
     }
 
     #[test]
