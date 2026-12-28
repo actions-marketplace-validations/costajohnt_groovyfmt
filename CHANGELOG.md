@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 (2026-12-28)
+
+`--lint` has 188 rules, 96 of them new, and 17 of the new ones are on by default. A run that passed with 0.32.1 can fail with this version if one of them reports something. In 23,981 files of seven open source projects they make 15 reports, in 9 files. Turn a rule off with `RuleName = false` in `[lint]`, or accept what is there with `--write-baseline`. The 17 are DoubleCheckedLocking, EnumCustomSerializationIgnored, GroovyLangImmutable, InconsistentPropertyLocking, InconsistentPropertySynchronization, JUnitLostTest, ParameterAssignmentInFilterClosure, SerialPersistentFields, SerialVersionUID, StaticDateFormatField, StaticSimpleDateFormatField, SynchronizedOnBoxedPrimitive, SynchronizedOnReentrantLock, SynchronizedOnString, UnnecessaryCollectionCall, UnusedArray and WaitOutsideOfWhileLoop.
 
 ### Added
 
@@ -39,7 +41,7 @@
   - `--syntax` takes linear time on deeply nested ternaries, maps, `else if` chains, `return`s and generics, and on thousands of invalid `$` or `\` escapes. Formatting does on nested generics, and `--lint` on thousands of violations on one line.
   - `--lint` skips a file nested over 5,000 levels deep; the deepest real one has 236.
   - A `build.gradle` or Jenkinsfile with thousands of words on one line lints in linear time; 4 KB of `a a a ...` took 12 s. So do thousands of discarded `s << x` or `env.X == true` lines, and a check inside deeply nested blocks no longer costs more than the nesting: 500 `a { b == b` (6 KB) took 2 s, and 2,000 `a.size() < 0 &&` in a row over 20 s.
-  - The SARIF and GitLab reports, and `--write-baseline`, take linear time on many violations on one line.
+  - `--write-baseline`, and linting with a baseline, take linear time on many violations on one line.
 - `normalize_spacing` and `max_line_length` apply on the first run to a file where a trailing space changed how a call reads (`foo x ` with `? 1 : 2` on the next line). The first run left the file's spacing alone and a second changed it, so `--check` failed after formatting. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - A field named `sealed` followed by a member with a modifier (`boolean sealed` then `private A() { }`) now parses. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - Three shapes now parse:
