@@ -5492,6 +5492,55 @@ fn fingerprints_follow_a_violation_however_lines_and_the_baseline_move() {
 }
 
 #[test]
+fn rules_with_several_settings() {
+    let d = Dir::new("settings");
+    d.write(
+        ".groovyfmt.toml",
+        "max_line_length = 40\n[lint]\nextends = []\nLineLength = true\nUnnecessarySemicolon = true\nIllegalRegex = [\n    { regex = '\\bprintln\\b', violationMessage = \"use the logger\" },\n    { regex = 'sleep', applyToFileNames = \"*Test.groovy\", severity = \"error\" },\n]\nIllegalString = true\n",
+    );
+    let src = format!(
+        "println 1;\nsleep 2\ndef s = '{}'; sleep 3\n",
+        "x".repeat(40)
+    );
+    d.write("A.groovy", &src);
+    d.write("ATest.groovy", &src);
+    let o = run(&d.0, &["--lint"], None);
+    let long = ":3:41: LineLength: the line has 59 characters (at most 40)\n";
+    let print = ":1:1: IllegalRegex: use the logger (error)\n";
+    let sleep = ": IllegalRegex: this matches sleep, which isn't allowed (error)\n";
+    let semicolon =
+        ":1:10: UnnecessarySemicolon: Semicolons as line endings can be removed safely (fixable)\n";
+    let test = "ATest.groovy";
+    let want = [
+        format!("A.groovy{print}A.groovy{semicolon}A.groovy{long}"),
+        format!("{test}{print}{test}{semicolon}{test}:2:1{sleep}"),
+        format!("{test}{long}{test}:3:53{sleep}"),
+    ];
+    assert_eq!(stdout(&o), want.concat(), "{}", stderr(&o));
+    // a fix goes through whatever these say of the line
+    let o = run(&d.0, &["--lint", "--fix"], None);
+    assert!(!stdout(&o).contains("Semicolon"), "{}", stdout(&o));
+    let rules = stdout(&run(&d.0, &["--rules"], None));
+    let line = |rule: &str| {
+        rules
+            .lines()
+            .find(|l| l.contains(rule))
+            .unwrap()
+            .to_string()
+    };
+    assert!(line(" LineLength ").contains("{ length = 40, "), "{rules}");
+    assert!(
+        line(" IllegalRegex ").ends_with(
+            " { regex = \"sleep\", applyToFileNames = \"*Test.groovy\" }] [error, config]"
+        ),
+        "{}",
+        line(" IllegalRegex ")
+    );
+    let o = stdout(&run(&d.0, &["--explain", "IllegalString"], None));
+    assert!(o.contains("IllegalString = { string = "), "{o}");
+}
+
+#[test]
 fn rule_options_reach_every_mode() {
     let d = Dir::new("options");
     d.write(

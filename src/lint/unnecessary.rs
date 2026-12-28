@@ -675,7 +675,13 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
     // read as a division
     let starts =
         cx.src[x.start_byte()..].starts_with(['{', '/', '$']) || x.kind() == "switch_expression";
-    let sure = !starts && between.trim_matches([' ', '\t']).is_empty();
+    // the grammar has another tree for `f { }` and `f x` as statements, which `fix` refuses
+    let command = x.kind() == "command_chain"
+        || (x.child_by_field_name("closure").is_some()
+            && x.child_by_field_name("arguments").is_none()
+            && x.child_by_field_name("function")
+                .is_some_and(|f| f.kind() == "identifier"));
+    let sure = !starts && !command && between.trim_matches([' ', '\t']).is_empty();
     v.push(Violation {
         fix: sure.then(|| Edit {
             range: s.start_byte()..x.start_byte(),
@@ -1391,6 +1397,8 @@ pub(super) mod tests {
             &[
                 "def f() { return /a/ }\n",
                 "def f() { return /* why */ 1 }\n",
+                "def f() { return g { 1 } }\n",
+                "def f() { return g a, b }\n",
             ],
         );
         silent(
@@ -1618,6 +1626,27 @@ pub(super) mod tests {
             out,
             "class A {\n  def f() { 1 }\n  static g() { }\n  A() { h() }\n  private i() { if (a) { return true }\n    false }\n}\n"
         );
+    }
+
+    #[test]
+    fn they_go_with_the_fixes_of_braces() {
+        // each kind around the other: the `return` in the body of the `if`, which gets braces,
+        // and that in what the outer `return` gives back
+        let src = "class A {\n  public f() {\n    if (a)\n      xs.each { return it.b() }\n    return xs.collect {\n      if (it)\n        it.c()\n      return it.d()\n    }\n  }\n}\n";
+        let cfg = Config::parse(
+            "[lint]\nextends = []\nIfStatementBraces = true\nUnnecessaryPublicModifier = true\nUnnecessaryReturnKeyword = true\n",
+        )
+        .unwrap();
+        let cx = Context::new(|_| None).for_config(&cfg);
+        let wanted = |v: &Violation, _: &str| cfg.rule_enabled(v.rule);
+        let Fix::Fixed(out, done) = fix(Path::new("A.groovy"), src, None, &cx, wanted) else {
+            panic!("fixed");
+        };
+        assert_eq!(
+            out,
+            "class A {\n  def f() {\n    if (a) {\n      xs.each { it.b() }\n    }\n    xs.collect {\n      if (it) {\n        it.c()\n      }\n      it.d()\n    }\n  }\n}\n"
+        );
+        assert_eq!(done.len(), 6);
     }
 
     #[test]

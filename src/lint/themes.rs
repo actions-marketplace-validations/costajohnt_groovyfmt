@@ -5,10 +5,7 @@
 
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
-use super::{
-    Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    layout, logging, naming, security, serialization, shorter, unnecessary,
-};
+use super::{Rule, Violation, braces, calls, concurrency, design, exceptions, generic, import_has, import_name, junit, layout, logging, naming, security, serialization, shorter, sizes, unnecessary};
 use crate::text;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -26,7 +23,10 @@ pub(super) const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     naming::RULES,
+    sizes::RULES,
+    generic::RULES,
     layout::RULES,
+    braces::RULES,
     unnecessary::RULES,
     shorter::RULES,
 ];
@@ -175,6 +175,9 @@ const ANY_CALL: On = SECURITY.and(LOGGING).and(NEW_THREADS).and(On::of(&[
 ]));
 /// The rules that `naming::check` runs.
 pub(super) const NAMING: On = On::theme(naming::RULES);
+/// Those that `sizes::check` and `generic::check` run.
+pub(super) const SIZES: On = On::theme(sizes::RULES);
+pub(super) const GENERIC: On = On::theme(generic::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const UNNECESSARY: On = On::theme(unnecessary::RULES);
 const SHORTER: On = On::theme(shorter::RULES);
@@ -183,6 +186,7 @@ const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
 /// than the file's first lines.
 pub(super) const LAYOUT: On = On::theme(layout::RULES);
+pub(super) const BRACES: On = On::theme(braces::RULES);
 pub(super) const LAYOUT_NODES: On = On::of(&[
     "BlockEndsWithBlankLine",
     "BlockStartsWithBlankLine",

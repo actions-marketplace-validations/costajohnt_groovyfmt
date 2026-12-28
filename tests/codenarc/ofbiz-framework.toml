@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = false
+ClassSize = true
+CyclomaticComplexity = false
+LineLength = { length = 150 }
+MethodCount = true
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -173,6 +189,15 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = false
 NoTabCharacter = true
 TrailingComma = false
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = true
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = true
+WhileStatementBraces = true
 UnnecessaryCatchBlock = true
 UnnecessaryConstructor = true
 UnnecessaryDefInFieldDeclaration = true
@@ -214,13 +239,11 @@ UnnecessaryToString = true
 
 # Enabled in the source, no groovyfmt equivalent yet (139):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
-#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
-#   ChainedTest, ClassSize, CloseWithoutCloseable, ClosureAsLastMethodParameter,
-#   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
-#   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
-#   DirectConnectionManagement, ElseBlockBraces, EmptyMethodInAbstractClass,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
+#   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
+#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -229,16 +252,13 @@ UnnecessaryToString = true
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
 #   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
-#   ForStatementBraces, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
-#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
-#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
-#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
-#   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
+#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
+#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
+#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
+#   IfStatementCouldBeTernary, ImplementationAsType, InvertedCondition, InvertedIfElse,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
@@ -246,19 +266,27 @@ UnnecessaryToString = true
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount,
-#   MethodParameterTypeRequired, MethodReturnTypeRequired, MisorderedStaticImports,
-#   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoWildcardImports,
-#   NonFinalSubclassOfSensitiveInterface, Println, PrivateFieldCouldBeFinal,
-#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
-#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
-#   TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VariableTypeRequired, VolatileLongOrDoubleField, WhileStatementBraces
+#   JdbcConnectionReference, JdbcStatementReference, MethodParameterTypeRequired,
+#   MethodReturnTypeRequired, MisorderedStaticImports, NestedForLoop, NoDef, NoDouble,
+#   NoFloat, NoJavaUtilDate, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
+#   Println, PrivateFieldCouldBeFinal, PublicInstanceField,
+#   PublicMethodsBeforeNonPublicMethods, SpockIgnoreRestUsed, StatelessClass,
+#   StatelessSingleton, StaticFieldsBeforeInstanceFields,
+#   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
+#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
+#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
+#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryObjectReferences, UnnecessaryPackageReference,
+#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
+#   UnnecessaryStringInstantiation, UnnecessaryToString,
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
+#   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
