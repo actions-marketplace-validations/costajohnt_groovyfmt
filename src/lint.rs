@@ -178,6 +178,7 @@ pub(crate) use general::{
     dollar_names, dotted, hubitat_include, import_name, import_property_names, joins_declaration,
 };
 pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
+pub(crate) use jenkins::library_step;
 
 #[derive(Debug, PartialEq)]
 pub struct Violation {

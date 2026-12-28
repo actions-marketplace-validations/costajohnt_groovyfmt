@@ -1514,3 +1514,156 @@ fn an_open_document_defines_a_step_as_it_is_in_the_editor() {
     assert_eq!(at(&mut srv), ["lib%20a/vars/late.groovy:0:4"]);
     srv.finish();
 }
+
+/// As `definitions`, the references. `None` for `null`.
+fn references(
+    srv: &mut Server,
+    d: &Dir,
+    path: &Path,
+    text: &str,
+    declaration: bool,
+) -> Option<Vec<String>> {
+    let p = position(path, text);
+    let p = p.strip_suffix('}').unwrap();
+    let v = srv.result(
+        "textDocument/references",
+        &format!("{p},\"context\":{{\"includeDeclaration\":{declaration}}}}}"),
+    );
+    (!v.is_null()).then(|| v.arr().iter().map(|l| location(d, l)).collect())
+}
+
+#[test]
+fn a_steps_references() {
+    let d = Dir::new("references");
+    let step = "def call(a) { roll() }\ndef call(a, b) { call(a) }\ndef roll() { }\n";
+    let deploy = d.write("vars/deploy.groovy", step);
+    d.write("vars/other.groovy", "def call() {\n  deploy 'x'\n}\n");
+    d.write("ci/a.jenkinsfile", "echo \"é😀 ${x ? deploy(1) : 2}\"\n");
+    d.write("ci/shadow.groovy", "def f(deploy) { deploy() }\n");
+    d.write("ci/broken.groovy", "deploy(\n");
+    d.write("build.gradle", "deploy()\n");
+    d.write("src/A.groovy", "class A { def f(s) { s.deploy() } }\n");
+    let file = d.write("Jenkinsfile", "// as on disk\ndeploy()\n");
+    let mut srv = Server::start(&d.0);
+    let caps = srv.initialize("[\"utf-16\"]");
+    assert_eq!(
+        caps.get("capabilities").get("referencesProvider"),
+        &Value::Bool(true)
+    );
+    let text = "^deploy()\ndeploy.roll()\nsh 'x'\n";
+    open_at(&mut srv, &file, text);
+    let uses = [
+        "Jenkinsfile:0:0",
+        "Jenkinsfile:1:0",
+        "ci/a.jenkinsfile:0:16",
+        "vars/deploy.groovy:1:17",
+        "vars/other.groovy:1:2",
+    ];
+    let decls = ["vars/deploy.groovy:0:4", "vars/deploy.groovy:1:4"];
+    let found = references(&mut srv, &d, &file, text, false).unwrap();
+    assert_eq!(found, uses);
+    let found = references(&mut srv, &d, &file, text, true).unwrap();
+    assert_eq!(found, [&decls[..], &uses].concat());
+    // from the declaration
+    let at_call = step.replacen("call", "^call", 1);
+    open_at(&mut srv, &deploy, &at_call);
+    let found = references(&mut srv, &d, &deploy, &at_call, false).unwrap();
+    assert_eq!(found, uses);
+    assert_eq!(definitions(&mut srv, &d, &deploy, &at_call), decls);
+    let at_roll = step.replacen("def roll", "def ^roll", 1);
+    let found = references(&mut srv, &d, &deploy, &at_roll, false).unwrap();
+    assert_eq!(found, ["Jenkinsfile:1:7", "vars/deploy.groovy:0:14"]);
+    let other = "deploy()\ndeploy.^roll()\nsh 'x'\n";
+    let found = references(&mut srv, &d, &file, other, true).unwrap();
+    assert_eq!(
+        found,
+        [
+            "vars/deploy.groovy:2:4",
+            "Jenkinsfile:1:7",
+            "vars/deploy.groovy:0:14"
+        ]
+    );
+    // not a step, or none of this project's
+    let sh = "deploy()\ndeploy.roll()\n^sh 'x'\n";
+    assert_eq!(references(&mut srv, &d, &file, sh, true), None);
+    let (_, log) = srv.finish();
+    assert!(log.contains("in 1 files that don't parse"), "{log}");
+}
+
+#[test]
+fn references_are_to_the_step_of_the_same_library() {
+    let d = Dir::new("references-vars");
+    for lib in ["one", "two"] {
+        d.write(&format!("{lib}/vars/build.groovy"), "def call() { }\n");
+        d.write(&format!("{lib}/Jenkinsfile"), "build()\n");
+    }
+    d.write("Jenkinsfile", "build()\n");
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    let file = d.0.join("one/Jenkinsfile");
+    open_at(&mut srv, &file, "^build()\n");
+    assert_eq!(
+        references(&mut srv, &d, &file, "^build()\n", false).unwrap(),
+        // the one outside both may be either
+        ["Jenkinsfile:0:0", "one/Jenkinsfile:0:0"]
+    );
+    srv.finish();
+}
+
+#[test]
+fn too_many_files_to_search_is_an_error_not_a_partial_list() {
+    let d = Dir::new("references-cap");
+    d.write("vars/build.groovy", "def call() { }\n");
+    let file = d.0.join("Jenkinsfile");
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    open_at(&mut srv, &file, "^build()\n");
+    // with these two, 2,000 files
+    for i in 0..1_998 {
+        d.write(&format!("jobs/{i}.groovy"), "build()\n");
+    }
+    let found = references(&mut srv, &d, &file, "^build()\n", false).unwrap();
+    assert_eq!(found.len(), 1_999);
+    d.write("jobs/one-more.groovy", "build()\n");
+    srv.notify(
+        "textDocument/didSave",
+        &format!("{{\"textDocument\":{{\"uri\":{}}}}}", js(&uri(&file))),
+    );
+    srv.diagnostics(&uri(&file));
+    let v = srv.request("textDocument/references", &position(&file, "^build()\n"));
+    assert_eq!(v.get("error").get("code"), &Value::Num("-32803".into()));
+    let (_, log) = srv.finish();
+    assert!(log.contains("over 2000 files mention build"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_repository_has_no_references() {
+    let d = Dir::new("references-links");
+    let repo = linked_steps(&d);
+    d.write("repo/Jenkinsfile", "inside()\noutside()\n");
+    for dir in ["linked", "git", "config"] {
+        d.write(&format!("repo/{dir}/Jenkinsfile"), "secret()\n");
+    }
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        (
+            "Jenkinsfile",
+            "^inside()\noutside()\n",
+            Some(vec![
+                "repo/vars/inside.groovy:0:4".to_string(),
+                "repo/Jenkinsfile:0:0".to_string(),
+            ]),
+        ),
+        ("Jenkinsfile", "inside()\n^outside()\n", None),
+        ("linked/Jenkinsfile", "^secret()\n", None),
+        ("git/Jenkinsfile", "^secret()\n", None),
+        ("config/Jenkinsfile", "^secret()\n", None),
+    ] {
+        let file = repo.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(references(&mut srv, &d, &file, text, true), want, "{text}");
+    }
+    srv.finish();
+}

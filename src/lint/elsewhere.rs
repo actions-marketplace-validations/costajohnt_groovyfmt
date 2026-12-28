@@ -451,6 +451,25 @@ impl Projects {
         found.dedup();
         Ok(found)
     }
+
+    /// The files of the project of the file at `path`, in order, with the `open` ones of it. An
+    /// error if it is too large to search.
+    pub fn files(&self, path: &Path, open: &[&Path]) -> Result<Vec<PathBuf>, String> {
+        let file = config::normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        let Some(root) = root_of(&file) else {
+            return Ok(Vec::new());
+        };
+        let cell = self.files_of(&root);
+        let Some((files, false)) = cell.get() else {
+            return Err(format!("{} is too large to search", root.display()));
+        };
+        let mut all = files.clone();
+        let open = open.iter().filter(|f| f.starts_with(&root));
+        all.extend(open.map(|f| f.to_path_buf()));
+        all.sort();
+        all.dedup();
+        Ok(all)
+    }
 }
 
 /// Whether `file` is under `root` once links are followed, its directories' included: a pull
