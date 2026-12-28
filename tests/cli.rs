@@ -868,11 +868,53 @@ fn json_records_unreadable_files_as_errors() {
 }
 
 #[test]
+fn an_excluded_path_under_strict() {
+    let d = Dir::new("excluded-strict");
+    d.write(".groovyfmt.toml", "exclude = [\"A.groovy\"]\n");
+    d.write("A.groovy", "println 1\n");
+    let strict = ["--lint", "--strict"];
+    let o = run(&d.0, &[&strict[..], &["A.groovy"]].concat(), None);
+    assert_eq!(o.status.code(), Some(1));
+    let stdin = ["--stdin", "--stdin-filepath", "A.groovy"];
+    let o = run(&d.0, &[&strict[..], &stdin].concat(), Some("println 1\n"));
+    assert_eq!(o.status.code(), Some(0));
+}
+
+#[test]
+fn reports_without_a_place_for_a_skipped_file_say_so_on_stderr() {
+    let d = Dir::new("skipped-report");
+    d.write("A.groovy", "println 1\n");
+    std::fs::write(d.0.join("Utf.groovy"), b"\xff\xfe").unwrap();
+    for (format, says) in [
+        ("sarif", true),
+        ("checkstyle", true),
+        ("gitlab", true),
+        // these list the file
+        ("json", false),
+        ("html", false),
+    ] {
+        for mode in ["--lint", "--syntax"] {
+            let args = [mode, "--output-format", format];
+            let o = run(&d.0, &args, None);
+            assert_eq!(o.status.code(), Some(0), "{args:?}");
+            let want = "groovyfmt: 1 skipped (the text output with -v shows why)\n";
+            assert_eq!(stderr(&o), if says { want } else { "" }, "{args:?}");
+            // nothing to say when nothing was skipped
+            let o = run(&d.0, &[&args[..], &["A.groovy"]].concat(), None);
+            assert_eq!(stderr(&o), "", "{args:?}");
+        }
+    }
+}
+
+#[test]
 fn sarif_output_for_lint_and_parse_errors() {
     let d = json_dir("sarif");
     let o = run(&d.0, &["--lint", "--output-format", "sarif"], None);
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(stderr(&o), "");
+    assert_eq!(
+        stderr(&o),
+        "groovyfmt: 1 skipped (the text output with -v shows why)\n"
+    );
     let s = stdout(&o);
     assert!(
         s.starts_with(r#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"groovyfmt","#),
@@ -5343,7 +5385,8 @@ fn checkstyle_gitlab_and_html_reports() {
     d.write("Fine.groovy", PRETTY);
     let lint = |args: &[&str]| run(&d.0, &[&["--lint", "--output-format"], args].concat(), None);
     let o = lint(&["checkstyle"]);
-    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    let skipped = "groovyfmt: 1 skipped (the text output with -v shows why)\n".to_string();
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), skipped.clone()));
     assert_eq!(
         stdout(&o),
         format!(
@@ -5362,7 +5405,7 @@ fn checkstyle_gitlab_and_html_reports() {
         )
     );
     let o = lint(&["gitlab", "."]);
-    assert_eq!((o.status.code(), stderr(&o)), (Some(1), String::new()));
+    assert_eq!((o.status.code(), stderr(&o)), (Some(1), skipped));
     let s = stdout(&o);
     assert_eq!(s.lines().count(), 5, "{s}");
     assert!(s.contains(r#"{"description":"UnusedImport: The [a.b.Unused] import is never referenced","check_name":"UnusedImport","fingerprint":""#), "{s}");
