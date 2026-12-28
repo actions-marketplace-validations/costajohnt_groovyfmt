@@ -438,7 +438,7 @@ Which of CodeNarc's rules on layout are here, and which are the formatter's:
 
 - A rule on the spaces within a line, on indentation, or on what formatting always does belongs to the formatter: running it is the fix. Those have no lint rule. `--import-codenarc` lists them with the setting that covers each ([migrating from CodeNarc](#migrating-from-codenarc)).
 - A rule on where a line breaks, or on a single blank line, is a lint rule, since formatting leaves both as written. So is a rule that adds or removes a token.
-- No layout rule asks for what formatting takes away. After `--lint --fix`, formatting may still have to indent the new lines; then neither changes anything more, whichever ran first.
+- No layout rule asks for what formatting takes away. After `--lint --fix`, formatting may still have to indent the new lines; then neither changes anything more, whichever ran first. With `max_line_length`, formatting can break a list over several lines, which TrailingComma then wants a comma in; the next `--lint --fix` adds it, and formatting keeps it.
 
 These rules never keep the fix of another rule from being made: a last import may go although a blank line is then missing, or no longer missing, after it.
 
