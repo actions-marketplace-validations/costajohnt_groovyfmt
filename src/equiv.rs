@@ -1,8 +1,9 @@
 //! The safety checks behind every edit: formatting, wrapping, `--lines` and `--fix` keep
 //! every token and the shape of the parse tree, outside the ranges an edit rewrites.
 
+use crate::kind;
 use std::ops::Range;
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Tree, TreeCursor};
 
 /// A node's kind, field in its parent and depth, in document order (see `shape`).
 pub type Shape = Vec<(u16, Option<u16>, usize)>;
@@ -29,12 +30,65 @@ pub fn tokens<'a>(
         }
         if n.child_count() == 0 {
             let t = crate::text(n, src);
-            let trim = trim_comments && n.kind().contains("comment");
+            let trim = trim_comments && kind::is(n, kind::COMMENT);
             v.push((n.kind_id(), if trim { t.trim_end() } else { t }));
         }
         true
     });
     v
+}
+
+/// Whether two texts have the same leaf tokens, comments aside from the whitespace they end in:
+/// `tokens(a, a_tree, &[], true) == tokens(b, b_tree, &[], true)`, read side by side.
+fn same_tokens((a, a_tree): (&str, &Tree), (b, b_tree): (&str, &Tree)) -> bool {
+    let token = |n: Node, src| {
+        let t = crate::text(n, src);
+        let comment = kind::is(n, kind::COMMENT);
+        (n.kind_id(), if comment { t.trim_end() } else { t })
+    };
+    let (mut x, mut y) = (Leaves::new(a_tree), Leaves::new(b_tree));
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return true,
+            (Some(m), Some(n)) if token(m, a) == token(n, b) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The leaves of a tree, in document order.
+struct Leaves<'t> {
+    cursor: TreeCursor<'t>,
+    /// The cursor is at the last leaf returned (`Some(true)`), at the root before the first
+    /// (`Some(false)`), or past the end
+    at: Option<bool>,
+}
+
+impl<'t> Leaves<'t> {
+    fn new(tree: &'t Tree) -> Leaves<'t> {
+        Leaves {
+            cursor: tree.walk(),
+            at: Some(false),
+        }
+    }
+}
+
+impl<'t> Iterator for Leaves<'t> {
+    type Item = Node<'t>;
+
+    fn next(&mut self) -> Option<Node<'t>> {
+        if self.at? {
+            while !self.cursor.goto_next_sibling() {
+                if !self.cursor.goto_parent() {
+                    self.at = None;
+                    return None;
+                }
+            }
+        }
+        while self.cursor.goto_first_child() {}
+        self.at = Some(true);
+        Some(self.cursor.node())
+    }
 }
 
 /// Visit each node outside `skip` as (kind, field, depth) in document order, until `f`
@@ -100,6 +154,6 @@ pub fn whitespace_only(
     same_shape: bool,
 ) -> bool {
     !out_tree.root_node().has_error()
-        && tokens(src, tree, &[], true) == tokens(out, out_tree, &[], true)
+        && same_tokens((src, tree), (out, out_tree))
         && (!same_shape || shape(tree, &[]) == shape(out_tree, &[]))
 }
