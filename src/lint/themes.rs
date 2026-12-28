@@ -3,12 +3,12 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{annotations, has_modifier, operator};
+use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
     Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
     generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
-    sizes,
+    sizes, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -31,6 +31,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     generic::RULES,
     layout::RULES,
     braces::RULES,
+    unnecessary::RULES,
     conventions::RULES,
     duplicates::RULES,
 ];
@@ -38,7 +39,12 @@ pub(super) const PARTS: &[&[Rule]] = &[
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
 #[cfg(test)]
 pub(super) fn themed(rule: &str) -> bool {
-    PARTS.iter().copied().flatten().any(|r| r.name == rule)
+    place(rule).is_some()
+}
+
+/// The place of a rule in `PARTS`, which is its bit in `On`.
+fn place(rule: &str) -> Option<usize> {
+    PARTS.iter().copied().flatten().position(|r| r.name == rule)
 }
 
 /// The rules of `PARTS` that are on, a bit for each in order. What only rules that are off
@@ -109,6 +115,11 @@ impl On {
         (0..WORDS).any(|i| self.0[i] & rules.0[i] != 0)
     }
 
+    /// Whether `rule` is one of `PARTS` that is off, whose reports say nothing.
+    pub fn is_off(self, rule: &str) -> bool {
+        place(rule).is_some_and(|i| self.0[i / 64] >> (i % 64) & 1 == 0)
+    }
+
     /// Whether a rule is on that needs the nodes of `MORE_KINDS`.
     pub fn needs_more(self) -> bool {
         self.any(NEED_MORE)
@@ -173,6 +184,7 @@ pub(super) const NAMING: On = On::theme(naming::RULES);
 pub(super) const SIZES: On = On::theme(sizes::RULES);
 pub(super) const GENERIC: On = On::theme(generic::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
+const UNNECESSARY: On = On::theme(unnecessary::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -192,12 +204,16 @@ pub(super) const LAYOUT_NODES: On = On::of(&[
     "TrailingComma",
 ]);
 /// The rules for which `check` looks at `MORE_KINDS`.
-const NEED_MORE: On = RETURNS.and(BOOLEANS).and(DECLARATIONS).and(On::of(&[
-    "MultipleUnaryOperators",
-    "GStringAsMapKey",
-    "GStringExpressionWithinString",
-    "LongLiteralWithLowerCaseL",
-]));
+const NEED_MORE: On = RETURNS
+    .and(BOOLEANS)
+    .and(DECLARATIONS)
+    .and(UNNECESSARY)
+    .and(On::of(&[
+        "MultipleUnaryOperators",
+        "GStringAsMapKey",
+        "GStringExpressionWithinString",
+        "LongLiteralWithLowerCaseL",
+    ]));
 
 /// Whether the file is one CodeNarc takes for a test by its name.
 pub(super) fn is_test_file(path: &Path) -> bool {
@@ -266,6 +282,10 @@ pub(super) const MORE_KINDS: &[&str] = &[
     "named_argument",
     "number_literal",
     "string_literal",
+    "assert_statement",
+    "block",
+    "ternary_expression",
+    "try_statement",
 ];
 
 /// What the rules know about the node they look at besides the node.
@@ -282,6 +302,7 @@ pub(super) struct Cx<'t, 'c> {
     at: usize,
     path: &'c Path,
     file: &'c File<'t>,
+    tree: &'c Lazy<'t>,
 }
 
 /// A node that opens a scope (`opens_scope`), with what the rules ask of the scopes around
@@ -376,6 +397,10 @@ struct File<'t> {
     /// Whether the file imports something of JUnit 4 or later, and an `Immutable`.
     junit: OnceCell<bool>,
     immutable: OnceCell<bool>,
+    /// Where each comment starts, in order.
+    comments: OnceCell<Vec<usize>>,
+    /// The statements that always end in a `return` (`Cx::always_returns`), by id.
+    returning: OnceCell<HashSet<usize>>,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -580,6 +605,61 @@ impl<'t> Cx<'t, '_> {
         let rest = &self.nodes[self.at + 1..];
         rest.get(rest.partition_point(|n| n.start_byte() < from))
             .copied()
+    }
+
+    /// The node around `n`. Asking builds an index of the whole tree, once per file.
+    pub fn parent(&self, n: Node) -> Option<Node<'t>> {
+        self.tree.parent(n)
+    }
+
+    /// The named node after `n` in its parent.
+    pub fn after(&self, n: Node) -> Option<Node<'t>> {
+        self.tree.after(n)
+    }
+
+    /// Whether there is a comment in these bytes.
+    pub fn has_comment(&self, range: std::ops::Range<usize>) -> bool {
+        let all = self.file.comments.get_or_init(|| {
+            let mut all = Vec::new();
+            crate::preorder(self.tree.root(), |n| {
+                if is_comment(n) {
+                    all.push(n.start_byte());
+                }
+                true
+            });
+            all
+        });
+        let next = all.partition_point(|&c| c < range.start);
+        all.get(next).is_some_and(|&c| c < range.end)
+    }
+
+    /// Whether every way through the statement `s` comes to a `return` in it: an `if` with a
+    /// `return` in each branch, or a block with such a statement.
+    pub fn always_returns(&self, s: Node) -> bool {
+        let all = self.file.returning.get_or_init(|| {
+            let mut all = HashSet::new();
+            // what is in a node comes after it
+            for n in self.nodes.iter().rev() {
+                let has = |field| {
+                    n.child_by_field_name(field)
+                        .is_some_and(|b| all.contains(&b.id()))
+                };
+                let returns = match n.kind() {
+                    "return_statement" => true,
+                    "if_statement" => has("consequence") && has("alternative"),
+                    "block" => {
+                        let mut c = n.walk();
+                        n.named_children(&mut c).any(|s| all.contains(&s.id()))
+                    }
+                    _ => false,
+                };
+                if returns {
+                    all.insert(n.id());
+                }
+            }
+            all
+        });
+        all.contains(&s.id())
     }
 
     /// Leaves a mark on a node that comes later.
@@ -1010,15 +1090,18 @@ pub(super) fn is_static(field: Node) -> bool {
 
 /// `nodes`: the nodes of the kinds in `KINDS`, in preorder; `leaves`: those that can hold a
 /// name (`unused::LEAVES`). Of `MORE_KINDS` they can be missing if no rule needs those.
-pub(super) fn check(
+#[allow(clippy::too_many_arguments)] // what a file is, and what the config says
+pub(super) fn check<'t>(
     path: &Path,
-    src: &str,
+    src: &'t str,
     on: On,
     options: &Options,
-    nodes: &[Node],
+    nodes: &[Node<'t>],
+    tree: &Lazy<'t>,
     leaves: &[Node],
     v: &mut Vec<Violation>,
 ) {
+    let unnecessary = on.any(UNNECESSARY);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1050,7 +1133,11 @@ pub(super) fn check(
             at,
             path,
             file: &file,
+            tree,
         };
+        if unnecessary {
+            unnecessary::node(&cx, kind, n, v);
+        }
         match kind {
             "method_invocation" | "command_chain" => {
                 if on.any(BOOLEANS) {
@@ -1205,6 +1292,7 @@ pub(super) fn check(
         at: 0,
         path,
         file: &file,
+        tree,
     };
     v.splice(start..start, classes);
     for (f, returned) in &functions {
@@ -1236,6 +1324,34 @@ pub(super) mod tests {
             .filter(|v| v.rule == rule)
             .map(|v| v.line)
             .collect()
+    }
+
+    /// What the walk of these rules alone finds in `src`, for measuring it: some of the
+    /// other rules are slow on code nested hundreds deep.
+    pub fn walk(src: &str) -> Vec<Violation> {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&crate::GROOVY.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        assert!(!tree.root_node().has_error(), "parses");
+        let mut nodes = Vec::new();
+        crate::preorder(tree.root_node(), |n| {
+            if KINDS.contains(&n.kind()) || MORE_KINDS.contains(&n.kind()) {
+                nodes.push(n);
+            }
+            true
+        });
+        let mut v = Vec::new();
+        check(
+            Path::new("A.groovy"),
+            src,
+            On::ALL,
+            &options::Options::default(),
+            &nodes,
+            &crate::lint::ast::lazy(src, tree.root_node()),
+            &[],
+            &mut v,
+        );
+        v
     }
 
     /// What the rules that aren't in `PARTS` report in `src`.
@@ -1322,6 +1438,7 @@ pub(super) mod tests {
                 On::ALL,
                 &options::NONE,
                 &nodes,
+                &crate::lint::ast::lazy(src, tree.root_node()),
                 &leaves,
                 &mut v,
             );

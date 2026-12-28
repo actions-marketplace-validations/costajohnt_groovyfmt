@@ -13,6 +13,7 @@
 - Rules on size and complexity, off by default, with CodeNarc's options and limits: LineLength, MethodSize, ClassSize, MethodCount, ParameterCount, NestedBlockDepth, CyclomaticComplexity and AbcMetric. LineLength takes `max_line_length` as its limit where a config sets it.
 - Rules for what a project doesn't want in its code, or wants in every file, off by default: IllegalRegex, IllegalString, IllegalClassReference, IllegalPackageReference, IllegalSubclass, IllegalClassMember, RequiredRegex and RequiredString.
 - These 16 rules can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
+- 15 more CodeNarc rules, on words and statements that can go: `UnnecessaryReturnKeyword`, `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryConstructor` and others. All are off by default. `--fix` fixes 12 of them, where the code does the same afterwards on Groovy 2.4 to 5.
 
 ### Changed
 
@@ -20,6 +21,7 @@
 
 ### Fixed
 
+- `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes them one rule at a time.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 
 ## 0.33.0 (2026-12-28)

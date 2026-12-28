@@ -198,6 +198,21 @@ ElseBlockBraces = true
 ForStatementBraces = true
 IfStatementBraces = true
 WhileStatementBraces = true
+UnnecessaryCatchBlock = true
+UnnecessaryConstructor = true
+UnnecessaryDefInFieldDeclaration = true
+UnnecessaryDefInMethodDeclaration = true
+UnnecessaryDefInVariableDeclaration = true
+UnnecessaryElseStatement = true
+UnnecessaryFinalOnPrivateMethod = true
+UnnecessaryIfStatement = true
+UnnecessaryNullCheck = true
+UnnecessaryNullCheckBeforeInstanceOf = true
+UnnecessaryOverridingMethod = true
+UnnecessaryPublicModifier = true
+UnnecessaryReturnKeyword = false
+UnnecessaryTernaryExpression = true
+UnnecessaryTransientModifier = true
 ClassJavadoc = false
 ClosureAsLastMethodParameter = true
 CompileStatic = false
@@ -215,7 +230,7 @@ DuplicateNumberLiteral = false
 DuplicateStringLiteral = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (145):
+# Enabled in the source, no groovyfmt equivalent yet (131):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
 #   CloseWithoutCloseable, ConfusingTernary, ConsecutiveLiteralAppends,
@@ -253,18 +268,12 @@ DuplicateStringLiteral = false
 #   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
 #   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
 #   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
-#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
-#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
-#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement, UnnecessaryFail,
-#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
-#   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryObjectReferences,
-#   UnnecessaryOverridingMethod, UnnecessaryPackageReference,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
-#   UnnecessarySafeNavigationOperator, UnnecessaryStringInstantiation,
-#   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
+#   UnnecessaryCollectCall, UnnecessaryDotClass, UnnecessaryDoubleInstantiation,
+#   UnnecessaryFail, UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryObjectReferences, UnnecessaryPackageReference,
+#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
+#   UnnecessaryStringInstantiation, UnnecessaryToString,
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,

@@ -9,7 +9,7 @@ use super::pattern::{Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{
     Rule, Violation, braces, conventions, design, duplicates, general, generic, layout, naming,
-    sizes, unused,
+    sizes, unnecessary, unused,
 };
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
@@ -66,6 +66,7 @@ const PARTS: &[&[RuleOptions]] = &[
     generic::OPTIONS,
     layout::OPTIONS,
     braces::OPTIONS,
+    unnecessary::OPTIONS,
     conventions::OPTIONS,
     duplicates::OPTIONS,
 ];
@@ -785,7 +786,7 @@ pub(super) mod tests {
     /// each with its message.
     pub fn found(path: &str, src: &str, rule: &str, to: &str) -> Vec<(usize, String)> {
         let cfg = Config::parse(&format!("[lint]\n{rule} = {to}")).unwrap();
-        let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+        let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
         let vs = lint_opt_in(Path::new(path), src, None, &cx).expect("parses");
         let vs = vs.into_iter().filter(|v| v.rule == rule);
         vs.map(|v| (v.line, v.message)).collect()

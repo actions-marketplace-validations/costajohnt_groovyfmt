@@ -198,6 +198,21 @@ ElseBlockBraces = true
 ForStatementBraces = true
 IfStatementBraces = true
 WhileStatementBraces = true
+UnnecessaryCatchBlock = true
+UnnecessaryConstructor = true
+UnnecessaryDefInFieldDeclaration = true
+UnnecessaryDefInMethodDeclaration = true
+UnnecessaryDefInVariableDeclaration = true
+UnnecessaryElseStatement = true
+UnnecessaryFinalOnPrivateMethod = true
+UnnecessaryIfStatement = true
+UnnecessaryNullCheck = true
+UnnecessaryNullCheckBeforeInstanceOf = true
+UnnecessaryOverridingMethod = true
+UnnecessaryPublicModifier = true
+UnnecessaryReturnKeyword = false
+UnnecessaryTernaryExpression = true
+UnnecessaryTransientModifier = true
 ClassJavadoc = false
 ClosureAsLastMethodParameter = true
 CompileStatic = false
@@ -215,7 +230,7 @@ DuplicateNumberLiteral = { doNotApplyToFileNames = "*Spec.groovy, Crawler.groovy
 DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDriverWithExpectations.groovy, Configuration.groovy, Page.groovy, BindingUpdater.groovy, TextMatchingSupport.groovy, DefaultNavigator.groovy" }
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (88):
+# Enabled in the source, no groovyfmt equivalent yet (74):
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
 #   CouldBeSwitchStatement, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
@@ -237,18 +252,12 @@ DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDrive
 #   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
-#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
-#   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryOverridingMethod,
-#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFloatInstantiation,
+#   UnnecessaryInstantiationToGetClass, UnnecessaryIntegerInstantiation,
+#   UnnecessaryLongInstantiation, UnnecessaryParenthesesForMethodCallWithClosure,
 #   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
-#   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
-#   UseCollectMany, UseCollectNested
+#   UnnecessaryToString, UseCollectMany, UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

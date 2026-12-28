@@ -112,6 +112,7 @@ const PARTS: &[&[Rule]] = &[
     generic::RULES,
     layout::RULES,
     braces::RULES,
+    unnecessary::RULES,
     conventions::RULES,
     duplicates::RULES,
 ];
@@ -184,6 +185,7 @@ mod sizes;
 mod spock;
 mod suppress;
 mod themes;
+mod unnecessary;
 mod unused;
 
 pub(crate) use ast::Source;
@@ -264,6 +266,10 @@ pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
 
 type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
 
+/// Pairs of rules of which one asks for what the other reports. While both are on, neither
+/// has a fix, as `fix` would go back and forth between them.
+const OPPOSED: &[[&str; 2]] = &[["ImplicitReturnStatement", "UnnecessaryReturnKeyword"]];
+
 /// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, that the options in
 /// `base` don't leave out, judged without the project's Spock base classes. What `fix` checks
 /// its edits against; `run` adds the config's and the project's filters.
@@ -275,6 +281,11 @@ pub fn lint_opt_in(
 ) -> Result<Vec<Violation>, &'static str> {
     let mut vs = lint_with(path, src, base)?;
     opt_in_fixes(&mut vs, src, compile);
+    if !base.unfixed.is_empty() {
+        for v in vs.iter_mut().filter(|v| base.unfixed.contains(&v.rule)) {
+            v.fix = None;
+        }
+    }
     base.options.scope(path, src, &mut vs);
     Ok(vs)
 }
@@ -303,15 +314,12 @@ pub fn run(
     // and UnusedSuppression, which judges a suppression of a rule that is off too
     let all = cfg.rule_enabled("UnusedSuppression");
     let spock = all || spock::RULES.iter().any(|r| cfg.rule_enabled(r.name));
-    let mut cx = if spock {
+    let cx = if spock {
         projects.spec_base(real)
     } else {
         projects.gradle_context()
     }
-    .with_options(&cfg.options);
-    if !all {
-        cx.themes = themes::On::new(|r| cfg.on(r));
-    }
+    .for_config(cfg);
     let mut vs = lint_opt_in(path, src, compile, &cx)?;
     vs.retain(|v| cfg.rule_enabled(v.rule));
     projects.filter(real, src, &mut vs);
@@ -428,6 +436,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         base.themes,
         base.options,
         &themed,
+        &source,
         &name_leaves,
         &mut v,
     );

@@ -198,6 +198,21 @@ ElseBlockBraces = true
 ForStatementBraces = true
 IfStatementBraces = "info"
 WhileStatementBraces = true
+UnnecessaryCatchBlock = true
+UnnecessaryConstructor = true
+UnnecessaryDefInFieldDeclaration = true
+UnnecessaryDefInMethodDeclaration = true
+UnnecessaryDefInVariableDeclaration = true
+UnnecessaryElseStatement = true
+UnnecessaryFinalOnPrivateMethod = true
+UnnecessaryIfStatement = true
+UnnecessaryNullCheck = true
+UnnecessaryNullCheckBeforeInstanceOf = true
+UnnecessaryOverridingMethod = true
+UnnecessaryPublicModifier = true
+UnnecessaryReturnKeyword = true
+UnnecessaryTernaryExpression = true
+UnnecessaryTransientModifier = true
 ClassJavadoc = false
 ClosureAsLastMethodParameter = true
 CompileStatic = true
@@ -215,7 +230,7 @@ DuplicateNumberLiteral = { doNotApplyToClassNames = "*Spec" }
 DuplicateStringLiteral = { doNotApplyToClassNames = "*Spec" }
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (142):
+# Enabled in the source, no groovyfmt equivalent yet (127):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
 #   CloseWithoutCloseable, ConfusingTernary, ConsecutiveLiteralAppends,
@@ -250,22 +265,17 @@ DuplicateStringLiteral = { doNotApplyToClassNames = "*Spec" }
 #   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
-#   UnnecessaryFail, UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryGetter, UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
-#   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryObjectReferences,
-#   UnnecessaryOverridingMethod, UnnecessaryParenthesesForMethodCallWithClosure,
-#   UnnecessaryPublicModifier, UnnecessaryReturnKeyword,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
+#   UnnecessaryFloatInstantiation, UnnecessaryGetter, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryObjectReferences, UnnecessaryParenthesesForMethodCallWithClosure,
 #   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
-#   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VolatileLongOrDoubleField
+#   UnnecessaryToString, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
+#   VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass

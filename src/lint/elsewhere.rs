@@ -155,6 +155,9 @@ pub struct Context<'a> {
     pub(super) themes: super::themes::On,
     /// What the config tells the rules.
     pub(super) options: &'a Options,
+    /// The rules that are on together with one that asks for the opposite (`OPPOSED`), whose
+    /// fixes would undo each other: they report without a fix.
+    pub(super) unfixed: Vec<&'static str>,
 }
 
 impl<'a> Context<'a> {
@@ -166,12 +169,40 @@ impl<'a> Context<'a> {
             gradle: None,
             themes: super::themes::On::ALL,
             options: &options::NONE,
+            unfixed: Vec::new(),
         }
     }
 
-    /// The same with the options of a config.
+    /// The same for a config: its options, and of the themed rules those it has on.
+    pub fn for_config(self, cfg: &'a crate::config::Config) -> Context<'a> {
+        // which judges a suppression of a rule that is off too
+        let all = cfg.rule_enabled("UnusedSuppression");
+        Context {
+            options: &cfg.options,
+            themes: if all {
+                self.themes
+            } else {
+                super::themes::On::new(|r| cfg.on(r))
+            },
+            unfixed: super::OPPOSED
+                .iter()
+                .filter(|pair| pair.iter().all(|r| cfg.rule_enabled(r)))
+                .flatten()
+                .copied()
+                .collect(),
+            ..self
+        }
+    }
+
+    /// The same with options alone, all themed rules still on.
+    #[cfg(test)]
     pub fn with_options(self, options: &'a Options) -> Context<'a> {
         Context { options, ..self }
+    }
+
+    /// Whether `rule` is one the config has off, and that is only worked out when it is on.
+    pub(crate) fn is_off(&self, rule: &str) -> bool {
+        self.themes.is_off(rule)
     }
 }
 
