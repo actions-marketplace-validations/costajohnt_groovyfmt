@@ -259,34 +259,54 @@ IfStatementCouldBeTernary = false
 InvertedCondition = true
 InvertedIfElse = true
 TernaryCouldBeElvis = true
+ExplicitArrayListInstantiation = true
+ExplicitCallToAndMethod = true
+ExplicitCallToCompareToMethod = false
+ExplicitCallToDivMethod = true
+ExplicitCallToEqualsMethod = false
+ExplicitCallToGetAtMethod = true
+ExplicitCallToLeftShiftMethod = { ignoreThisReference = true }
+ExplicitCallToMinusMethod = true
+ExplicitCallToModMethod = true
+ExplicitCallToMultiplyMethod = true
+ExplicitCallToOrMethod = true
+ExplicitCallToPlusMethod = true
+ExplicitCallToPowerMethod = true
+ExplicitCallToPutAtMethod = true
+ExplicitCallToRightShiftMethod = true
+ExplicitCallToXorMethod = true
+ExplicitHashMapInstantiation = true
+ExplicitHashSetInstantiation = true
+ExplicitLinkedHashMapInstantiation = true
+ExplicitLinkedListInstantiation = true
+ExplicitStackInstantiation = true
+ExplicitTreeSetInstantiation = true
+CloseWithoutCloseable = true
+Instanceof = false
+JUnitPublicNonTestMethod = false
+JUnitTestMethodWithoutAssert = true
+Println = true
+StatelessClass = true
+SystemErrPrint = true
+SystemOutPrint = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (70):
+# Enabled in the source, no groovyfmt equivalent yet (44):
 #   AbstractClassWithPublicConstructor, AssignCollectionSort, AssignCollectionUnique,
-#   ChainedTest, CloseWithoutCloseable, ConstantsOnlyInterface, CoupledTestCase,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod, ExplicitCallToDivMethod,
-#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
-#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
-#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
-#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
-#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FinalClassWithProtectedMember,
+#   ChainedTest, ConstantsOnlyInterface, CoupledTestCase, FinalClassWithProtectedMember,
 #   GetterMethodCouldBeProperty, ImplementationAsType, JUnitAssertAlwaysFails,
 #   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
 #   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
-#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
-#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, NestedForLoop,
-#   NoJavaUtilDate, NoScriptBindings, NonFinalSubclassOfSensitiveInterface,
-#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, ParameterReassignment, Println, PrivateFieldCouldBeFinal,
-#   PublicMethodsBeforeNonPublicMethods, StatelessClass, StatelessSingleton,
-#   StaticFieldsBeforeInstanceFields, SwallowThreadDeath, SystemErrPrint, SystemOutPrint,
-#   SystemRunFinalizersOnExit, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField
+#   JUnitTearDownCallsSuper, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
+#   JUnitUnnecessaryThrowsException, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
+#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
+#   OptionalField, OptionalMethodParameter, ParameterReassignment,
+#   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, SwallowThreadDeath, SystemRunFinalizersOnExit,
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
+#   UseCollectNested, VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

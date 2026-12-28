@@ -324,6 +324,50 @@ impl Pattern {
         })
     }
 
+    /// Any one of several, separated by commas: `check.*,verify[A-Z]{1,2}`. A comma in brackets
+    /// or after a `\` belongs to the pattern it is in.
+    pub fn any(list: &str) -> Result<Pattern, String> {
+        let (mut all, mut start, mut depth) = (Vec::new(), 0, 0usize);
+        let mut escaped = false;
+        for (i, c) in list.char_indices() {
+            if std::mem::take(&mut escaped) {
+                continue;
+            }
+            match c {
+                '\\' => escaped = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    all.push(list[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        all.push(list[start..].trim());
+        all.retain(|p| !p.is_empty());
+        if list.len() > MAX_PATTERN {
+            return Err(format!("longer than {MAX_PATTERN} bytes"));
+        }
+        // `a)|(b` is only right as a part of something else
+        for p in &all {
+            translate(p)
+                .and_then(|re| {
+                    RegexBuilder::new(&re)
+                        .size_limit(MAX_SIZE)
+                        .build()
+                        .map_err(|e| e.to_string())
+                })
+                .map_err(|e| format!("{}: {e}", super::quoted(p)))?;
+        }
+        let any: Vec<String> = all.iter().map(|p| format!("(?:{p})")).collect();
+        let text = list.to_string();
+        Ok(Pattern {
+            text,
+            ..Pattern::new(&any.join("|"))?
+        })
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

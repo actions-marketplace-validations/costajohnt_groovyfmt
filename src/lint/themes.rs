@@ -6,9 +6,9 @@
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
-    generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
-    shorter, simplify, sizes, unnecessary,
+    Rule, Violation, avoided, braces, calls, concurrency, conventions, design, duplicates,
+    exceptions, explicit, generic, import_has, import_name, junit, layout, logging, naming,
+    security, serialization, shorter, simplify, sizes, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -36,6 +36,8 @@ pub(super) const PARTS: &[&[Rule]] = &[
     duplicates::RULES,
     shorter::RULES,
     simplify::RULES,
+    explicit::RULES,
+    avoided::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -189,6 +191,8 @@ const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const UNNECESSARY: On = On::theme(unnecessary::RULES);
 const SHORTER: On = On::theme(shorter::RULES);
 const SIMPLIFY: On = On::theme(simplify::RULES);
+const EXPLICIT: On = On::theme(explicit::RULES);
+const AVOIDED: On = On::theme(avoided::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -214,6 +218,8 @@ const NEED_MORE: On = RETURNS
     .and(UNNECESSARY)
     .and(SHORTER)
     .and(SIMPLIFY)
+    .and(EXPLICIT)
+    .and(AVOIDED)
     .and(On::of(&[
         "MultipleUnaryOperators",
         "GStringAsMapKey",
@@ -237,6 +243,7 @@ pub(super) fn is_test_file(path: &Path) -> bool {
 /// doesn't run there, and those whose code is right in a test.
 #[cfg(test)]
 pub(super) const NOT_IN_TESTS: &[&str] = &[
+    "Instanceof",
     "FileCreateTempFile",
     "InsecureRandom",
     "UnusedObject",
@@ -279,6 +286,7 @@ pub(super) const KINDS: &[&str] = &[
 
 /// Those it looks at only for rules that are off by default (`On::needs_more`).
 pub(super) const MORE_KINDS: &[&str] = &[
+    "instanceof_expression",
     "annotation",
     "return_statement",
     "binary_expression",
@@ -418,6 +426,7 @@ struct File<'t> {
     /// The variables of a script's own code, that of its closures included.
     script_names: OnceCell<HashSet<&'t str>>,
     shorter: shorter::Facts<'t>,
+    avoided: avoided::Facts,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -650,6 +659,11 @@ impl<'t> Cx<'t, '_> {
     /// What the rules of `shorter` know about the file.
     pub fn shorter(&self) -> &shorter::Facts<'t> {
         &self.file.shorter
+    }
+
+    /// What the rules of `avoided` know about the file.
+    pub fn avoided(&self) -> &avoided::Facts {
+        &self.file.avoided
     }
 
     /// Every node of the kinds the walk looks at, in order.
@@ -1215,7 +1229,8 @@ pub(super) fn check<'t>(
     v: &mut Vec<Violation>,
 ) {
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
-    let simplify = on.any(SIMPLIFY);
+    let (simplify, explicit) = (on.any(SIMPLIFY), on.any(EXPLICIT));
+    let avoid = on.any(AVOIDED);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1257,6 +1272,12 @@ pub(super) fn check<'t>(
         }
         if simplify {
             simplify::node(&cx, kind, n, v);
+        }
+        if explicit {
+            explicit::node(&cx, kind, n, v);
+        }
+        if avoid {
+            avoided::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {

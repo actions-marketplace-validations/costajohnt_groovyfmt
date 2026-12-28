@@ -731,6 +731,7 @@ mod tests {
         "import b.C\nclass A {\n  public def f(File x, List<String> xs) {\n    def String s = new String(\"a\".toString());\n    if (x != null && x.getName()) xs.each() { return new Integer('5') }\n    g(b.C.class, { (int) 1 })\n    return xs[xs.size() - 1]\n  }\n}\n",
         "def f(String a, StringBuilder b, c) {\n  if (!a) { b.append('a').append('b') } else { d() }\n  if (!(c in a)) { c = c ? c : 1 } else { d() }\n  if (!c) c = 2\n  if (null == c) { return 'a' + 'b' } else { return 'c' }\n}\n",
         "def f(File a) {\n  return a.getName() ? a.getName() : new String('b')\n}\n",
+        "def f(a, b) {\n  def c = new ArrayList()\n  def Map d = new LinkedHashMap<String, String>()\n  if (!(a.plus(b))) { c.leftShift(new ArrayList<Integer>()) } else { d.putAt('x', a.getAt(0)) }\n  return a.and(b) ? a.and(b) : a.or((int) 1)\n}\n",
         "def f(x) {\n  while (a) xs.each { y -> y.b({ c })\n    if (y != null && y.z) d() else if (e) g() }\n  return x == null ? false : true\n}\n",
     ];
 
@@ -1464,6 +1465,7 @@ def d = ''
                 "}] } else { return [] }\n",
             ),
             ("UnnecessaryCast", "f([1, ", "2", "] as List)"),
+            ("ExplicitCallToPlusMethod", "x.plus(f(", "2", "))"),
         ];
         for (rule, open, inside, close) in shapes {
             let run = |levels: usize| {
