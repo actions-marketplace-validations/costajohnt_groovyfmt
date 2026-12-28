@@ -517,7 +517,7 @@ fn role(n: Node, up: &[Above], src: &str) -> Role {
         | ("update_expression" | "unary_update_expression", "operand") => Role::Assigned,
         (_, "field" | "property" | "method" | "key" | "label") => Role::Other,
         _ if n.kind() != "identifier" => Role::Other,
-        // the grammar reads `String deployApp` and `String a, deployApp` as calls
+        // the grammar reads `String a, deployApp` as a call
         ("command_chain", "argument")
             if p.child_by_field_name("receiver")
                 .is_some_and(|r| names_type(r, src)) =>
@@ -526,7 +526,6 @@ fn role(n: Node, up: &[Above], src: &str) -> Role {
         }
         // and a command of names alone, `a b c d`, as one statement for each
         ("expression_statement", _) => match bare_before {
-            Some(first) if names_type(first, src) => local(n.end_byte()),
             // `a(b).c(d)`: a method of the call's result
             Some(_) if chained => Role::Other,
             _ => read(n, up, src),

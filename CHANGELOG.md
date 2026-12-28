@@ -30,6 +30,7 @@
 
 - A command call whose argument starts with a name reads as one statement: `println x`, `delete fileTree(dir) { ... }`, `foo a + b`. It read as two, or with a closure as a method `fileTree` whose type is `delete`. `String x` with no value is a declaration, `f { }.g()` calls `g` on what `f` returns, and a `/* */` at the start of a line no longer joins its statement to the one before. In 24,072 files of seven open source projects, 1,898 read differently.
   - Lint rules see these as they are. UnusedVariable also reports an unused `String x`, and UnnecessarySetter `setB c`. UnusedMethodParameter, MethodSize and ImplicitReturnStatement no longer take a call for a method, and GradleRemovedApi no longer reports a bare read of a report's `destination`.
+  - `--fix` now also turns `f({ x }).g()` into `f { x }.g()` (ClosureAsLastMethodParameter) and takes the `def` out of `def String x` with no value (UnnecessaryDefInVariableDeclaration).
   - With `max_line_length`, a long line that starts with such a call or with `f { }` can break: `resultOf { a } == 'x'` after the `==`. No file's formatting changes without that option.
 - `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
 - `--fix` makes at most 16 passes over a file, one for each level of fixes nested in one another, and keeps what they fixed in a file that needs more. It made 64, and threw them away. No file of the 24,000 in the test corpus needs more than 4.

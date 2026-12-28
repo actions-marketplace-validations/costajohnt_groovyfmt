@@ -212,16 +212,11 @@ pub(super) fn check<'t>(
     let mut named = None;
     // where the calls and the statements around the node end that get a fix
     let (mut calls, mut last) = (Vec::new(), Vec::new());
-    // where the blocks and closures around the node end, and how many classes are around each
-    let mut blocks: Vec<(usize, usize)> = Vec::new();
-    // the last statement that is an expression, up to its `;`
-    let mut statement = 0..0;
     let mut imports = Vec::new();
     // where the last Javadoc comment ends, if only comments have followed it
     let mut documented = None;
     for (&n, (kind, _)) in nodes.iter().zip(kinds) {
         while classes.pop_if(|(_, end)| *end <= n.start_byte()).is_some() {}
-        while blocks.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
         if *kind == "groovydoc_comment" {
             documented = Some(n.end_byte());
             continue;
@@ -231,7 +226,6 @@ pub(super) fn check<'t>(
             documented = None;
         }
         match *kind {
-            "block" | "closure" => blocks.push((n.end_byte(), classes.len())),
             // `try (def a = b)`
             "resource" if (n.child_by_field_name("type")).is_none_or(|t| p.text(t) == "def") => {
                 let rule = ("VariableTypeRequired", "ignoreVariableNames");
@@ -266,26 +260,14 @@ pub(super) fn check<'t>(
             "local_variable_declaration" | "multi_assignment_declaration" | "field_declaration" => {
                 p.variables(n, kind);
             }
-            // the grammar reads `a b(c) { }` in a method as one too, where it is a call
-            "method_declaration" | "constructor_declaration"
-                if blocks
-                    .last()
-                    .is_none_or(|(_, around)| *around < classes.len()) =>
-            {
+            "method_declaration" | "constructor_declaration" => {
                 let constructor = *kind == "constructor_declaration"
                     && classes.last().is_some_and(|(class, _)| {
                         !class.is_empty() && *class == super::themes::name_of(src, n)
                     });
                 p.method(n, constructor, &mut last);
             }
-            "expression_statement" => {
-                statement = n.named_child(0).map_or(0..0, |e| e.byte_range());
-            }
-            "method_invocation" => {
-                // the grammar reads `f { }.g()` as another call than Groovy does
-                let starts = statement.start == n.start_byte() && statement.end > n.end_byte();
-                p.closure_argument(n, starts, &mut calls);
-            }
+            "method_invocation" => p.closure_argument(n, &mut calls),
             _ => {}
         }
     }
@@ -485,8 +467,8 @@ impl<'t> Pass<'t, '_> {
         });
     }
 
-    /// ClosureAsLastMethodParameter. `starts`: a longer statement starts with `n`. `open`: where the calls around it end that get a fix.
-    fn closure_argument(&mut self, n: Node<'t>, starts: bool, open: &mut Vec<usize>) {
+    /// ClosureAsLastMethodParameter. `open`: where the calls around it end that get a fix.
+    fn closure_argument(&mut self, n: Node<'t>, open: &mut Vec<usize>) {
         while open.pop_if(|end| *end <= n.start_byte()).is_some() {}
         let (Some(function), Some(args)) = (
             n.child_by_field_name("function"),
@@ -532,23 +514,20 @@ impl<'t> Pass<'t, '_> {
         // `foo ({ }).bar()` isn't a call of what is before the `(`
         let adjacent = function.end_byte() == args.start_byte();
         let trailing = comma.is_some_and(|c| c.start_byte() > closure.start_byte());
-        let alone = comma.is_none() && function.kind() == "identifier";
-        let fix =
-            (adjacent && !(starts && alone) && !comment && !trailing && open.len() < MAX_NESTED)
-                .then(|| {
-                    open.push(n.end_byte());
-                    // from the comma before the closure to the `)`; without other arguments from
-                    // the `(`, or from the name: the grammar reads the statement `f { }` as a command
-                    let (from, before) = match comma {
-                        Some(comma) => (comma.start_byte(), ")"),
-                        None if function.kind() == "identifier" => (n.start_byte(), called),
-                        None => (args.start_byte(), ""),
-                    };
-                    Edit {
-                        range: from..close.end_byte(),
-                        with: format!("{before} {}", self.text(closure)),
-                    }
-                });
+        let fix = (adjacent && !comment && !trailing && open.len() < MAX_NESTED).then(|| {
+            open.push(n.end_byte());
+            // from the comma before the closure to the `)`; without other arguments from
+            // the `(`, or from the name: the grammar reads the statement `f { }` as a command
+            let (from, before) = match comma {
+                Some(comma) => (comma.start_byte(), ")"),
+                None if function.kind() == "identifier" => (n.start_byte(), called),
+                None => (args.start_byte(), ""),
+            };
+            Edit {
+                range: from..close.end_byte(),
+                with: format!("{before} {}", self.text(closure)),
+            }
+        });
         self.v.push(Violation {
             fix,
             ..at(
@@ -873,6 +852,9 @@ for (ff in xs) { }
         for (src, to) in [
             ("f(a, { b })\n", "f(a) { b }\n"),
             ("f({ b })\n", "f { b }\n"),
+            ("f({ b }).c()\n", "f { b }.c()\n"),
+            ("f({ b }) == c\n", "f { b } == c\n"),
+            ("f({ b })[0].c\n", "f { b }[0].c\n"),
             ("f( a , { b } )\n", "f( a ) { b }\n"),
             ("x = f({ b }).c()\n", "x = f { b }.c()\n"),
             ("f(1, { b }).c()\n", "f(1) { b }.c()\n"),
@@ -895,8 +877,6 @@ for (ff in xs) { }
             "f(a, { b } /* c */)\n",
             "f({ b } // c\n)\n",
             "f ({ b })\n",
-            "f({ b }).c()\n",
-            "f({ b }) == c\n",
         ] {
             assert_eq!(lines(src, LAST), [1], "{src:?}");
             assert_eq!(fixed(src, &[LAST]), None, "{src:?}");
