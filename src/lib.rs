@@ -227,7 +227,8 @@ pub(crate) mod kind {
 
 /// Source text of a node.
 pub fn text<'a>(n: Node, src: &'a str) -> &'a str {
-    n.utf8_text(src.as_bytes()).unwrap_or("")
+    // not `utf8_text`, which checks again that the text is UTF-8
+    src.get(n.byte_range()).unwrap_or("")
 }
 
 /// First ERROR or MISSING node in document order, if any.
