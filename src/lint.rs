@@ -483,6 +483,18 @@ fn at(n: Node, rule: &'static str, message: String) -> Violation {
     }
 }
 
+/// `s` as a message quotes it, at most 100 characters: a name or a pattern can be as long as
+/// the file or the config, and every report has its own copy.
+fn quoted(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(100) {
+        Some(_) => {
+            let cut = s.char_indices().nth(97).map_or(s.len(), |(i, _)| i);
+            format!("{}...", &s[..cut]).into()
+        }
+        None => s.into(),
+    }
+}
+
 /// The lines holding `n`, with the line break after them, when nothing but whitespace and
 /// a `;` shares them.
 fn own_lines(src: &str, n: Node) -> Option<Edit> {

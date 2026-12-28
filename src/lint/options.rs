@@ -6,7 +6,7 @@
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
 use super::pattern::{Names, Pattern};
-use super::themes::{is_type, name_of, nested_name};
+use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{Rule, Violation, design, general, naming, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
@@ -79,6 +79,9 @@ pub(super) fn with_example(rule: &str) -> Options {
     let cfg = crate::config::Config::parse(&format!("[lint]\n{rule} = {to}"));
     cfg.unwrap().options
 }
+
+/// The most characters of a `Preset::Text`.
+const LONGEST_TEXT: usize = 300;
 
 /// The options of every rule.
 pub const COMMON: &[Opt] = &[
@@ -179,6 +182,10 @@ impl Preset {
             }
             (Preset::Regex(_), _) => {
                 return Err(" must be a string that holds a regular expression".into());
+            }
+            // every report has its own copy of a message
+            (Preset::Text(_), String(t)) if t.chars().count() > LONGEST_TEXT => {
+                return Err(format!(" must be at most {LONGEST_TEXT} characters long"));
             }
             (Preset::Text(_), String(t)) => Value::Text(t.clone()),
             (Preset::Text(_), _) => return Err(" must be a string".into()),
@@ -344,6 +351,7 @@ impl Options {
         // a rule's answer for the file, worked out at its first report
         let mut file: HashMap<&str, bool> = HashMap::new();
         let mut classes = None;
+        let script = path.file_stem().unwrap_or_default().to_string_lossy();
         vs.retain_mut(|v| {
             let Some(set) = self.set.get(v.rule) else {
                 return true;
@@ -353,7 +361,7 @@ impl Options {
             }
             let (yes, no) = (set.get("applyToClassNames"), set.get("doNotApplyToClassNames"));
             if yes.is_some() || no.is_some() {
-                let classes = classes.get_or_insert_with(|| Classes::new(path, src));
+                let classes = classes.get_or_insert_with(|| Classes::new(&script, src));
                 let (simple, full) = classes.at(v.span.start);
                 let named = |n: &Value| {
                     matches!(n, Value::Names(n) if n.matches(simple) || n.matches(full))
@@ -401,25 +409,30 @@ fn applies(set: &BTreeMap<&'static str, Value>, path: &Path) -> bool {
 
 /// The class each part of a file is in, by the name CodeNarc knows it by: `Outer$Inner` for a
 /// nested one, and for code outside of any the class of a script, which has the file's name.
-struct Classes {
-    /// Each class's name without and with the package.
-    names: Vec<(String, String)>,
+struct Classes<'t> {
+    names: TypeNames<'t>,
+    /// The package and a dot, or nothing.
+    package: String,
     /// Where the text of a class starts or goes on after one in it, and its place in `names`.
     from: Vec<(usize, usize)>,
+    /// The class `at` was last asked for, by its place, with its name without and with the
+    /// package: reports come by the class.
+    last: Option<(usize, String, String)>,
 }
 
-impl Classes {
-    fn new(path: &Path, src: &str) -> Classes {
-        let script = path.file_stem().unwrap_or_default().to_string_lossy();
+impl<'t> Classes<'t> {
+    /// `script`: the name of the file, without what follows the dot.
+    fn new(script: &'t str, src: &'t str) -> Classes<'t> {
         let mut package = String::new();
-        let mut names = vec![(script.to_string(), String::new())];
-        let mut from = vec![(0, 0)];
+        let mut names = TypeNames::default();
+        let script = names.add(script, None);
+        let mut from = vec![(0, script)];
         // the ends of the classes around the node at hand, with their places in `names`
         let mut around: Vec<(usize, usize)> = Vec::new();
         let tree = crate::parse(src);
         crate::preorder(tree.root_node(), |n| {
             while let Some((end, _)) = around.pop_if(|(end, _)| *end <= n.start_byte()) {
-                from.push((end, around.last().map_or(0, |a| a.1)));
+                from.push((end, around.last().map_or(script, |a| a.1)));
             }
             if n.kind() == "package_declaration" {
                 let name = n.child_by_field_name("name");
@@ -427,29 +440,36 @@ impl Classes {
                     text(k, src).split_whitespace().collect::<String>() + "."
                 });
             } else if is_type(n.kind()) || n.kind() == "annotation_type_declaration" {
-                let own = name_of(src, n);
-                let name = match around.last() {
-                    Some((_, outer)) => nested_name(&names[*outer].0, own),
-                    None => own.to_string(),
-                };
-                names.push((name, String::new()));
-                around.push((n.end_byte(), names.len() - 1));
-                from.push((n.start_byte(), names.len() - 1));
+                let name = names.add(name_of(src, n), around.last().map(|a| a.1));
+                around.push((n.end_byte(), name));
+                from.push((n.start_byte(), name));
             }
             true
         });
         while let Some((end, _)) = around.pop() {
-            from.push((end, around.last().map_or(0, |a| a.1)));
+            from.push((end, around.last().map_or(script, |a| a.1)));
         }
-        for (simple, full) in &mut names {
-            *full = format!("{package}{simple}");
+        // each name asked for has a copy; one as long as this is no real package
+        if package.len() > LONGEST_NAME {
+            package.clear();
         }
-        Classes { names, from }
+        Classes {
+            names,
+            package,
+            from,
+            last: None,
+        }
     }
 
-    fn at(&self, byte: usize) -> (&str, &str) {
+    fn at(&mut self, byte: usize) -> (&str, &str) {
         let after = self.from.partition_point(|(from, _)| *from <= byte);
-        let (simple, full) = &self.names[self.from[after.max(1) - 1].1];
+        let of = self.from[after.max(1) - 1].1;
+        if self.last.as_ref().is_none_or(|l| l.0 != of) {
+            let simple = self.names.full(of);
+            let full = format!("{}{simple}", self.package);
+            self.last = Some((of, simple, full));
+        }
+        let (_, simple, full) = self.last.as_ref().expect("just set");
         (simple, full)
     }
 }
@@ -525,6 +545,7 @@ pub(super) mod tests {
             (Preset::Int(1), String("1".into())),
             (Preset::Bool(true), Integer(1)),
             (Preset::Text(""), Boolean(true)),
+            (Preset::Text(""), String("é".repeat(301))),
         ] {
             assert!(kind.read(&bad).unwrap_err().starts_with(" must be "));
         }
@@ -620,6 +641,22 @@ pub(super) mod tests {
             assert_eq!(lines("X.groovy", &src, "EmptyCatchBlock", cfg).len(), n);
         };
         crate::scaling::assert_scales_up_to("one line", line, 250, 8_000, 4, 8);
+    }
+
+    #[test]
+    fn names_of_nested_classes_stay_in_proportion() {
+        // kept whole, these would be 2,000 names of up to 200 KB
+        let deep = format!("class {} {{ ", "a".repeat(100)).repeat(2_000) + &"} ".repeat(2_000);
+        let mut classes = Classes::new("Run", &deep);
+        let (simple, full) = classes.at(deep.find("} ").unwrap() - 1);
+        assert!(simple.len() <= 255 && full == simple, "{}", simple.len());
+        assert!(simple.starts_with("aaa") && simple.contains("a$a"));
+        // around a class with a very long name, and in a package with one
+        let long = "é".repeat(100_000);
+        let src = format!("package {long}\nclass {long} {{ class B {{ }} }}\n");
+        let mut classes = Classes::new("Run", &src);
+        assert_eq!(classes.at(src.find("B {").unwrap()), ("B", "B"));
+        assert!(classes.at(src.find("class").unwrap()).0.len() <= 255);
     }
 
     #[test]

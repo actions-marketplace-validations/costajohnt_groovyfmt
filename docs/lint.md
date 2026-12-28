@@ -95,7 +95,7 @@ Every rule takes these:
 | `doNotApplyToFilesMatching` | don't report in files whose whole absolute path matches this one |
 | `applyToClassNames` | report only in classes with these names, with or without the package. A class in another is `Outer$Inner`, and code outside of any class is in the class of the script, which has the file's name |
 | `doNotApplyToClassNames` | don't report in classes with these names |
-| `violationMessage` | the message to report instead of the rule's own |
+| `violationMessage` | the message to report instead of the rule's own, at most 300 characters |
 
 Some rules leave out test files themselves (FileCreateTempFile, InsecureRandom, UnusedObject). These options leave out more, and don't bring those back.
 

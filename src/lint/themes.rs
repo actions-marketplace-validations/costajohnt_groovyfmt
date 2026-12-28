@@ -853,14 +853,46 @@ pub(super) fn name_of<'t>(src: &'t str, n: Node) -> &'t str {
     n.child_by_field_name("name").map_or("", |x| text(x, src))
 }
 
-/// The name of the type `own` in the type `outer`, as the JVM has it: `Outer$Inner`. Types in
-/// each other to no end keep the last name only, so that the names of a file don't take up
-/// more than its size allows for.
-pub(super) fn nested_name(outer: &str, own: &str) -> String {
-    if outer.is_empty() || outer.len() > 255 {
-        return own.to_string();
+/// The names of a file's types, each kept once with the type around it. The JVM's name for a
+/// nested one, `Outer$Inner`, is only put together when it is asked for: kept for each type,
+/// they would take up space quadratic in the file.
+#[derive(Default)]
+pub(super) struct TypeNames<'t>(Vec<(&'t str, Option<usize>)>);
+
+/// The longest name `TypeNames::full` gives, in bytes: of a longer one, the innermost names
+/// that fit. A class file is named after its class, and file systems stop at about this.
+pub(super) const LONGEST_NAME: usize = 255;
+
+impl<'t> TypeNames<'t> {
+    /// Adds the type `own` in the type `outer`, and says which it is.
+    pub fn add(&mut self, own: &'t str, outer: Option<usize>) -> usize {
+        self.0.push((own, outer));
+        self.0.len() - 1
     }
-    format!("{outer}${own}")
+
+    pub fn own(&self, of: usize) -> &'t str {
+        self.0[of].0
+    }
+
+    pub fn full(&self, of: usize) -> String {
+        let (own, mut outer) = self.0[of];
+        let mut end = own.len().min(LONGEST_NAME);
+        while !own.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut names = vec![&own[..end]];
+        let mut length = names[0].len();
+        while let Some((name, next)) = outer.map(|o| self.0[o]) {
+            length += name.len() + 1;
+            if length > LONGEST_NAME {
+                break;
+            }
+            names.push(name);
+            outer = next;
+        }
+        names.reverse();
+        names.join("$")
+    }
 }
 
 /// The members of a type declaration's body.

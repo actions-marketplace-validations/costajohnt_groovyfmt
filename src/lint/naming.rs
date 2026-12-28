@@ -5,8 +5,8 @@
 use super::ast::{annotations, has_modifier};
 use super::options::{Opt, Options, Preset, RuleOptions, whole_path};
 use super::pattern::Pattern;
-use super::themes::{On, is_type, name_of, nested_name};
-use super::{Rule, Violation, at};
+use super::themes::{On, TypeNames, is_type, name_of};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use std::path::Path;
 use tree_sitter::Node;
@@ -226,12 +226,11 @@ const PRIMITIVES: &[&str] = &[
 ];
 
 /// A class around the node at hand.
-struct Class<'t> {
+struct Class {
     end: usize,
-    /// Its own name, empty for an anonymous class.
-    own: &'t str,
-    /// The name with those of the classes around it, `Outer$Inner`.
-    full: String,
+    /// Its place in the file's `TypeNames`; an anonymous class has that of the type around it.
+    name: Option<usize>,
+    anonymous: bool,
     interface: bool,
 }
 
@@ -245,6 +244,7 @@ pub(super) fn check(
     v: &mut Vec<Violation>,
 ) {
     let names = Names { src, options };
+    let mut types = TypeNames::default();
     let mut around: Vec<Class> = Vec::new();
     let mut package = None;
     for &n in nodes {
@@ -259,8 +259,8 @@ pub(super) fn check(
                 if n.child_by_field_name("body").is_some() {
                     around.push(Class {
                         end: n.end_byte(),
-                        own: "",
-                        full: around.last().map_or_else(String::new, |c| c.full.clone()),
+                        name: around.last().and_then(|c| c.name),
+                        anonymous: true,
                         interface: false,
                     });
                 }
@@ -283,7 +283,8 @@ pub(super) fn check(
             }
             "method_declaration" | "constructor_declaration" if on.any(METHODS) => {
                 // a method without a type or `def` reads as a constructor
-                let own = around.last().map_or("", |c| c.own);
+                let class = around.last().filter(|c| !c.anonymous);
+                let own = class.and_then(|c| c.name).map_or("", |c| types.own(c));
                 if kind == "method_declaration" || own != name_of(src, n) {
                     let re = options.regex("MethodName", "regex");
                     names.check("MethodName", "ignoreMethodNames", n, re, v);
@@ -305,15 +306,13 @@ pub(super) fn check(
             "command_chain" if on.any(VARIABLES) => names.untold(n, v),
             _ if is_type(kind) || kind == "annotation_type_declaration" => {
                 let own = name_of(src, n);
-                let full = match around.last() {
-                    Some(c) => nested_name(&c.full, own),
-                    None => own.to_string(),
-                };
+                let name = types.add(own, around.last().and_then(|c| c.name));
                 let interface = matches!(
                     kind,
                     "interface_declaration" | "annotation_type_declaration"
                 );
                 if on.any(TYPES) {
+                    let full = types.full(name);
                     names.of_type("ClassName", n, &full, v);
                     if interface {
                         names.of_type("InterfaceName", n, &full, v);
@@ -323,8 +322,8 @@ pub(super) fn check(
                 }
                 around.push(Class {
                     end: n.end_byte(),
-                    own,
-                    full,
+                    name: Some(name),
+                    anonymous: false,
                     interface,
                 });
             }
@@ -347,8 +346,7 @@ pub(super) fn check(
     if let Some(re) = options.regex("PackageName", "regex")
         && !re.matches(&name)
     {
-        let message = format!("the name {name} doesn't match {}", re.text());
-        v.push(at(package, "PackageName", message));
+        v.push(at(package, "PackageName", mismatch(&name, re)));
     }
     if let Some(group) = options.text("PackageNameMatchesFilePath", "groupId")
         && let Some(whole) = whole_path(path)
@@ -356,14 +354,27 @@ pub(super) fn check(
     {
         let rule = "PackageNameMatchesFilePath";
         match name.find(group) {
-            None => v.push(at(package, rule, format!("the package isn't in {group}"))),
+            None => v.push(at(
+                package,
+                rule,
+                format!("the package isn't in {}", quoted(group)),
+            )),
             Some(from) if !directory.replace('/', ".").ends_with(&name[from..]) => {
                 let want = name[from..].replace('.', "/");
-                v.push(at(package, rule, format!("the file isn't in {want}")));
+                v.push(at(
+                    package,
+                    rule,
+                    format!("the file isn't in {}", quoted(&want)),
+                ));
             }
             Some(_) => {}
         }
     }
+}
+
+fn mismatch(name: &str, re: &Pattern) -> String {
+    let (name, re) = (quoted(name), quoted(re.text()));
+    format!("the name {name} doesn't match {re}")
 }
 
 struct Names<'t, 'o> {
@@ -408,8 +419,7 @@ impl Names<'_, '_> {
             name = name.trim_matches(['\'', '"']);
         }
         if !re.matches(name) && !self.options.names(rule, ignored, name) {
-            let message = format!("the name {name} doesn't match {}", re.text());
-            v.push(at(n, rule, message));
+            v.push(at(n, rule, mismatch(name, re)));
         }
     }
 
@@ -500,8 +510,7 @@ impl Names<'_, '_> {
             && !re.matches(full)
             && let Some(n) = d.child_by_field_name("name")
         {
-            let message = format!("the name {full} doesn't match {}", re.text());
-            v.push(at(n, rule, message));
+            v.push(at(n, rule, mismatch(full, re)));
         }
     }
 }
@@ -748,6 +757,34 @@ class A { int P; def m() {
         }
         assert!(!at("", "org.x", group), "standard input has no path");
         assert!(lines("/w/A.groovy", "class A { }\n", rule, group).is_empty());
+    }
+
+    #[test]
+    fn a_report_does_not_grow_with_the_name_or_the_pattern() {
+        let long = "É".repeat(20_000);
+        let to = format!("{{ regex = '{}' }}", "a".repeat(500));
+        let group = format!("{{ groupId = '{}' }}", "a.".repeat(140));
+        // deep in classes with long names, of which each name is made up
+        let deep = format!("class {long} {{ ").repeat(20) + &"} ".repeat(20);
+        for (rule, src, to) in [
+            ("VariableName", format!("def {long} = 1\n"), &to),
+            ("MethodName", format!("def \"{long}\"() {{ }}\n"), &to),
+            ("PropertyName", format!("class A {{ def {long} }}\n"), &to),
+            ("PackageName", format!("package {long}\n"), &to),
+            (
+                "PackageNameMatchesFilePath",
+                format!("package {long}\n"),
+                &group,
+            ),
+            ("ClassName", deep, &to),
+        ] {
+            let found = found("/w/A.groovy", &src, rule, to);
+            assert!(!found.is_empty(), "{rule}");
+            for (_, m) in found {
+                assert!(m.chars().count() < 250, "{rule}: {}", m.len());
+                assert!(m.contains("..."), "{rule}: {m}");
+            }
+        }
     }
 
     #[test]
