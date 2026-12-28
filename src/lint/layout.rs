@@ -735,6 +735,8 @@ pub(super) mod tests {
     const BLOCK_START: &str = "BlockStartsWithBlankLine";
     const BLOCK_END: &str = "BlockEndsWithBlankLine";
     const CLOSURE: &str = "ClosureStatementOnOpeningLineOfMultipleLineClosure";
+    const AFTER: &str = "MissingBlankLineAfterPackage";
+    const IMPORTS: &str = "MissingBlankLineAfterImports";
     const FIELD: &str = "MissingBlankLineBeforeAnnotatedField";
     const COMMA: &str = "TrailingComma";
 
@@ -930,8 +932,6 @@ pub(super) mod tests {
     #[test]
     fn blank_lines_at_the_top_of_a_file() {
         const BEFORE: &str = "BlankLineBeforePackage";
-        const AFTER: &str = "MissingBlankLineAfterPackage";
-        const IMPORTS: &str = "MissingBlankLineAfterImports";
         fixes(BEFORE, "\n\npackage a\n", 1, "package a\n");
         fixes(
             BEFORE,
@@ -1067,7 +1067,114 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn statements_beside_a_comment_or_a_long_string() {
+        fixes(
+            CLOSURE,
+            "xs.each { a(it) // c\n    b(it)\n}\n",
+            1,
+            "xs.each {\n    a(it) // c\n    b(it)\n}\n",
+        );
+        fixes(
+            CLOSURE,
+            "xs.each { x -> a(x) // c\n    b(x) } // d\n",
+            1,
+            "xs.each { x ->\n    a(x) // c\n    b(x)\n} // d\n",
+        );
+        // the lines of a string stay as they are, wherever it starts
+        fixes(
+            CLOSURE,
+            "a { b \"\"\"x\n  y { // z\n\"\"\"\n    c() }\n",
+            1,
+            "a {\n    b \"\"\"x\n  y { // z\n\"\"\"\n    c()\n}\n",
+        );
+        fixes(
+            CLOSURE,
+            "a { b()\nc(\'\'\'x\ny\'\'\')\n}\n",
+            1,
+            "a {\n    b()\n    c(\'\'\'x\ny\'\'\')\n}\n",
+        );
+        for src in [
+            "xs.each { x -> // c\n    a(x)\n}\n",
+            "xs.each { /* c */ // d\n    a(it)\n}\n",
+        ] {
+            quiet(CLOSURE, src);
+        }
+    }
+
+    #[test]
+    fn new_lines_end_as_the_files_do() {
+        for (rule, line, src, to) in [
+            (
+                START,
+                2,
+                "class A {\n    int x\n}\n",
+                "class A {\n\n    int x\n}\n",
+            ),
+            (
+                END,
+                3,
+                "class A {\n    int x\n}\n",
+                "class A {\n    int x\n\n}\n",
+            ),
+            (AFTER, 1, "package a\nb()\n", "package a\n\nb()\n"),
+            (IMPORTS, 2, "import b.C\nC.d()\n", "import b.C\n\nC.d()\n"),
+            (
+                FIELD,
+                3,
+                "class A {\n    int x\n    @B\n    int y\n}\n",
+                "class A {\n    int x\n\n    @B\n    int y\n}\n",
+            ),
+            (
+                CLOSURE,
+                1,
+                "a { b(1,\n2)\nc('''\nd''') }\n",
+                "a {\n    b(1,\n    2)\n    c('''\nd''')\n}\n",
+            ),
+            (
+                COMMA,
+                1,
+                "a = [\n  1,\n  2 // b\n]\n",
+                "a = [\n  1,\n  2, // b\n]\n",
+            ),
+        ] {
+            fixes(rule, src, line, to);
+            let crlf = |s: &str| s.replace('\n', "\r\n");
+            fixes(rule, &crlf(src), line, &crlf(to));
+        }
+    }
+
+    #[test]
     fn a_comma_after_the_last_element() {
+        fixes(
+            COMMA,
+            "a = [\n  1,\n  2 // b, c\n  // d\n]\n",
+            1,
+            "a = [\n  1,\n  2, // b, c\n  // d\n]\n",
+        );
+        fixes(
+            COMMA,
+            "a = [\n  1,\n  2 /* b */\n]\n",
+            1,
+            "a = [\n  1,\n  2, /* b */\n]\n",
+        );
+        fixes(
+            COMMA,
+            "a = [\n  1,\n  \"\"\"b\n  ]\"\"\"\n]\n",
+            1,
+            "a = [\n  1,\n  \"\"\"b\n  ]\"\"\",\n]\n",
+        );
+        fixes(
+            COMMA,
+            "a = [\n  b: 1,\n  c: { d ->\n    e(d)\n  }\n]\n",
+            1,
+            "a = [\n  b: 1,\n  c: { d ->\n    e(d)\n  },\n]\n",
+        );
+        fixes(
+            COMMA,
+            "a = [\n  1,\n  b.collect {\n    it\n  } // c\n]\n",
+            1,
+            "a = [\n  1,\n  b.collect {\n    it\n  }, // c\n]\n",
+        );
         fixes(COMMA, "a = [\n  1,\n  2\n]\n", 1, "a = [\n  1,\n  2,\n]\n");
         fixes(
             COMMA,

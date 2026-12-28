@@ -152,6 +152,16 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = false
+AbstractClassName = true
+ClassName = true
+FieldName = true
+InterfaceName = true
+MethodName = { doNotApplyToFileNames = "*Spec.groovy", regex = '([a-z]\w*|\$)' }
+PackageName = true
+PackageNameMatchesFilePath = true
+ParameterName = true
+PropertyName = true
+VariableName = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -165,40 +175,38 @@ NoTabCharacter = true
 TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (122):
-#   AbstractClassName, AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
-#   BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
-#   BracesForTryCatchFinally, ClassName, ClosureAsLastMethodParameter, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
-#   CouldBeSwitchStatement, DuplicateListLiteral, DuplicateMapLiteral,
-#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
-#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
+# Enabled in the source, no groovyfmt equivalent yet (112):
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, CouldBeElvis, CouldBeSwitchStatement,
+#   DuplicateListLiteral, DuplicateMapLiteral, DuplicateNumberLiteral,
+#   DuplicateStringLiteral, ElseBlockBraces, ExplicitArrayListInstantiation,
+#   ExplicitCallToAndMethod, ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod,
+#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
 #   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, ForStatementBraces, IfStatementBraces,
+#   ExplicitTreeSetInstantiation, ForStatementBraces, IfStatementBraces,
 #   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass, InterfaceName,
+#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
 #   InvertedCondition, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
 #   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
 #   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription, LineLength,
-#   MethodName, MisorderedStaticImports, NoDouble, NoFloat, NoJavaUtilDate,
-#   OneTopLevelClass, PackageName, PackageNameMatchesFilePath, ParameterName,
-#   ParameterReassignment, PropertyName, PublicMethodsBeforeNonPublicMethods,
-#   RequiredRegex, RequiredString, SpaceAfterCommentDelimiter,
-#   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
+#   MisorderedStaticImports, NoDouble, NoFloat, NoJavaUtilDate, OneTopLevelClass,
+#   ParameterReassignment, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
+#   RequiredString, SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter,
+#   StatelessClass, StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
+#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
+#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
+#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
+#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
+#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
+#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
 #   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
 #   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
 #   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
@@ -206,7 +214,7 @@ TrailingComma = false
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
 #   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
 #   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
-#   UseCollectMany, UseCollectNested, VariableName, WhileStatementBraces
+#   UseCollectMany, UseCollectNested, WhileStatementBraces
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

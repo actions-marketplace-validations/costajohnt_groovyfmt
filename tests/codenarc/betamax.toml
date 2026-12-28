@@ -152,6 +152,16 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = true
+AbstractClassName = true
+ClassName = true
+FieldName = { ignoreFieldNames = "log" }
+InterfaceName = true
+MethodName = { doNotApplyToClassNames = "*Spec" }
+PackageName = true
+PackageNameMatchesFilePath = true
+ParameterName = true
+PropertyName = true
+VariableName = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -165,16 +175,16 @@ NoTabCharacter = true
 TrailingComma = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (190):
-#   AbcMetric, AbstractClassName, AbstractClassWithPublicConstructor,
-#   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassName, ClassSize,
-#   CloseWithoutCloseable, ClosureAsLastMethodParameter, CompileStatic, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, CrapMetric,
-#   CyclomaticComplexity, DirectConnectionManagement, DuplicateListLiteral,
-#   DuplicateMapLiteral, DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
+# Enabled in the source, no groovyfmt equivalent yet (180):
+#   AbcMetric, AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ChainedTest, ClassSize, CloseWithoutCloseable, ClosureAsLastMethodParameter,
+#   CompileStatic, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
+#   CouldBeSwitchStatement, CoupledTestCase, CrapMetric, CyclomaticComplexity,
+#   DirectConnectionManagement, DuplicateListLiteral, DuplicateMapLiteral,
+#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
 #   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
@@ -183,29 +193,28 @@ TrailingComma = true
 #   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, FieldTypeRequired,
-#   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
-#   GrailsDomainHasEquals, GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
+#   ForStatementBraces, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
+#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
 #   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
 #   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
 #   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
 #   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
 #   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
 #   ImplementationAsType, ImplicitClosureParameter, ImplicitReturnStatement, Instanceof,
-#   InterfaceName, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
-#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   JdbcConnectionReference, JdbcResultSetReference, JdbcStatementReference, LineLength,
-#   MethodCount, MethodName, MethodParameterTypeRequired, MethodReturnTypeRequired,
-#   MethodSize, NestedBlockDepth, NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate,
-#   NoScriptBindings, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
-#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, PackageName, PackageNameMatchesFilePath, ParameterCount,
-#   ParameterName, ParameterReassignment, Println, PrivateFieldCouldBeFinal, PropertyName,
-#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, StatelessClass, StatelessSingleton, StaticFieldsBeforeInstanceFields,
+#   InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicNonTestMethod,
+#   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
+#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
+#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, JdbcConnectionReference,
+#   JdbcResultSetReference, JdbcStatementReference, LineLength, MethodCount,
+#   MethodParameterTypeRequired, MethodReturnTypeRequired, MethodSize, NestedBlockDepth,
+#   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoScriptBindings,
+#   NoWildcardImports, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
+#   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter, ParameterCount,
+#   ParameterReassignment, Println, PrivateFieldCouldBeFinal, PublicInstanceField,
+#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString, StatelessClass,
+#   StatelessSingleton, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
 #   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
@@ -225,7 +234,7 @@ TrailingComma = true
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableName, VariableTypeRequired, VolatileLongOrDoubleField,
+#   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField,
 #   WhileStatementBraces
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
