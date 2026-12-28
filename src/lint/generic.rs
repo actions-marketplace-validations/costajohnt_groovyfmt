@@ -393,6 +393,7 @@ fn missing(rule: &'static str, message: String) -> Violation {
         fix: None,
         span: 0..0,
         owner: None,
+        method_line: None,
     }
 }
 
@@ -418,6 +419,7 @@ fn on_line(
         fix: None,
         span: range.start..end,
         owner: None,
+        method_line: None,
     }
 }
 

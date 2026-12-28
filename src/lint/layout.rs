@@ -339,6 +339,7 @@ impl<'s, 't> Lines<'s, 't> {
             fix,
             span,
             owner: None,
+            method_line: None,
         }
     }
 

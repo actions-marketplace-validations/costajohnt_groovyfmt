@@ -11,6 +11,10 @@
 //!   `@SuppressWarnings('Rule')` / `@SuppressWarnings(['A', 'B'])` on a class, method,
 //!   constructor, field or variable for that declaration (on an import: the whole file),
 //!   with `'all'` or `'CodeNarc'` for every rule.
+//! - npm-groovy-lint's own: `groovylint-disable [Rule, ...]` up to a `groovylint-enable` with the
+//!   same rules (or the end of the file), `groovylint-disable-line` for its line and
+//!   `groovylint-disable-next-line` for the next, with `all` for every rule. A rule can have its
+//!   category in front: `basic.DeadCode`.
 //!
 //! Without a rule list a directive covers every rule. Either comment form works (`//` or
 //! `/* */`). A report is suppressed by where it starts.
@@ -24,7 +28,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnusedSuppression",
         default: false,
-        description: "a groovyfmt-ignore comment that suppresses nothing, or a codenarc-disable comment or @SuppressWarnings naming a groovyfmt rule it doesn't suppress (off by default: a suppression can be kept for code that comes and goes)",
+        description: "a groovyfmt-ignore comment that suppresses nothing, or a codenarc-disable or groovylint-disable comment or @SuppressWarnings naming a groovyfmt rule it doesn't suppress (off by default: a suppression can be kept for code that comes and goes)",
         why: "A suppression that matches nothing hides the next real report on that line, and a misspelled rule name in it suppresses nothing at all.",
         bad: "// groovyfmt-ignore UnusedImport\nprintln 'hello'",
         good: "import a.Unused // groovyfmt-ignore UnusedImport -- loaded for its side effect\nprintln 'hello'",
@@ -59,6 +63,17 @@ impl Rules {
         }
     }
 
+    /// Whether both name the same rules, in any order.
+    fn same(&self, other: &Rules) -> bool {
+        match (self, other) {
+            (Rules::All(_), Rules::All(_)) => true,
+            (Rules::Some(a), Rules::Some(b)) => {
+                a.len() == b.len() && a.iter().all(|(x, _)| b.iter().any(|(y, _)| x == y))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether this covers `rule`, marking the name used if so.
     fn take(&mut self, rule: &str) -> bool {
         match self {
@@ -67,7 +82,7 @@ impl Rules {
                 true
             }
             Rules::Some(names) => names.iter_mut().any(|(n, used)| {
-                let hit = n == rule;
+                let hit = bare(n) == rule;
                 *used |= hit;
                 hit
             }),
@@ -75,10 +90,16 @@ impl Rules {
     }
 }
 
+/// A rule's name without the category npm-groovy-lint can have in front: `basic.DeadCode`.
+fn bare(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Family {
     Groovyfmt,
     Codenarc,
+    Groovylint,
     Annotation,
 }
 
@@ -93,9 +114,14 @@ struct Directive<'a> {
 
 pub(super) fn apply(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
     // most files have none: one scan of the text instead of a look at every comment
-    if !["groovyfmt-ignore", "codenarc-", "SuppressWarnings"]
-        .iter()
-        .any(|w| src.contains(w))
+    if ![
+        "groovyfmt-ignore",
+        "codenarc-",
+        "groovylint-",
+        "SuppressWarnings",
+    ]
+    .iter()
+    .any(|w| src.contains(w))
     {
         return;
     }
@@ -108,7 +134,11 @@ pub(super) fn apply(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
         // because an outer one got there first
         let mut hit = false;
         for d in ds.iter_mut() {
-            if (d.from..=d.to).contains(&x.line) {
+            let lines = d.from..=d.to;
+            let theirs = d.family != Family::Groovyfmt;
+            if lines.contains(&x.line)
+                || theirs && x.method_line.is_some_and(|l| lines.contains(&l))
+            {
                 hit |= d.rules.take(x.rule);
             }
         }
@@ -125,7 +155,7 @@ pub(super) fn apply(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
                 .filter(|(n, used)| {
                     !used
                         && (d.family == Family::Groovyfmt
-                            || super::RULES.iter().any(|r| r.name == n))
+                            || super::RULES.iter().any(|r| r.name == bare(n)))
                 })
                 .map(|(n, _)| n.as_str())
                 .collect(),
@@ -155,6 +185,28 @@ fn body<'a>(n: Node, src: &'a str) -> &'a str {
         .trim()
 }
 
+/// The texts of a node that can hold a directive, each with its line: a comment's text, and for
+/// npm-groovy-lint, which reads line by line, also each later line of a block comment.
+fn comments<'a>(src: &'a str, n: Node<'a>) -> impl Iterator<Item = (Node<'a>, usize, &'a str)> {
+    let line = n.start_position().row + 1;
+    let (first, rest) = if n.kind() == "block_comment" && text(n, src).contains("groovylint-") {
+        let t = text(n, src);
+        (t.lines().next().unwrap_or(t), t)
+    } else {
+        ("", "")
+    };
+    let whole = if rest.is_empty() {
+        body(n, src)
+    } else {
+        first.trim_start_matches("/*").trim_end_matches("*/").trim()
+    };
+    let later = rest.lines().enumerate().skip(1);
+    std::iter::once((n, line, whole)).chain(later.filter_map(move |(i, l)| {
+        let l = l.trim_end().trim_end_matches("*/").trim();
+        l.starts_with("groovylint-").then_some((n, line + i, l))
+    }))
+}
+
 /// The directive word a comment starts with, and the rest.
 fn directive(b: &str) -> Option<(&str, &str)> {
     const WORDS: &[&str] = &[
@@ -164,6 +216,10 @@ fn directive(b: &str) -> Option<(&str, &str)> {
         "codenarc-disable-line",
         "codenarc-disable",
         "codenarc-enable",
+        "groovylint-disable-next-line",
+        "groovylint-disable-line",
+        "groovylint-disable",
+        "groovylint-enable",
     ];
     WORDS.iter().find_map(|w| {
         let rest = b.strip_prefix(w)?;
@@ -172,23 +228,27 @@ fn directive(b: &str) -> Option<(&str, &str)> {
     })
 }
 
-fn directives<'a>(src: &str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
+fn directives<'a>(src: &'a str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
     let last = src.split('\n').count();
     let mut out: Vec<Directive> = Vec::new();
     // open regions, by family: indexes into `out`
     let mut open: Vec<usize> = Vec::new();
-    for &n in nodes {
-        let line = n.start_position().row + 1;
+    for (n, line, comment) in nodes.iter().flat_map(|&n| comments(src, n)) {
         if n.kind() == "annotation" {
             if let Some(d) = suppress_warnings(src, n, last) {
                 out.push(d);
             }
             continue;
         }
-        let Some((word, rest)) = directive(body(n, src)) else {
+        let Some((word, rest)) = directive(comment) else {
             continue;
         };
-        let rules = Rules::parse(rest);
+        let mut rules = Rules::parse(rest);
+        if word.starts_with("groovylint-")
+            && matches!(&rules, Rules::Some(names) if names[0].0 == "all")
+        {
+            rules = Rules::All(false);
+        }
         let (family, from, to) = match word {
             "groovyfmt-ignore" => {
                 let alone = src[..n.start_byte()]
@@ -199,6 +259,19 @@ fn directives<'a>(src: &str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
                 (Family::Groovyfmt, l, l)
             }
             "codenarc-disable-line" => (Family::Codenarc, line, line),
+            "groovylint-disable-line" => (Family::Groovylint, line, line),
+            "groovylint-disable-next-line" => (Family::Groovylint, line + 1, line + 1),
+            "groovylint-disable" => (Family::Groovylint, line, last),
+            "groovylint-enable" => {
+                // npm-groovy-lint ends the first open region with the same rules, and only that
+                if let Some(k) = open
+                    .iter()
+                    .position(|&i| out[i].family == Family::Groovylint && out[i].rules.same(&rules))
+                {
+                    out[open.remove(k)].to = line;
+                }
+                continue;
+            }
             "groovyfmt-ignore-start" => (Family::Groovyfmt, line, last),
             "codenarc-disable" => (Family::Codenarc, line, last),
             _ => {
@@ -227,7 +300,10 @@ fn directives<'a>(src: &str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
                 continue;
             }
         };
-        if matches!(word, "groovyfmt-ignore-start" | "codenarc-disable") {
+        if matches!(
+            word,
+            "groovyfmt-ignore-start" | "codenarc-disable" | "groovylint-disable"
+        ) {
             open.push(out.len());
         }
         out.push(Directive {
@@ -327,6 +403,60 @@ mod tests {
             rules(src),
             vec![("UnusedImport", 4), ("UnnecessarySemicolon", 9)]
         );
+    }
+
+    #[test]
+    fn groovylint_comments() {
+        // the next line, this line, a category, a list, and `all`
+        let src = "// groovylint-disable-next-line UnusedImport\nimport a.B\nimport a.C // groovylint-disable-line imports.UnusedImport, NoSuchRule\nimport a.D // groovylint-disable-line\n/* groovylint-disable-next-line all */\nimport a.E\nimport a.F // groovylint-disable-line DeadCode\nimport a.G // groovylint-disabled by us\n";
+        assert_eq!(
+            rules(src),
+            vec![
+                ("UnusedImport", 7),
+                ("UnusedSuppression", 7),
+                ("UnusedImport", 8)
+            ]
+        );
+        // npm-groovy-lint reads line by line, so also within a longer comment
+        let src = "import a.A\n/*\n * Tears down.\n\ngroovylint-disable UnusedImport\n*/\nimport a.B\n/* one\n   groovylint-enable UnusedImport */\nimport a.C\n";
+        assert_eq!(rules(src), vec![("UnusedImport", 1), ("UnusedImport", 10)]);
+        // only an enable with the same rules ends a region, and only one of them
+        let src = "/* groovylint-disable UnusedImport, DeadCode */\nimport a.B\n// groovylint-enable\nimport a.C\n// groovylint-enable DeadCode, UnusedImport\nimport a.D\n// groovylint-disable\nimport a.E\nx = 1;\n// groovylint-enable all\ny = 1;\n// groovylint-disable\nz = 1;\n";
+        assert_eq!(
+            rules(src),
+            vec![
+                // DeadCode had nothing to suppress
+                ("UnusedSuppression", 1),
+                ("UnusedImport", 6),
+                ("UnnecessarySemicolon", 11)
+            ]
+        );
+        // codenarc-enable is another tool's
+        let src = "// groovylint-disable\nimport a.B\n// codenarc-enable\nimport a.C\n";
+        assert_eq!(rules(src), vec![]);
+    }
+
+    /// CodeNarc reports an unused parameter on the line of its method.
+    #[test]
+    fn a_comment_above_a_method_covers_its_parameters() {
+        let of = |src: &str| crate::lint::themes::tests::lines(src, "UnusedMethodParameter");
+        let method = "def m(a,\n      b) {\n  c()\n}\ndef n(d) {\n}\n";
+        assert_eq!(of(method), vec![1, 2, 5]);
+        for c in [
+            "// groovylint-disable-next-line UnusedMethodParameter\n",
+            "// groovylint-disable-next-line\n",
+        ] {
+            assert_eq!(of(&format!("{c}{method}")), vec![6], "{c}");
+        }
+        let src = method.replacen(
+            "(a,",
+            "(a, // codenarc-disable-line UnusedMethodParameter",
+            1,
+        );
+        assert_eq!(of(&src), vec![5]);
+        // the body is not covered
+        let src = "// groovylint-disable-next-line\ndef m(a,\n      b) {\n  def n = { c(); }\n  c();\n}\n";
+        assert!(rules(src).contains(&("UnnecessarySemicolon", 5)));
     }
 
     #[test]
