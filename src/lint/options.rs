@@ -7,7 +7,7 @@
 
 use super::pattern::{Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
-use super::{Rule, Violation, design, general, generic, naming, sizes, unused};
+use super::{Rule, Violation, design, general, generic, layout, naming, sizes, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -59,6 +59,7 @@ const PARTS: &[&[RuleOptions]] = &[
     naming::OPTIONS,
     sizes::OPTIONS,
     generic::OPTIONS,
+    layout::OPTIONS,
 ];
 
 /// The rules that a config can set up several times over, each with its own limits, files or

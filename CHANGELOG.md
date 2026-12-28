@@ -4,11 +4,17 @@
 
 ### Added
 
+- 11 CodeNarc rules on layout, all off by default: `ClassStartsWithBlankLine`, `BlockEndsWithBlankLine`, `MissingBlankLineAfterImports`, `TrailingComma` and others. The options CodeNarc has for them work: `ClassStartsWithBlankLine = { blankLineRequired = false }`. `--fix` fixes all but `NoTabCharacter`, and never against the formatter: after either has run, the other changes nothing back.
+- `--import-codenarc` lists SpaceAfterNotOperator, SpaceAfterSemicolon and SpaceAroundMapEntryColon as rules the formatter covers with `normalize_spacing`.
 - A lint rule can have options, with CodeNarc's names: `UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }`. Every rule takes `applyToFileNames`, `applyToFilesMatching`, `applyToClassNames`, the three `doNotApplyTo...` ones and `violationMessage`; EmptyCatchBlock, UnusedPrivateField, UnusedVariable, UnusedMethodParameter, UnusedPrivateMethodParameter and BuilderMethodWithSideEffects have some of their own. `--explain` and `--rules` show them, and `--import-codenarc` carries the properties over from every format it reads. Regular expressions are Java's, less what can't be matched in linear time; a config with one that isn't supported is an error that says why.
 - Rules on names, off by default, with CodeNarc's options: ClassName, AbstractClassName, InterfaceName, MethodName, FieldName, PropertyName, VariableName, ParameterName, PackageName and PackageNameMatchesFilePath.
 - Rules on size and complexity, off by default, with CodeNarc's options and limits: LineLength, MethodSize, ClassSize, MethodCount, ParameterCount, NestedBlockDepth, CyclomaticComplexity and AbcMetric. LineLength takes `max_line_length` as its limit where a config sets it.
 - Rules for what a project doesn't want in its code, or wants in every file, off by default: IllegalRegex, IllegalString, IllegalClassReference, IllegalPackageReference, IllegalSubclass, IllegalClassMember, RequiredRegex and RequiredString.
 - These 16 rules can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
+
+### Changed
+
+- `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 
 ### Fixed
 

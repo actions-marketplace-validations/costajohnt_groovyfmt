@@ -178,29 +178,37 @@ IllegalString = true
 IllegalSubclass = true
 RequiredRegex = true
 RequiredString = true
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = true
+ClassStartsWithBlankLine = true
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = true
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = false
+NoTabCharacter = true
+TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (173):
+# Enabled in the source, no groovyfmt equivalent yet (162):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BlankLineBeforePackage,
-#   BlockEndsWithBlankLine, BlockStartsWithBlankLine, BracesForClass, BracesForForLoop,
-#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally, ChainedTest,
-#   ClassEndsWithBlankLine, ClassStartsWithBlankLine, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
-#   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
-#   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
-#   DirectConnectionManagement, ElseBlockBraces, EmptyMethodInAbstractClass,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
-#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
-#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
-#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
-#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
-#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
-#   ForStatementBraces, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
-#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ChainedTest, CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
+#   ElseBlockBraces, EmptyMethodInAbstractClass, ExplicitArrayListInstantiation,
+#   ExplicitCallToAndMethod, ExplicitCallToCompareToMethod, ExplicitCallToDivMethod,
+#   ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod,
+#   ExplicitCallToMinusMethod, ExplicitCallToModMethod, ExplicitCallToMultiplyMethod,
+#   ExplicitCallToOrMethod, ExplicitCallToPlusMethod, ExplicitCallToPowerMethod,
+#   ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod,
+#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
+#   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
+#   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldTypeRequired,
+#   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
+#   GrailsDomainHasEquals, GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
 #   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
 #   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
 #   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
@@ -215,11 +223,10 @@ RequiredString = true
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
 #   JdbcConnectionReference, JdbcStatementReference, MethodParameterTypeRequired,
-#   MethodReturnTypeRequired, MisorderedStaticImports, MissingBlankLineAfterImports,
-#   MissingBlankLineAfterPackage, NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate,
-#   NoTabCharacter, NoWildcardImports, NonFinalSubclassOfSensitiveInterface, Println,
-#   PrivateFieldCouldBeFinal, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
-#   SpaceAfterSemicolon, SpaceAroundMapEntryColon, SpockIgnoreRestUsed, StatelessClass,
+#   MethodReturnTypeRequired, MisorderedStaticImports, NestedForLoop, NoDef, NoDouble,
+#   NoFloat, NoJavaUtilDate, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
+#   Println, PrivateFieldCouldBeFinal, PublicInstanceField,
+#   PublicMethodsBeforeNonPublicMethods, SpockIgnoreRestUsed, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
 #   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
@@ -243,7 +250,7 @@ RequiredString = true
 #   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField,
 #   WhileStatementBraces
 
-# Formatting rules groovyfmt's formatter covers (16):
+# Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   FileEndsWithoutNewline: files always end with one newline
 #   Indentation: every line is re-indented (indent, continuation_indent, use_tabs)
@@ -254,9 +261,11 @@ RequiredString = true
 #   SpaceAfterFor: normalize_spacing = true
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true

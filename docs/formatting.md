@@ -26,7 +26,7 @@ With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces b
 ### The style
 
 - one space around binary operators, assignment (`=`, `+=`), `?` and `:` in a ternary, `?:`, `->`, `**`, `as`, `in` and `instanceof`
-- one space after a comma and none before it; none before a `;`, one after it inside a `for (…)`
+- one space after a comma and none before it; none before a `;`, one after it
 - no space inside `(…)` or `[…]`, and none inside `<…>` of a generic type (`Map<String, Integer>`)
 - no space between a call, constructor, annotation or method declaration and its `(` (`foo(x)`, `new Foo()`, `@Ann(x)`, `def f(a)`), one after `if`, `for`, `while`, `switch`, `catch` and `synchronized`
 - one space before a `{`, inside a one-line `{ … }` and around `else`, `catch` and `finally` after a `}`

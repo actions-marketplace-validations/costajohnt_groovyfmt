@@ -178,19 +178,28 @@ IllegalString = true
 IllegalSubclass = true
 RequiredRegex = true
 RequiredString = { string = "Apache License, Version 2.0", violationMessage = "Copyright header not found" }
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = false
+ClassStartsWithBlankLine = false
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = { doNotApplyToFileNames = "ManualsMenuModule.groovy" }
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = true
+NoTabCharacter = true
+TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (114):
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BlankLineBeforePackage,
-#   BlockEndsWithBlankLine, BlockStartsWithBlankLine, BracesForClass, BracesForForLoop,
-#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
-#   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
-#   CouldBeElvis, CouldBeSwitchStatement, DuplicateListLiteral, DuplicateMapLiteral,
-#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
-#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
+# Enabled in the source, no groovyfmt equivalent yet (103):
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, CouldBeElvis, CouldBeSwitchStatement,
+#   DuplicateListLiteral, DuplicateMapLiteral, DuplicateNumberLiteral,
+#   DuplicateStringLiteral, ElseBlockBraces, ExplicitArrayListInstantiation,
+#   ExplicitCallToAndMethod, ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod,
+#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
 #   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
@@ -201,12 +210,9 @@ RequiredString = { string = "Apache License, Version 2.0", violationMessage = "C
 #   JavadocEmptyLastLine, JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag,
 #   JavadocEmptySinceTag, JavadocEmptyThrowsTag, JavadocEmptyVersionTag,
 #   JavadocMissingExceptionDescription, JavadocMissingParamDescription,
-#   JavadocMissingThrowsDescription, MisorderedStaticImports,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, NoDouble, NoFloat, NoJavaUtilDate,
-#   NoTabCharacter, OneTopLevelClass, ParameterReassignment,
+#   JavadocMissingThrowsDescription, MisorderedStaticImports, NoDouble, NoFloat,
+#   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
 #   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
-#   SpaceAfterNotOperator, SpaceAfterSemicolon, SpaceAroundMapEntryColon,
 #   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
@@ -224,7 +230,7 @@ RequiredString = { string = "Apache License, Version 2.0", violationMessage = "C
 #   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
 #   UseCollectMany, UseCollectNested, WhileStatementBraces
 
-# Formatting rules groovyfmt's formatter covers (17):
+# Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   TrailingWhitespace: trailing whitespace is always removed
 #   SpaceAfterCatch: normalize_spacing = true
@@ -234,10 +240,13 @@ RequiredString = { string = "Apache License, Version 2.0", violationMessage = "C
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterMethodCallName: normalize_spacing = true
 #   SpaceAfterMethodDeclarationName: normalize_spacing = true
+#   SpaceAfterNotOperator: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true

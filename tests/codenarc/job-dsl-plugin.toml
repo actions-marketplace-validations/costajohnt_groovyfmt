@@ -178,22 +178,31 @@ IllegalString = true
 IllegalSubclass = true
 RequiredRegex = true
 RequiredString = true
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = { blankLineRequired = false }
+ClassStartsWithBlankLine = { blankLineRequired = false }
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = true
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = true
+NoTabCharacter = true
+TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (137):
+# Enabled in the source, no groovyfmt equivalent yet (124):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BlankLineBeforePackage, BlockEndsWithBlankLine,
-#   BlockStartsWithBlankLine, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassEndsWithBlankLine,
-#   ClassStartsWithBlankLine, CloseWithoutCloseable, ClosureAsLastMethodParameter,
-#   ClosureStatementOnOpeningLineOfMultipleLineClosure, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CoupledTestCase, ElseBlockBraces, ExplicitArrayListInstantiation,
-#   ExplicitCallToAndMethod, ExplicitCallToDivMethod, ExplicitCallToGetAtMethod,
-#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod, ExplicitCallToModMethod,
-#   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
-#   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
-#   ExplicitCallToXorMethod, ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
+#   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
+#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, CloseWithoutCloseable,
+#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis, CoupledTestCase,
+#   ElseBlockBraces, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   ExplicitCallToDivMethod, ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod,
+#   ExplicitCallToMinusMethod, ExplicitCallToModMethod, ExplicitCallToMultiplyMethod,
+#   ExplicitCallToOrMethod, ExplicitCallToPlusMethod, ExplicitCallToPowerMethod,
+#   ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod,
+#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
 #   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldTypeRequired,
 #   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
@@ -202,24 +211,21 @@ RequiredString = true
 #   JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
 #   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
 #   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, MisorderedStaticImports,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
-#   NoTabCharacter, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
-#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, ParameterReassignment, Println, PrivateFieldCouldBeFinal,
-#   PublicMethodsBeforeNonPublicMethods, SpaceAfterNotOperator, SpaceAfterSemicolon,
-#   SpaceAroundMapEntryColon, StatelessClass, StatelessSingleton,
-#   StaticFieldsBeforeInstanceFields, SwallowThreadDeath, SystemErrPrint, SystemOutPrint,
-#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
-#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
-#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
-#   UnnecessaryDoubleInstantiation, UnnecessaryFail, UnnecessaryFinalOnPrivateMethod,
-#   UnnecessaryFloatInstantiation, UnnecessaryIfStatement,
-#   UnnecessaryInstantiationToGetClass, UnnecessaryIntegerInstantiation,
-#   UnnecessaryLongInstantiation, UnnecessaryNullCheck,
+#   NestedForLoop, NoJavaUtilDate, NoScriptBindings, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
+#   OptionalField, OptionalMethodParameter, ParameterReassignment, Println,
+#   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessClass,
+#   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
+#   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
+#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
+#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
+#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
+#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
+#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
 #   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryPackageReference,
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
 #   UnnecessaryReturnKeyword, UnnecessarySafeNavigationOperator, UnnecessarySetter,
@@ -233,7 +239,7 @@ RequiredString = true
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass
 
-# Formatting rules groovyfmt's formatter covers (18):
+# Formatting rules groovyfmt's formatter covers (21):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   FileEndsWithoutNewline: files always end with one newline
 #   TrailingWhitespace: trailing whitespace is always removed
@@ -244,10 +250,13 @@ RequiredString = true
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterMethodCallName: normalize_spacing = true
 #   SpaceAfterMethodDeclarationName: normalize_spacing = true
+#   SpaceAfterNotOperator: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true
