@@ -108,6 +108,9 @@ const SECURITY: On = On::theme(security::RULES);
 const LOGGING: On = On::theme(logging::RULES);
 const NEW_THREADS: On = On::of(&["ThreadGroup", "ThisReferenceEscapesConstructor"]);
 const LOCKED_METHODS: On = On::of(&["SynchronizedMethod", "SynchronizedReadObjectMethod"]);
+/// The rules on fields that aren't static.
+pub(super) const OBJECT_FIELDS: On = On::of(&["VolatileArrayField", "ThreadLocalNotStaticFinal"]);
+pub(super) const ASSIGNMENTS: On = On::of(&["UnnecessarySelfAssignment", "LocaleSetDefault"]);
 const BUSY_WAIT: On = On::of(&["BusyWait"]);
 const SERIAL_CLASS: On = On::of(&["SerializableClassMustDefineSerialVersionUID"]);
 pub(super) const CLASS_SHAPE: On = On::of(&[
@@ -290,8 +293,10 @@ struct File<'t> {
     parameters: RefCell<HashMap<&'t str, Vec<bool>>>,
     /// Nodes that a node before them has something to say about, by id (`Cx::mark`).
     marked: RefCell<HashSet<usize>>,
-    /// The classes with a logger so far.
-    loggers: RefCell<HashSet<usize>>,
+    /// The classes a rule has seen something in, by the rule (`Cx::first`).
+    seen: RefCell<HashSet<(usize, &'static str)>>,
+    /// Whether an import mentions `org.junit.`.
+    junit: OnceCell<bool>,
 }
 
 impl<'t> File<'t> {
@@ -452,10 +457,29 @@ impl<'t> Cx<'t, '_> {
         all.get(next).is_some_and(|&t| t < n.end_byte())
     }
 
+    /// Whether this is the first time `rule` asks about `class`.
+    pub fn first(&self, class: Node, rule: &'static str) -> bool {
+        self.file.seen.borrow_mut().insert((class.id(), rule))
+    }
+
     /// Notes that the class around the node has a logger; whether it had one before.
     pub fn another_logger(&self) -> bool {
         let class = self.classes().next().map_or(0, |c| c.id());
-        !self.file.loggers.borrow_mut().insert(class)
+        !self
+            .file
+            .seen
+            .borrow_mut()
+            .insert((class, "MultipleLoggers"))
+    }
+
+    /// Whether the file imports something of JUnit 4 or later.
+    pub fn uses_junit(&self) -> bool {
+        // few files do, so the names are read only where the text has it
+        *self.file.junit.get_or_init(|| {
+            self.nodes.iter().any(|n| {
+                n.kind() == "import_declaration" && text(*n, self.src).contains("org.junit")
+            }) && self.imports_from("org.junit.")
+        })
     }
 
     /// Whether the file is one CodeNarc takes for a test by its name.
@@ -533,6 +557,11 @@ impl<'t> Cx<'t, '_> {
         self.file.filters.borrow_mut().insert(closure.id());
     }
 
+    /// Whether a closure `mark_filter` was told of may be around the node.
+    pub fn in_filter(&self) -> bool {
+        !self.file.parameters.borrow().is_empty()
+    }
+
     /// Whether `name` is here the parameter of a closure `mark_filter` was told of.
     pub fn filter_parameter(&self, name: &str) -> bool {
         let all = self.file.parameters.borrow();
@@ -562,7 +591,7 @@ impl<'t> Cx<'t, '_> {
     }
 
     /// Whether the file imports something whose name starts with `package`.
-    pub fn imports_from(&self, package: &str) -> bool {
+    fn imports_from(&self, package: &str) -> bool {
         self.imports()
             .iter()
             .any(|(name, _)| name.starts_with(package))
@@ -693,6 +722,10 @@ pub(super) fn check(
     let mut functions: Vec<(Node, Vec<Node>)> = Vec::new();
     let mut open: Vec<(Node, Option<usize>)> = Vec::new();
     let mut parameters = Vec::new();
+    // what the rules on a class find when the walk comes to one of its methods, and where it
+    // goes: before what the rules on methods find at the same place
+    let mut classes = Vec::new();
+    let start = v.len();
     for (at, &n) in nodes.iter().enumerate() {
         while let Some(s) = around.pop_if(|s| s.node.end_byte() <= n.start_byte()) {
             if returns(s.node.kind()) {
@@ -752,7 +785,6 @@ pub(super) fn check(
                 if on.any(EXCEPTIONS) {
                     exceptions::class(&cx, n, v);
                 }
-                concurrency::class(&cx, n, v);
                 if on.any(SERIAL_CLASS) {
                     serialization::class(&cx, n, v);
                 }
@@ -787,6 +819,16 @@ pub(super) fn check(
                     security::method(&cx, n, v);
                 }
                 serialization::method(&cx, n, v);
+                let name = name_of(src, n);
+                if name == "compareTo" {
+                    design::compare_to(&cx, n, &mut classes);
+                } else if concurrency::guarded_property(&cx, name, n)
+                    && let Some(class) = cx.classes().next()
+                    && class.kind() == "class_declaration"
+                    && cx.first(class, "InconsistentPropertyLocking")
+                {
+                    concurrency::properties(&cx, class, &mut classes);
+                }
                 if on.any(METHOD_SHAPE) {
                     design::method(&cx, n, v);
                 }
@@ -854,6 +896,7 @@ pub(super) fn check(
         path,
         file: &file,
     };
+    v.splice(start..start, classes);
     for (f, returned) in &functions {
         design::returns(&cx, *f, returned, v);
     }

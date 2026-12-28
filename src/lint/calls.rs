@@ -5,7 +5,7 @@
 //! otherwise the function's comment says so.
 
 use super::ast::{is_path, operator, unparen};
-use super::themes::{Cx, arguments, type_name};
+use super::themes::{ASSIGNMENTS, Cx, arguments, type_name};
 use super::{Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal};
 use crate::text;
 use tree_sitter::Node;
@@ -407,16 +407,11 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     ) else {
         return;
     };
-    let left = text(l, cx.src);
-    if is_path(l) && is_path(r) && left == text(r, cx.src) {
-        v.push(at(
-            n,
-            "UnnecessarySelfAssignment",
-            "This assigns the variable to itself; was `this.` or another name meant?".into(),
-        ));
+    if cx.on.any(ASSIGNMENTS) {
+        assigned(cx, n, l, r, v);
     }
-    if matches!(left, "Locale.default" | "java.util.Locale.default") {
-        v.push(at(n, "LocaleSetDefault", LOCALE.into()));
+    if !cx.in_filter() {
+        return;
     }
     // the variable whose property this sets
     let mut root = l;
@@ -435,6 +430,21 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "ParameterAssignmentInFilterClosure",
             "This sets the value instead of comparing it; was == meant?".into(),
         ));
+    }
+}
+
+/// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.
+fn assigned(cx: &Cx, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
+    let left = text(l, cx.src);
+    if is_path(l) && is_path(r) && left == text(r, cx.src) {
+        v.push(at(
+            n,
+            "UnnecessarySelfAssignment",
+            "This assigns the variable to itself; was `this.` or another name meant?".into(),
+        ));
+    }
+    if matches!(left, "Locale.default" | "java.util.Locale.default") {
+        v.push(at(n, "LocaleSetDefault", LOCALE.into()));
     }
 }
 

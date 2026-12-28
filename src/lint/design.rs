@@ -165,29 +165,35 @@ pub(super) fn types(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if cx.on.any(CLASS_SHAPE) {
         shape(cx, n, id, v);
     }
-    if n.kind() != "class_declaration" {
+}
+
+/// CompareToWithoutComparable, on a method: the first `int compareTo(x)` of a class.
+pub(super) fn compare_to(cx: &Cx, m: Node, v: &mut Vec<Violation>) {
+    let src = cx.src;
+    let Some(class) = cx.class().filter(|c| c.kind() == "class_declaration") else {
+        return;
+    };
+    if params(m).len() != 1
+        || m.child_by_field_name("return_type")
+            .is_none_or(|t| text(t, src) != "int")
+    {
         return;
     }
-    let name = text(id, src);
-    let alone = || {
-        ["superclass", "super_interfaces"]
-            .iter()
-            .all(|c| named_types(src, n, c).is_empty())
-    };
     // a parent the file names may be a Comparable itself, which CodeNarc doesn't allow for
-    if let Some(m) = members(n).into_iter().find(|m| {
-        m.kind() == "method_declaration"
-            && name_of(src, *m) == "compareTo"
-            && params(*m).len() == 1
-            && m.child_by_field_name("return_type")
-                .is_some_and(|t| text(t, src) == "int")
-    }) && alone()
-        && !annotations(src, n).contains(&"Sortable")
+    let alone = ["superclass", "super_interfaces"]
+        .iter()
+        .all(|c| named_types(src, class, c).is_empty());
+    if alone
+        && !annotations(src, class).contains(&"Sortable")
+        && cx.first(class, "CompareToWithoutComparable")
     {
         v.push(at(
             m.child_by_field_name("name").unwrap_or(m),
             "CompareToWithoutComparable",
-            format!("Nothing calls this unless {name} implements Comparable"),
+            format!(
+                "Nothing calls this unless {} implements Comparable",
+                name_of(src, class)
+            ),
         ));
     }
 }
