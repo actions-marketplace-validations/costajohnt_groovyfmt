@@ -168,7 +168,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnnecessaryCollectionCall",
         default: true,
-        description: "`xs.containsAll(xs)` or `xs.retainAll(xs)`",
+        description: "`xs.containsAll(xs)` or `xs.retainAll(xs)`, outside test files",
         why: "A collection contains all of itself, so the call does nothing. Another variable was meant.",
         bad: "assert names.containsAll(names)",
         good: "assert names.containsAll(expected)",
@@ -268,6 +268,8 @@ pub(super) fn call<'t>(
             if let ([a], Some(o)) = (&arguments(n)[..], object)
                 && is_path(o)
                 && text(o, cx.src) == text(*a, cx.src)
+                // which may be of a collection of its own
+                && !cx.in_test_file()
             {
                 push(
                     "UnnecessaryCollectionCall",
@@ -723,6 +725,14 @@ mod tests {
         ] {
             assert_eq!(lines(src, rule), at, "{rule}");
         }
+    }
+
+    #[test]
+    fn a_collection_with_itself() {
+        let src = "assert xs.containsAll(xs)\n";
+        let rule = "UnnecessaryCollectionCall";
+        assert_eq!(lines(src, rule), [1]);
+        assert_eq!(lines_in("MyListTest.groovy", src, rule), []);
     }
 
     #[test]

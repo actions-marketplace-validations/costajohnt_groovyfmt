@@ -62,9 +62,9 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "CompareToWithoutComparable",
-        default: true,
+        default: false,
         description: "a class with an `int compareTo(x)` that extends and implements nothing",
-        why: "Sorting, `<=>`, `<` and sorted collections use `compareTo` only on a `Comparable`.",
+        why: "Sorting, `<=>`, `<` and sorted collections use `compareTo` only on a `Comparable`. Code that calls `compareTo` itself works without, so the rule is off by default.",
         bad: "class Version {\n    int number\n    int compareTo(Version other) { number <=> other.number }\n}",
         good: "class Version implements Comparable<Version> {\n    int number\n    int compareTo(Version other) { number <=> other.number }\n}",
         fixable: false,
@@ -191,7 +191,7 @@ pub(super) fn compare_to(cx: &Cx, m: Node, v: &mut Vec<Violation>) {
             m.child_by_field_name("name").unwrap_or(m),
             "CompareToWithoutComparable",
             format!(
-                "Nothing calls this unless {} implements Comparable",
+                "sort() and <=> don't use this unless {} implements Comparable",
                 name_of(src, class)
             ),
         ));

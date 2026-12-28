@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 188 rules, 90 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 188 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -225,14 +225,14 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 | InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither and only sets the field, or the other way round; not on a `volatile` field |
 | InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't and only sets the field, or the other way round, the ones Groovy generates for a property included; not on a `volatile` field |
 | NestedSynchronization | off | a `synchronized` block inside another |
-| StaticCalendarField | on | a static `Calendar` field, or one set from `Calendar.getInstance()` |
-| StaticConnection | on | a static `java.sql.Connection` field |
-| StaticDateFormatField | on | a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like |
-| StaticMatcherField | on | a static `Matcher` field |
-| StaticSimpleDateFormatField | on | a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`) |
+| StaticCalendarField | off | a static `Calendar` field, or one set from `Calendar.getInstance()` |
+| StaticConnection | off | a static `java.sql.Connection` field |
+| StaticDateFormatField | on | a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like, outside test files, and not where the file takes a lock around it or has a `main` method |
+| StaticMatcherField | off | a static `Matcher` field |
+| StaticSimpleDateFormatField | on | a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`), outside test files, and not where the file takes a lock around it or has a `main` method |
 | SynchronizedMethod | off | a `synchronized` method |
 | SynchronizedOnBoxedPrimitive | on | `synchronized` on a field of a boxed type (`Integer`, `Boolean`, ...) |
-| SynchronizedOnGetClass | on | `synchronized (getClass())` |
+| SynchronizedOnGetClass | off | `synchronized (getClass())` |
 | SynchronizedOnReentrantLock | on | `synchronized` on a `ReentrantLock` field that the file also calls `lock()` or the like on |
 | SynchronizedOnString | on | `synchronized` on a field set to a string literal |
 | SynchronizedOnThis | off | `synchronized (this)` |
@@ -299,7 +299,7 @@ Unlike CodeNarc, LoggerForDifferentClass accepts the class around a nested one, 
 | BuilderMethodWithSideEffects | off | a `void` method named `create...`, `make...` or `build...` |
 | ClassNameSameAsSuperclass | off | a class with the simple name of the class it extends |
 | CloneableWithoutClone | off | a class that implements `Cloneable` and has neither a `clone()` method nor `@AutoClone` |
-| CompareToWithoutComparable | on | a class with an `int compareTo(x)` that extends and implements nothing |
+| CompareToWithoutComparable | off | a class with an `int compareTo(x)` that extends and implements nothing |
 | ConfusingMethodName | off | a method whose name differs from another's with the same parameter types only in case, or from a field's at most in case |
 | EmptyClass | off | a class with nothing in it, not even a comment, that extends and implements nothing and has no annotation |
 | EmptyMethod | off | a method with an empty body, not even a comment, without `@Override` or `@Pointcut` and not in an abstract class |
@@ -341,7 +341,7 @@ Where these differ from CodeNarc on purpose:
 | ParameterAssignmentInFilterClosure | on | `=` on the parameter, or a property of it, as the answer of the closure of `find`, `findAll`, `any`, `every`, `grep` and the like: its last statement, or in a `return` |
 | SimpleDateFormatMissingLocale | off | `new SimpleDateFormat(...)` without a locale |
 | UnnecessaryBooleanExpression | off | `&&` or `\|\|` with a constant (`x \|\| true`), or `!` before one |
-| UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)` |
+| UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)`, outside test files |
 | UnnecessarySelfAssignment | off | `x = x` or `a.b = a.b` |
 | UnusedArray | on | a new array of a fixed size, or of values that call nothing, as a statement that isn't the last of its block |
 | UnusedObject | off | `new X(...)` as a statement, not the last of its block, outside test files |

@@ -65,18 +65,18 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "StaticCalendarField",
-        default: true,
+        default: false,
         description: "a static `Calendar` field, or one set from `Calendar.getInstance()`",
-        why: "Every thread shares a static field, and a `Calendar` used by two threads at once gives wrong dates without an error.",
+        why: "Every thread shares a static field, and a `Calendar` used by two threads at once gives wrong dates without an error. One that nothing changes, or only a single thread uses, is fine, which the file can't show, so the rule is off by default.",
         bad: "class Report {\n    static final Calendar CALENDAR = Calendar.getInstance()\n}",
         good: "class Report {\n    static final ZoneId ZONE = ZoneId.of('UTC')\n}",
         fixable: false,
     },
     Rule {
         name: "StaticConnection",
-        default: true,
+        default: false,
         description: "a static `java.sql.Connection` field",
-        why: "Every thread shares a static field, so one thread's commit, rollback or close lands in the middle of another's transaction. Take a connection from a pool for each piece of work.",
+        why: "Every thread shares a static field, so one thread's commit, rollback or close lands in the middle of another's transaction. Take a connection from a pool for each piece of work. One that only a single thread uses is fine, which the file can't show, so the rule is off by default.",
         bad: "class Dao {\n    static Connection connection\n}",
         good: "class Dao {\n    private final DataSource dataSource\n}",
         fixable: false,
@@ -84,7 +84,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "StaticDateFormatField",
         default: true,
-        description: "a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like",
+        description: "a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like, outside test files, and not where the file takes a lock around it or has a `main` method",
         why: "Every thread shares a static field, and a `DateFormat` used by two threads at once gives wrong dates or fails at random. `DateTimeFormatter` is safe to share.",
         bad: "class Report {\n    static final DateFormat FORMAT = DateFormat.getDateInstance()\n}",
         good: "class Report {\n    static final DateTimeFormatter FORMAT = DateTimeFormatter.ISO_DATE\n}",
@@ -92,9 +92,9 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "StaticMatcherField",
-        default: true,
+        default: false,
         description: "a static `Matcher` field",
-        why: "A `Matcher` keeps the position of its last match, so threads that share one read each other's results. Share the `Pattern` and make a matcher for each use.",
+        why: "A `Matcher` keeps the position of its last match, so threads that share one read each other's results. Share the `Pattern` and make a matcher for each use. One that only a single thread uses is fine, which the file can't show, so the rule is off by default.",
         bad: "class Parser {\n    static Matcher matcher = (~/\\d+/).matcher('')\n}",
         good: "class Parser {\n    static final Pattern NUMBER = ~/\\d+/\n}",
         fixable: false,
@@ -102,7 +102,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "StaticSimpleDateFormatField",
         default: true,
-        description: "a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`)",
+        description: "a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`), outside test files, and not where the file takes a lock around it or has a `main` method",
         why: "Every thread shares a static field, and a `SimpleDateFormat` used by two threads at once gives wrong dates or fails at random. `DateTimeFormatter` is safe to share.",
         bad: "class Report {\n    static final FORMAT = new SimpleDateFormat('yyyy-MM-dd')\n}",
         good: "class Report {\n    static final DateTimeFormatter FORMAT = DateTimeFormatter.ofPattern('yyyy-MM-dd')\n}",
@@ -128,9 +128,9 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "SynchronizedOnGetClass",
-        default: true,
+        default: false,
         description: "`synchronized (getClass())`",
-        why: "In a subclass `getClass()` is another class, so the subclass and its parent take different locks around the same static state. Name the class instead.",
+        why: "In a subclass `getClass()` is another class, so the subclass and its parent take different locks around the same static state. Name the class instead. A lock for each subclass can also be what is meant, so the rule is off by default.",
         bad: "class Registry {\n    void add(x) {\n        synchronized (getClass()) { all << x }\n    }\n}",
         good: "class Registry {\n    void add(x) {\n        synchronized (Registry) { all << x }\n    }\n}",
         fixable: false,
@@ -463,6 +463,17 @@ fn escapes(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether the file shows that threads may not share a static field, or take turns: in a test
+/// or a program, or where the file takes a lock or makes a copy for it.
+fn for_one_thread(cx: &Cx, field: Node) -> bool {
+    cx.in_test_file()
+        || cx.has_method("main")
+        || ["lock", "withLock"].iter().any(|m| cx.is_called(m))
+        || super::unused::declarators(cx.src, field)
+            .iter()
+            .any(|(name, _)| cx.is_guarded(name))
+}
+
 /// The rules on a field's type.
 pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if !is_static(n) && !cx.on.any(OBJECT_FIELDS) {
@@ -546,7 +557,7 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                 || (made("java.text", "SimpleDateFormat") && !is("java.text", "DateFormat")),
         ),
     ] {
-        if hit {
+        if hit && (name == "Calendar" || !for_one_thread(cx, n)) {
             v.push(at(
                 n,
                 rule,
@@ -852,7 +863,7 @@ pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint::themes::tests::lines;
+    use crate::lint::themes::tests::{lines, lines_in};
 
     #[test]
     fn loops_that_only_sleep() {
@@ -1023,6 +1034,33 @@ mod tests {
         ] {
             assert_eq!(lines(src, rule), at, "{rule}");
         }
+    }
+
+    #[test]
+    fn static_formats_that_threads_do_not_share() {
+        let rule = "StaticSimpleDateFormatField";
+        let f = |rest: &str| {
+            format!("class A {{\n  static final F = new SimpleDateFormat('y')\n  {rest}\n}}\n")
+        };
+        for rest in [
+            "def f(d) { F.format(d) }",
+            "def f(d) { synchronized (this) { g() }; F.format(d) }",
+        ] {
+            assert_eq!(lines(&f(rest), rule), [2], "{rest}");
+        }
+        for rest in [
+            "def f(d) { synchronized (F) { F.format(d) } }",
+            "synchronized f(d) { F.format(d) }",
+            "@Synchronized f(d) { F.format(d) }",
+            "@WithWriteLock f(d) { F.format(d) }",
+            "def f(d) { l.lock(); try { F.format(d) } finally { l.unlock() } }",
+            "def f(d) { F.clone().format(d) }",
+            "static main(args) { println F.format(new Date()) }",
+        ] {
+            assert_eq!(lines(&f(rest), rule), [], "{rest}");
+        }
+        let src = f("def f(d) { F.format(d) }");
+        assert_eq!(lines_in("DateTest.groovy", &src, rule), []);
     }
 
     #[test]

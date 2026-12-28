@@ -166,10 +166,17 @@ const NEED_MORE: On = On(RETURNS.0
     ])
     .0);
 
-/// Rules CodeNarc doesn't run on `*Test.groovy`, `*Spec.groovy` and the like, and neither
-/// does groovyfmt.
+/// Rules that leave out `*Test.groovy`, `*Spec.groovy` and the like: the ones CodeNarc
+/// doesn't run there, and those whose code is right in a test.
 #[cfg(test)]
-pub(super) const NOT_IN_TESTS: &[&str] = &["FileCreateTempFile", "InsecureRandom", "UnusedObject"];
+pub(super) const NOT_IN_TESTS: &[&str] = &[
+    "FileCreateTempFile",
+    "InsecureRandom",
+    "UnusedObject",
+    "StaticDateFormatField",
+    "StaticSimpleDateFormatField",
+    "UnnecessaryCollectionCall",
+];
 
 /// The node kinds `check` looks at.
 pub(super) const KINDS: &[&str] = &[
@@ -300,6 +307,8 @@ struct File<'t> {
     script: OnceCell<Type<'t>>,
     /// What the file calls `lock()` or the like on.
     locks: OnceCell<HashSet<&'t str>>,
+    /// The names in the file's `synchronized` blocks and methods.
+    guarded: OnceCell<HashSet<&'t str>>,
     /// The methods the file declares, and those it calls, by name.
     methods: OnceCell<HashSet<&'t str>>,
     called: OnceCell<HashSet<&'t str>>,
@@ -733,6 +742,40 @@ impl<'t> Cx<'t, '_> {
                     let s = s.trim_start();
                     s.split(|c: char| !c.is_alphanumeric() && c != '_').next()
                 }));
+            }
+            all
+        });
+        all.contains(name)
+    }
+
+    /// Whether `name` is in a `synchronized` block or method of the file, or in
+    /// `name.clone()`.
+    pub fn is_guarded(&self, name: &str) -> bool {
+        let all = self.file.guarded.get_or_init(|| {
+            let mut all: HashSet<&str> = self
+                .calls()
+                .filter(|(_, f)| *f == "clone")
+                .filter_map(|(o, _)| o.map(|o| text(o, self.src)))
+                .collect();
+            let mut end = 0;
+            for n in self.nodes {
+                let guards = match n.kind() {
+                    "synchronized_statement" => true,
+                    // a method without a type looks like a constructor
+                    "method_declaration" | "constructor_declaration" => {
+                        has_modifier(*n, "synchronized")
+                            || annotations(self.src, *n).iter().any(|a| {
+                                matches!(*a, "Synchronized" | "WithReadLock" | "WithWriteLock")
+                            })
+                    }
+                    _ => false,
+                };
+                // one in another adds nothing
+                if guards && n.end_byte() > end {
+                    end = n.end_byte();
+                    let words = text(*n, self.src);
+                    all.extend(words.split(|c: char| !c.is_alphanumeric() && c != '_'));
+                }
             }
             all
         });
