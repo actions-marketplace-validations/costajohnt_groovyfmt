@@ -237,7 +237,7 @@ UnnecessaryStringInstantiation = true
 UnnecessaryToString = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (102):
+# Enabled in the source, no groovyfmt equivalent yet (82):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, ChainedTest, CloseWithoutCloseable,
 #   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
@@ -261,19 +261,10 @@ UnnecessaryToString = true
 #   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
 #   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
-#   UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
-#   UnnecessaryPackageReference, UnnecessaryParenthesesForMethodCallWithClosure,
-#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
-#   UnnecessaryToString, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
+#   UseCollectNested, VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

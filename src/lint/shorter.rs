@@ -844,10 +844,7 @@ fn setter(cx: &Cx, x: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
     let elsewhere =
         on.is_none() && (cx.class().is_none() || cx.frame().is_none_or(|f| f.kind() == "closure"));
     if in_capitals
-        || matches!(
-            arg.kind(),
-            "named_argument" | "map_entry" | "closure"
-        )
+        || matches!(arg.kind(), "named_argument" | "map_entry" | "closure")
         || text(arg, cx.src).starts_with('*')
         || on.is_some_and(|o| text(o, cx.src) == "super")
         || elsewhere
