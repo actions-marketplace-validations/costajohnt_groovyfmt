@@ -474,9 +474,11 @@ pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut 
     let mut concurrent = None;
     for &n in nodes {
         match n.kind() {
-            "return_statement" | "break_statement" | "continue_statement" => dead_code(n, v),
+            "return_statement" | "break_statement" | "continue_statement" => {
+                dead_code(src, tree, n, v);
+            }
             "throw_statement" => {
-                dead_code(n, v);
+                dead_code(src, tree, n, v);
                 missing_new(src, n, v);
             }
             "finally_clause" => finally(tree, n, v),

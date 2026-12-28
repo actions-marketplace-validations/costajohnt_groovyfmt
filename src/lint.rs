@@ -852,6 +852,9 @@ mod tests {
                 "}\n",
                 1_600,
             ),
+            // DeadCode, on a jump that is the last of its block and on one that is not
+            ("last return", "", "if (a) { b()\nreturn 1\n", "}\n", "", 1_600),
+            ("dead return", "", "if (a) { return 1\n", "c()\n}\n", "", 1_600),
             // ComparisonWithSelf
             ("b == b", "", "a { b == b\n", "}\n", "", 1_600),
             // ComparisonOfSizeWithNegative

@@ -268,21 +268,13 @@ pub(super) fn is_jump(n: Node) -> bool {
 }
 
 /// The statement after `n` in its block, skipping comments.
-pub(super) fn next_statement(n: Node) -> Option<Node> {
-    let mut s = n.next_named_sibling()?;
-    while is_comment(s) {
-        s = s.next_named_sibling()?;
-    }
-    Some(s)
+pub(super) fn next_statement<'a>(tree: &Source<'a>, n: Node) -> Option<Node<'a>> {
+    std::iter::successors(tree.after(n), |s| tree.after(*s)).find(|s| !is_comment(*s))
 }
 
 /// The statement before `n` in its block, skipping comments.
-pub(super) fn prev_statement(n: Node) -> Option<Node> {
-    let mut s = n.prev_named_sibling()?;
-    while is_comment(s) {
-        s = s.prev_named_sibling()?;
-    }
-    Some(s)
+pub(super) fn prev_statement<'a>(tree: &Source<'a>, n: Node) -> Option<Node<'a>> {
+    std::iter::successors(tree.before(n), |s| tree.before(*s)).find(|s| !is_comment(*s))
 }
 
 /// Whether `n` sits in the code of `top` itself, not in a closure, lambda, method or class

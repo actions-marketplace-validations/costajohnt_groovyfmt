@@ -16,19 +16,26 @@ use tree_sitter::Node;
 /// line). Code on the jump's own line is left alone too: the grammar splits some one-line
 /// returns in two (`return pipeline { ... }`, `return o instanceof T t && ...`).
 ///
-/// Driven by the jumps, which are few, instead of by every block's statements.
-pub(super) fn dead_code(jump: Node, v: &mut Vec<Violation>) {
-    let in_block = jump.parent().is_some_and(|p| {
+/// Driven by the jumps, which are few, instead of by every block's statements. Most are the
+/// last of their block, or the body of an `if` on its line: the text around them says so,
+/// without a look at the tree.
+pub(super) fn dead_code(src: &str, tree: &Lazy, jump: Node, v: &mut Vec<Violation>) {
+    let after = src[jump.end_byte()..].trim_start_matches(|c: char| c.is_whitespace() || c == ';');
+    let before = src[..jump.start_byte()].trim_end_matches([' ', '\t']);
+    if after.is_empty() || after.starts_with('}') || before.ends_with(')') {
+        return;
+    }
+    let in_block = tree.parent(jump).is_some_and(|p| {
         matches!(
             p.kind(),
             "block" | "closure" | "switch_case" | "switch_default" | "source_file"
         )
     });
-    let Some(s) = next_statement(jump).filter(|_| in_block) else {
+    let Some(s) = next_statement(tree, jump).filter(|_| in_block) else {
         return;
     };
     // after two jumps in a row, the first one reports
-    if prev_statement(jump).is_some_and(is_jump) {
+    if prev_statement(tree, jump).is_some_and(is_jump) {
         return;
     }
     let k = s.kind();
