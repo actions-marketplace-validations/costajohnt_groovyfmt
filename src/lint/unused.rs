@@ -785,6 +785,14 @@ mod tests {
             ),
             vec![3]
         );
+        // no value: a declaration, not a call as `foo a` is (#345)
+        assert_eq!(
+            rules(
+                "def f() {\n  String x\n  int y\n  java.util.List z\n  foo a\n  Foo b\n  b.c()\n}\n",
+                "UnusedVariable"
+            ),
+            vec![2, 3, 4]
+        );
         // a script's top-level variables and annotated ones (`@Field`) are left alone, and
         // a suppression is a suppression
         assert_eq!(

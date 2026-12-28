@@ -897,6 +897,114 @@ mod tests {
         }
     }
 
+    /// The statements of a file: the kind of each, and of what an expression statement holds.
+    fn statement_kinds(src: &str) -> String {
+        let tree = super::parse(src);
+        assert!(!tree.root_node().has_error(), "{src}");
+        let mut c = tree.root_node().walk();
+        let kinds = tree
+            .root_node()
+            .named_children(&mut c)
+            .filter(|n| !n.kind().ends_with("comment"))
+            .map(|n| match n.kind() {
+                "expression_statement" => n.named_child(0).unwrap().kind(),
+                kind => kind,
+            });
+        kinds.collect::<Vec<_>>().join(" ")
+    }
+
+    /// #345: a command call whose first argument starts with a name is one statement. It read
+    /// as two, or with a closure after it as the declaration of a method. Each compared with
+    /// Groovy 2.4, 3, 4 and 5.
+    #[test]
+    fn a_command_call_of_names_is_one_statement() {
+        for src in [
+            "println x",
+            "delete fileTree(dir) { include y }",
+            "task clean() { x }",
+            "a.foo b.c",
+            "a?.foo b",
+            "this.Foo bar",
+            "Foo.bar baz(x)",
+            "_Foo bar",
+            "foo a + b",
+            "foo a as B",
+            "foo a in b",
+            "foo a[0]",
+            "foo a { b }.c()",
+            "foo a(b), c",
+        ] {
+            assert_eq!(statement_kinds(src), "command_chain", "{src}");
+        }
+        // the type of a declaration is a primitive or starts with a capital letter
+        for src in ["Foo a", "java.util.List a", "int a", "Foo a // c"] {
+            assert_eq!(statement_kinds(src), "local_variable_declaration", "{src}");
+        }
+        for (src, kinds) in [
+            // methods, a value, a call of another line
+            ("Foo bar(dir) { x }", "method_declaration"),
+            ("void bar(dir) { x }", "method_declaration"),
+            ("int bar(dir) { x }", "method_declaration"),
+            ("def bar(dir) { x }", "method_declaration"),
+            ("foo a = 1", "local_variable_declaration"),
+            ("foo\nbar(x) { y }", "identifier method_invocation"),
+            ("foo\nbar", "identifier identifier"),
+            ("foo; bar", "identifier identifier"),
+            ("a.b c\n-1", "command_chain unary_expression"),
+            ("a.b c\n++i", "command_chain unary_update_expression"),
+            // `foo(a).b(c)`, which still reads as a statement for each name
+            ("foo a b c", "identifier identifier identifier identifier"),
+        ] {
+            assert_eq!(statement_kinds(src), kinds, "{src}");
+        }
+        let kinds = |src: &str| super::parse(src).root_node().to_sexp();
+        assert!(!kinds("x { foo a -> b }").contains("command_chain (identifier) argument: (id"));
+        assert!(kinds("x { Foo a, Bar b -> c }").contains("closure_parameters"));
+    }
+
+    /// #345: `f { }.g()` calls `g` on what `f` returns, not on the closure.
+    #[test]
+    fn what_follows_a_closure_is_done_to_the_calls_result() {
+        for (src, kind) in [
+            ("f { x }.g()", "method_invocation"),
+            ("f { x }\n    .g()", "method_invocation"),
+            ("f { x }.y", "field_access"),
+            ("f { x } == 1", "binary_expression"),
+            ("f { x }[0]", "subscript_expression"),
+            ("f { x }", "command_chain"),
+            ("f { x }, y", "command_chain"),
+            ("f { x }\n[1]", "command_chain list_literal"),
+        ] {
+            assert_eq!(statement_kinds(src), kind, "{src}");
+        }
+    }
+
+    /// #345: a block comment between two statements reads as spaces would.
+    #[test]
+    fn a_block_comment_before_a_statement_ends_the_one_before_it() {
+        for (comment, kinds) in [
+            ("a()\n/* c */ foo (x)", 2),
+            ("a()\n/* c */ (x)", 2),
+            ("a()\n/** c */ foo (x)", 2),
+            ("a()\n/* c\n */ [x]", 2),
+            ("a = b\n/* c */ foo", 2),
+            ("a()\n/* c */ .foo (x)", 1),
+            ("a()\n/* c */ as Foo", 1),
+            ("a(b)\n/* c */ + c", 1),
+        ] {
+            let from = comment.find("/*").unwrap();
+            let to = comment.find("*/").unwrap() + 2;
+            let blank: String = comment[from..to]
+                .chars()
+                .map(|c| if c == '\n' { c } else { ' ' })
+                .collect();
+            let blank = format!("{}{blank}{}", &comment[..from], &comment[to..]);
+            let read = statement_kinds(comment);
+            assert_eq!(read, statement_kinds(&blank), "{comment}");
+            assert_eq!(read.split(' ').count(), kinds, "{comment}");
+        }
+    }
+
     /// A `;` after a whole statement changes nothing: each of these lines could also have
     /// been read together with the next one, or its `{ }` as a closure.
     #[test]
