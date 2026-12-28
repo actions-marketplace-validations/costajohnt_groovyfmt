@@ -4,6 +4,7 @@
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
 use super::ast::{annotations, has_modifier, operator};
+use super::options::Options;
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
     logging, security, serialization,
@@ -224,6 +225,8 @@ pub(super) struct Cx<'t, 'c> {
     pub src: &'t str,
     /// The rules that are on.
     pub on: On,
+    /// What the config tells them.
+    pub options: &'c Options,
     /// The scopes around it, outermost first.
     around: &'c [Scope<'t>],
     nodes: &'c [Node<'t>],
@@ -431,7 +434,7 @@ fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
     ps.named_children(&mut c).map(|p| name_of(src, p)).collect()
 }
 
-fn is_type(kind: &str) -> bool {
+pub(super) fn is_type(kind: &str) -> bool {
     matches!(
         kind,
         "class_declaration"
@@ -930,6 +933,7 @@ pub(super) fn check(
     path: &Path,
     src: &str,
     on: On,
+    options: &Options,
     nodes: &[Node],
     leaves: &[Node],
     v: &mut Vec<Violation>,
@@ -959,6 +963,7 @@ pub(super) fn check(
         let cx = Cx {
             src,
             on,
+            options,
             around: &around,
             nodes,
             at,
@@ -1113,6 +1118,7 @@ pub(super) fn check(
     let cx = Cx {
         src,
         on,
+        options,
         around: &[],
         nodes,
         at: 0,
@@ -1134,6 +1140,7 @@ pub(super) fn check(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::lint::options;
 
     /// The lines `rule` reports in `src`.
     pub fn lines(src: &str, rule: &str) -> Vec<usize> {
@@ -1207,7 +1214,15 @@ pub(super) mod tests {
                 true
             });
             let mut v = Vec::new();
-            check(Path::new("A.groovy"), src, On::ALL, &nodes, &leaves, &mut v);
+            check(
+                Path::new("A.groovy"),
+                src,
+                On::ALL,
+                &options::NONE,
+                &nodes,
+                &leaves,
+                &mut v,
+            );
             std::hint::black_box(v);
         };
         // each `||` of a chain is a node inside the one before, up to `lint::MAX_DEPTH`

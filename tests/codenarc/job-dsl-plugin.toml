@@ -55,7 +55,7 @@ UnnecessaryModOne = true
 ClassNameSameAsFilename = true
 UnusedPrivateField = true
 UnusedPrivateMethod = true
-UnusedVariable = true
+UnusedVariable = { ignoreVariableNames = "ignored" }
 CatchArrayIndexOutOfBoundsException = true
 CatchError = true
 CatchException = true
@@ -230,7 +230,6 @@ JUnitLostTest = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true
 #   SpaceInsideParentheses: normalize_spacing = true
 
-# Rule properties ignored (3):
+# Rule properties not carried over (2):
 #   SpaceAfterOpeningBrace.ignoreEmptyBlock = true
 #   SpaceBeforeClosingBrace.ignoreEmptyBlock = true
-#   UnusedVariable.ignoreVariableNames = ignored

@@ -13,6 +13,8 @@ include = ["/src", "/grammar", "/build.rs", "/tests", "/README.md", "/LICENSE", 
 
 [dependencies]
 tree-sitter = "0.27"
+# rule options: linear-time regular expressions, small, no dependencies of its own
+regex-lite = "0.1.9"
 toml = "1.2"
 # The Groovy grammar is vendored in grammar/ and compiled by build.rs; grammar/README.md
 # says where it comes from and how to update it.
