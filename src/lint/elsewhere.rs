@@ -151,6 +151,8 @@ type SpecBase<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
 pub struct Context<'a> {
     pub(super) spec_base: SpecBase<'a>,
     pub(super) gradle: Option<&'a super::gradle::Cache>,
+    /// The themed rules to report; all of them unless `lint::run` says otherwise.
+    pub(super) themes: super::themes::On,
 }
 
 impl<'a> Context<'a> {
@@ -160,6 +162,7 @@ impl<'a> Context<'a> {
         Context {
             spec_base: Box::new(spec_base),
             gradle: None,
+            themes: super::themes::On::ALL,
         }
     }
 }

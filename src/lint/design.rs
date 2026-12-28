@@ -6,7 +6,7 @@
 //! otherwise the function's comment says so.
 
 use super::ast::{annotations, has_modifier, params, unparen};
-use super::themes::{Cx, members, name_of, named_types, type_name};
+use super::themes::{CLASS_SHAPE, CONFUSING_NAMES, Cx, members, name_of, named_types, type_name};
 use super::unused::{index, uses};
 use super::{Rule, Violation, at};
 use crate::text;
@@ -159,7 +159,43 @@ pub(super) fn types(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         return;
     };
     immutable(cx, n, v);
-    confusing_names(src, n, v);
+    if cx.on.any(CONFUSING_NAMES) {
+        confusing_names(src, n, v);
+    }
+    if cx.on.any(CLASS_SHAPE) {
+        shape(cx, n, id, v);
+    }
+    if n.kind() != "class_declaration" {
+        return;
+    }
+    let name = text(id, src);
+    let alone = || {
+        ["superclass", "super_interfaces"]
+            .iter()
+            .all(|c| named_types(src, n, c).is_empty())
+    };
+    // a parent the file names may be a Comparable itself, which CodeNarc doesn't allow for
+    if let Some(m) = members(n).into_iter().find(|m| {
+        m.kind() == "method_declaration"
+            && name_of(src, *m) == "compareTo"
+            && params(*m).len() == 1
+            && m.child_by_field_name("return_type")
+                .is_some_and(|t| text(t, src) == "int")
+    }) && alone()
+        && !annotations(src, n).contains(&"Sortable")
+    {
+        v.push(at(
+            m.child_by_field_name("name").unwrap_or(m),
+            "CompareToWithoutComparable",
+            format!("Nothing calls this unless {name} implements Comparable"),
+        ));
+    }
+}
+
+/// The rules on a type's name, parents and body: InterfaceNameSameAsSuperInterface,
+/// ClassNameSameAsSuperclass, CloneableWithoutClone and EmptyClass.
+fn shape(cx: &Cx, n: Node, id: Node, v: &mut Vec<Violation>) {
+    let src = cx.src;
     let name = text(id, src);
     let interface = n.kind() == "interface_declaration";
     let clause = if interface {
@@ -214,23 +250,6 @@ pub(super) fn types(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             id,
             "EmptyClass",
             format!("{name} has nothing in it; remove it, or finish it"),
-        ));
-    }
-    // a parent the file names may be a Comparable itself, which CodeNarc doesn't allow for
-    if alone
-        && !marks.contains(&"Sortable")
-        && let Some(m) = members(n).into_iter().find(|m| {
-            m.kind() == "method_declaration"
-                && name_of(src, *m) == "compareTo"
-                && params(*m).len() == 1
-                && m.child_by_field_name("return_type")
-                    .is_some_and(|t| text(t, src) == "int")
-        })
-    {
-        v.push(at(
-            m.child_by_field_name("name").unwrap_or(m),
-            "CompareToWithoutComparable",
-            format!("Nothing calls this unless {name} implements Comparable"),
         ));
     }
 }

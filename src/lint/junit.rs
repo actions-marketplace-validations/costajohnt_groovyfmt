@@ -25,9 +25,9 @@ pub(super) const RULES: &[Rule] = &[
 /// also reports a class that extends another, which may be a JUnit 3 TestCase, one marked
 /// `@Ignore`, and a method marked `@RepeatedTest` or the like.
 pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if !named_types(cx.src, n, "superclass").is_empty()
+    if !cx.imports_from("org.junit.")
+        || !named_types(cx.src, n, "superclass").is_empty()
         || !annotations(cx.src, n).is_empty()
-        || !cx.imports_from("org.junit.")
     {
         return;
     }
