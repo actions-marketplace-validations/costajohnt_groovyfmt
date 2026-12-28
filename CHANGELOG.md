@@ -27,6 +27,9 @@
 
 ### Fixed
 
+- `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
+- `--fix` keeps the fixes of its 64 passes in a file that needs more. It threw them away.
+- `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 - `DeadCode` took time that grew with the square of the nesting: each jump in nested blocks now costs the same however deep it is.
