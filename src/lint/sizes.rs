@@ -254,6 +254,8 @@ fn lines(look: &mut Look, options: &Options, v: &mut Vec<Violation>) {
     let imports = options.bool(RULE, "ignoreImportStatements");
     let packages = options.bool(RULE, "ignorePackageStatements");
     let ignored = options.regex(RULE, "ignoreLineRegex");
+    // each line is read once
+    let ignored = ignored.filter(|re| look.may_read(0, re.weight(), RULE, re.text()));
     let mut start = 0;
     for (row, line) in src.split('\n').enumerate() {
         let from = start;
@@ -274,10 +276,13 @@ fn lines(look: &mut Look, options: &Options, v: &mut Vec<Violation>) {
         let first = line.trim_start();
         if (imports && first.starts_with("import "))
             || (packages && first.starts_with("package "))
-            // when too much was read already, the line is reported
-            || ignored.is_some_and(|re| look.spend(line.len() * re.weight()) && re.matches(line))
+            || ignored.is_some_and(|re| re.matches(line))
         {
             continue;
+        }
+        if v.len() == look.reports {
+            look.too_many(from, RULE);
+            return;
         }
         v.push(Violation {
             line: row + 1,
@@ -1227,7 +1232,7 @@ def j(a, b) { }
             ("closures", "a.b {\n", "a()\n", "}\n", 1_600),
             ("classes", "class A {\n def f() {\n } \n", "", "}\n", 1_600),
             ("a chain", "a.b { }.", "a()\n", "", 1_000),
-            ("operators", "a && ", "a()\n", "", 800),
+            ("operators", "a && ", "a()\n", "", 320),
         ] {
             let run = |n: usize| {
                 let src = format!("{}{middle}{}", open.repeat(n), close.repeat(n));

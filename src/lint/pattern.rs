@@ -21,8 +21,6 @@ pub struct Pattern {
     /// pattern takes 1.
     weight: usize,
     reach: Reach,
-    /// The most bytes a match can have, where that is easy to tell.
-    longest: Option<usize>,
 }
 
 /// How far on in a text a match can go.
@@ -113,8 +111,6 @@ impl Pattern {
             part,
             weight,
             reach: reach(java),
-            // without repetition, no part of the pattern takes more characters than it has
-            longest: (!java.contains(['*', '+', '{'])).then_some(4 * java.len()),
         })
     }
 
@@ -144,10 +140,6 @@ impl Pattern {
 
     pub fn reach(&self) -> Reach {
         self.reach
-    }
-
-    pub fn longest(&self) -> Option<usize> {
-        self.longest
     }
 }
 

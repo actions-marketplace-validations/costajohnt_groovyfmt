@@ -66,7 +66,7 @@ const PARTS: &[&[RuleOptions]] = &[
 const REPEATED: &[&[Rule]] = &[sizes::RULES, generic::RULES];
 
 /// The most settings of one rule.
-const MOST_SETTINGS: usize = 100;
+pub const MOST_SETTINGS: usize = 100;
 
 pub fn repeats(rule: &str) -> bool {
     let all = REPEATED.iter().copied().flatten();
@@ -534,48 +534,65 @@ impl Options {
 /// repeat together: a byte for a short pattern, more for a long one. This is ten times the
 /// largest file. Without it, a pattern that reads on to the end for each match takes time
 /// quadratic in the file.
-const MOST_READ: usize = if cfg!(test) { 4 << 20 } else { 100 << 20 };
+const MOST_READ: usize = 100 << 20;
+/// The most reports that all settings of those rules together may make in one file: each takes
+/// memory, and a config can have the same setting a hundred times.
+const MOST_REPORTS: usize = 100_000;
 
 /// A file as the rules that look for patterns in it see it.
 pub(super) struct Look<'t> {
     pub src: &'t str,
     /// What is left of `MOST_READ`.
     left: usize,
+    /// What is left of `MOST_REPORTS`.
+    pub reports: usize,
     /// Reports of what wasn't looked for because of that.
     cut: Vec<Violation>,
 }
 
 impl Look<'_> {
-    /// Takes `read` from what is left. False when nothing was left before: then what it is for
-    /// doesn't count.
-    pub fn spend(&mut self, read: usize) -> bool {
-        let had = self.left > 0;
-        self.left = self.left.saturating_sub(read);
-        had
+    /// Asks to look for `what` in the text from byte `from` on, once, with a pattern of this
+    /// weight. This is asked before the search, for all it could read. When that is more than
+    /// is left, the answer is no, and `rule` reports that it stopped there.
+    pub fn may_read(&mut self, from: usize, weight: usize, rule: &'static str, what: &str) -> bool {
+        let most = (self.src.len() - from).saturating_mul(weight);
+        if most <= self.left {
+            self.left -= most;
+            return true;
+        }
+        let what = super::quoted(what);
+        let message = format!(
+            "not looked for {what} from here on: the patterns for this file take too much reading"
+        );
+        self.stop(from, rule, message);
+        false
     }
 
-    /// Reports that `rule` stopped looking for `what` at `span`, in line `line`.
-    pub fn cut(
-        &mut self,
-        span: std::ops::Range<usize>,
-        line: usize,
-        rule: &'static str,
-        what: &str,
-    ) {
-        let start = self.src[..span.start].rfind('\n').map_or(0, |i| i + 1);
-        let col = span.start - start + 1;
+    /// Reports that `rule` stopped at byte `from`, since there are too many reports.
+    pub fn too_many(&mut self, from: usize, rule: &'static str) {
+        let message = format!(
+            "not looked further from here on: over {MOST_REPORTS} reports in this file of rules with settings"
+        );
+        self.stop(from, rule, message);
+    }
+
+    fn stop(&mut self, from: usize, rule: &'static str, message: String) {
+        let before = &self.src.as_bytes()[..from];
+        let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+        let start = before
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        let col = from - start + 1;
         self.cut.push(Violation {
             line,
             col,
             end_line: line,
             end_col: col,
             rule,
-            message: format!(
-                "not looked for {} from here on: the patterns for this file take too much reading",
-                super::quoted(what)
-            ),
+            message,
             fix: None,
-            span,
+            span: from..from,
             owner: None,
         });
     }
@@ -596,6 +613,7 @@ impl<'t, 'o> Run<'t, 'o> {
             look: Look {
                 src,
                 left: MOST_READ,
+                reports: MOST_REPORTS,
                 cut: Vec::new(),
             },
             options,
@@ -624,6 +642,12 @@ impl<'t, 'o> Run<'t, 'o> {
                 &mut self.classes,
                 &mut found,
             );
+            if found.len() > self.look.reports {
+                let from = found[self.look.reports].span.start;
+                found.truncate(self.look.reports);
+                self.look.too_many(from, rule);
+            }
+            self.look.reports -= found.len();
             v.append(&mut found);
             // whatever the config says of the rule's reports: a run that misses some must not
             // look like one that found none

@@ -159,6 +159,22 @@ PackageNameMatchesFilePath = true
 ParameterName = false
 PropertyName = false
 VariableName = false
+AbcMetric = false
+ClassSize = false
+CyclomaticComplexity = false
+LineLength = false
+MethodCount = false
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = false
+IllegalClassReference = false
+IllegalPackageReference = false
+IllegalRegex = false
+IllegalString = false
+IllegalSubclass = false
+RequiredRegex = false
+RequiredString = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (5):

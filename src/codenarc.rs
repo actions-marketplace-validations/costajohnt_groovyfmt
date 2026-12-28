@@ -198,6 +198,7 @@ struct Merged {
 /// The most instances of one rule kept. Real configurations have up to about 20 of
 /// `IllegalRegex`, and rulesets that reference each other can make up any number.
 const MAX_INSTANCES: usize = 64;
+const _: () = assert!(MAX_INSTANCES <= options::MOST_SETTINGS);
 
 impl Merged {
     fn add(&mut self, more: Vec<Inst>) {
@@ -1041,42 +1042,77 @@ impl Import {
         m
     }
 
-    /// The options that carry over the properties the source sets on `rule`, as TOML, and a
-    /// line for each that can't be, with why. Where instances of the rule differ, the last
-    /// one's: CodeNarc runs each, and reports what any of them does.
-    fn options(&self, rule: &str) -> (Vec<String>, Vec<String>) {
-        let mut all: Vec<&BTreeMap<String, Val>> = Vec::new();
+    /// The value for `rule` in the `[lint]` table, with the options that carry over the
+    /// properties the source sets on it, and a line for each that can't be, with why.
+    ///
+    /// CodeNarc runs each instance of a rule. For the rules that can have several settings,
+    /// so does groovyfmt; for another it is the last one's.
+    fn setting(&self, rule: &str) -> (String, Vec<String>) {
+        let mut all: Vec<(&BTreeMap<String, Val>, Severity)> = Vec::new();
+        let repeats = options::repeats(rule);
         for i in self.insts.iter().filter(|i| i.on && i.name == rule) {
-            if !all.contains(&&i.props) {
-                all.push(&i.props);
+            let severity = match i.severity {
+                Some(s) if repeats => s,
+                None if repeats => Severity::Warning,
+                _ => self.severity(rule),
+            };
+            if !all.contains(&(&i.props, severity)) {
+                all.push((&i.props, severity));
             }
         }
-        let (mut set, mut left) = (Vec::new(), Vec::new());
-        let Some(props) = all.last() else {
-            return (set, left);
-        };
-        if all.len() > 1 {
+        let mut left = Vec::new();
+        if !repeats && all.len() > 1 {
             left.push(format!(
                 "{rule} is set up in {} ways, which CodeNarc runs one after another: only the last is carried over",
                 all.len()
             ));
+            all.drain(..all.len() - 1);
         }
-        // a rule's description isn't in a report
-        for (p, v) in props.iter().filter(|(p, _)| *p != "description") {
-            let to = match v {
-                Val::Lit(t) => options::from_codenarc(rule, p, t),
-                Val::Code(_) => Err("not a plain value, and a ruleset's code isn't run".into()),
-            };
-            match to {
-                Ok(to) => set.push(format!("{p} = {}", options::toml_text(&to))),
-                Err(why) => {
-                    // text from the source, which goes in a comment
-                    let of = printable(&format!("{rule}.{p} = {}", shorten(&v.text())));
-                    left.push(format!("{of}: {}", printable(&why)));
+        let mut tables: Vec<(Vec<String>, Severity)> = Vec::new();
+        for (props, severity) in all {
+            let mut set = Vec::new();
+            // a rule's description isn't in a report
+            for (p, v) in props.iter().filter(|(p, _)| *p != "description") {
+                let to = match v {
+                    Val::Lit(t) => options::from_codenarc(rule, p, t),
+                    Val::Code(_) => Err("not a plain value, and a ruleset's code isn't run".into()),
+                };
+                match to {
+                    Ok(to) => set.push(format!("{p} = {}", options::toml_text(&to))),
+                    Err(why) => {
+                        // text from the source, which goes in a comment
+                        let of = printable(&format!("{rule}.{p} = {}", shorten(&v.text())));
+                        left.push(format!("{of}: {}", printable(&why)));
+                    }
                 }
             }
+            tables.push((set, severity));
         }
-        (set, left)
+        // one that does nothing says no more than another
+        if tables.len() > 1 && options::needs_option(rule) {
+            tables.retain(|(set, _)| !set.is_empty());
+        }
+        let table = |(set, severity): &(Vec<String>, Severity)| {
+            let mut set = set.clone();
+            if *severity != Severity::Warning {
+                set.push(format!("severity = \"{}\"", severity.name()));
+            }
+            match set.as_slice() {
+                [] => "{}".to_string(),
+                set => format!("{{ {} }}", set.join(", ")),
+            }
+        };
+        let to = match tables.as_slice() {
+            [] => "true".to_string(),
+            [(set, Severity::Warning)] if set.is_empty() => "true".to_string(),
+            [(set, severity)] if set.is_empty() => format!("\"{}\"", severity.name()),
+            [one] => table(one),
+            more => {
+                let more = more.iter().map(|t| format!("    {},\n", table(t)));
+                format!("[\n{}]", more.collect::<String>())
+            }
+        };
+        (to, left)
     }
 
     /// The severity the source gives `rule`, the highest when instances of it differ (each
@@ -1139,20 +1175,13 @@ impl Import {
         let mut left = Vec::new();
         for r in crate::lint::RULES {
             if let Some(&on) = states.get(r.name) {
-                let (mut set, not) = self.options(r.name);
-                left.extend(not);
-                o += &match self.severity(r.name) {
-                    s if on && !set.is_empty() => {
-                        if s != Severity::Warning {
-                            set.push(format!("severity = \"{}\"", s.name()));
-                        }
-                        format!("{} = {{ {} }}\n", r.name, set.join(", "))
-                    }
-                    s if on && s != Severity::Warning => {
-                        format!("{} = \"{}\"\n", r.name, s.name())
-                    }
-                    _ => format!("{} = {on}\n", r.name),
-                };
+                if on {
+                    let (to, not) = self.setting(r.name);
+                    left.extend(not);
+                    o += &format!("{} = {to}\n", r.name);
+                } else {
+                    o += &format!("{} = false\n", r.name);
+                }
             } else if self.defines_set && known(r.name) {
                 o += &format!("{} = false\n", r.name);
             }
@@ -2190,6 +2219,42 @@ mod tests {
         );
         has(&t, "EmptyClass = { doNotApplyToClassNames = \"B\" }");
         assert!(t.contains("EmptyClass is set up in 2 ways"), "{t}");
+
+        // rules that can have several settings keep each
+        let t = toml(
+            "d.groovy",
+            r#"ruleset {
+    IllegalRegex
+    IllegalRegex { regex = /a\.b/; priority = 1 }
+    IllegalRegex { regex = 'c'; violationMessage = 'no c' }
+    IllegalRegex { regex = 'c'; violationMessage = 'no c' }
+    IllegalString
+    RequiredString { string = TEXT }
+    LineLength
+    LineLength { length = 160; applyToFileNames = '*Spec.groovy' }
+    ClassSize { priority = 3 }
+    MethodSize { maxLines = 9 }
+    IllegalClassMember { allowedFieldModifiers = 'static final, private'; applyToClassNames = 'A' }
+}
+"#,
+        );
+        has(
+            &t,
+            "IllegalRegex = [\n    { regex = 'a\\.b', severity = \"error\" },\n    { regex = \"c\", violationMessage = \"no c\" },\n]",
+        );
+        has(
+            &t,
+            "LineLength = [\n    {},\n    { applyToFileNames = \"*Spec.groovy\", length = 160 },\n]",
+        );
+        has(&t, "IllegalString = true");
+        has(&t, "RequiredString = true");
+        has(&t, "ClassSize = \"info\"");
+        has(&t, "MethodSize = { maxLines = 9 }");
+        has(
+            &t,
+            "IllegalClassMember = { allowedFieldModifiers = \"static final, private\", applyToClassNames = \"A\" }",
+        );
+        assert!(!t.contains("ways"), "{t}");
 
         let t = toml(
             "c.xml",

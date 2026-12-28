@@ -79,7 +79,7 @@ Limits, so a hostile file can't make it slow:
 
 With `max_line_length = <n>` in the config, groovyfmt breaks lines longer than `n` columns where that is safe. `n` is 40 to 400. There is no default, and without the key nothing is wrapped.
 
-A tab counts as `indent` columns, and width is counted in characters (not bytes). Wrapping only ever adds line breaks. It never joins lines, never breaks inside a token, and never touches a line inside a string or comment.
+A tab counts as `indent` columns, and width is counted in characters (not bytes). Wrapping only ever adds line breaks. It never joins lines, never breaks inside a token, and never touches a line inside a string or comment. The lint rule [LineLength](lint.md#sizes-and-complexity) reports the lines that stay too long.
 
 ### Where a line breaks
 

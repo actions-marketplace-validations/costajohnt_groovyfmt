@@ -44,7 +44,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "IllegalRegex",
         default: false,
-        description: "code that the regular expression in the `regex` option matches; without that option the rule does nothing",
+        description: "code that the regular expression in the `regex` option matches, once for each line; without that option the rule does nothing",
         why: "For what a project doesn't want in its code and no rule knows of.",
         bad: "def total = 1 // XXX count them",
         good: "def total = count()",
@@ -253,17 +253,8 @@ pub(super) fn check(on: On, nodes: &[Node], run: &mut Run, v: &mut Vec<Violation
     }
 }
 
-/// The lines after the one it starts in that IllegalRegex reads for a match.
-const MATCH_LINES: usize = 100;
-/// And the ones it looks at first: most matches end there, and reading more for each of them
-/// adds up.
-const FIRST_LINES: usize = 10;
-
-/// What a report costs besides the reading: it takes memory.
-const REPORT: usize = 256;
-
-/// `rule` for the places in the file that a regular expression matches, or for one that
-/// matches none.
+/// `rule` for the lines in which a match of a regular expression starts, or for a file without
+/// one.
 fn matches(
     look: &mut Look,
     rule: &'static str,
@@ -277,9 +268,7 @@ fn matches(
     let src = look.src;
     let shown = quoted(re.text());
     if required {
-        if !look.spend(src.len() * re.weight()) {
-            look.cut(0..0, 1, rule, re.text());
-        } else if !re.finds(src) {
+        if look.may_read(0, re.weight(), rule, re.text()) && !re.finds(src) {
             v.push(missing(
                 rule,
                 format!("nothing in the file matches {shown}"),
@@ -287,76 +276,57 @@ fn matches(
         }
         return;
     }
-    let mut place = Place::new(src);
-    // Asked for the next match, a pattern such as `a[^b]*b|a` can read on to the end of what it
-    // is given, only to match the `a`. So it is given no more than a match may take.
-    let starts: Vec<usize> = match re.reach() {
-        Reach::Lines => {
-            let breaks = src.bytes().enumerate().filter(|(_, b)| *b == b'\n');
-            std::iter::once(0)
-                .chain(breaks.map(|(i, _)| i + 1))
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    let (mut from, mut row) = (0, 0);
-    let mut lines = FIRST_LINES;
-    let mut last = None;
+    // One match for each line, so that a line is searched once however long it is and however
+    // much in it matches.
+    let by_line = re.reach() == Reach::Line;
+    if by_line && !look.may_read(0, re.weight(), rule, re.text()) {
+        return;
+    }
+    // where the search goes on; the line that is in starts at `start` and is number `line`
+    let (mut from, mut start, mut line) = (0, 0, 1);
     loop {
-        while starts.get(row + 1).is_some_and(|s| *s <= from) {
-            row += 1;
-        }
-        // up to the end of a line, where what follows makes no difference
-        let end = starts.get(row + 2 * lines + 1).map_or(src.len(), |s| {
-            let line = &src[..s - 1];
-            line.strip_suffix('\r').unwrap_or(line).len()
-        });
-        let found = re.find_at(&src[..end], from);
-        // it is done once no part of it goes on
-        let done = found.as_ref().map_or(end, |m| {
-            let longest = re.longest().map_or(end, |most| m.start + most);
-            let line = || src[m.end..end].find('\n').map_or(end, |i| m.end + i);
-            let line = if re.reach() == Reach::Line {
-                line()
-            } else {
-                end
-            };
-            longest.min(line).clamp(m.end, end)
-        });
-        let read = (done - from) * re.weight();
-        if !look.spend(read + if found.is_some() { REPORT } else { 0 }) {
-            let at = place.at(from..from, rule, String::new());
-            look.cut(at.span, at.line, rule, re.text());
+        // only within the line, or in all of the rest: a pattern such as `a[^b]*b|a` can read
+        // on to the end for each match, only to take the `a`
+        let end = if by_line {
+            src[from..].find('\n').map_or(src.len(), |i| from + i)
+        } else if look.may_read(from, re.weight(), rule, re.text()) {
+            src.len()
+        } else {
+            return;
+        };
+        let text = &src[..end];
+        let text = text.strip_suffix('\r').filter(|_| by_line).unwrap_or(text);
+        let found = re.find_at(text, from);
+        if found.is_none() && !by_line {
             return;
         }
-        let near = starts.get(row + lines + 1).copied();
-        let near = near.filter(|_| end < src.len());
-        let first = lines == FIRST_LINES;
-        lines = FIRST_LINES;
-        match (found, near) {
-            // it may have been given too little to match all it can
-            (Some(m), Some(near)) if first && m.end >= near => lines = MATCH_LINES,
-            (None, Some(_)) if first => lines = MATCH_LINES,
-            (Some(m), Some(near)) if m.start >= near => from = m.start,
-            (None, Some(near)) => from = near,
-            (None, None) => return,
-            (Some(m), _) => {
-                // as in Java, nothing isn't matched right after something
-                let nothing = m.is_empty();
-                if !nothing || last != Some(m.start) {
-                    let message = format!("this matches {shown}, which isn't allowed");
-                    v.push(place.at(m.clone(), rule, message));
-                }
-                last = Some(m.end);
-                from = m.end;
-                if nothing {
-                    let Some(c) = src[from..].chars().next() else {
-                        return;
-                    };
-                    from += c.len_utf8();
-                }
+        if let Some(m) = &found {
+            if v.len() == look.reports {
+                look.too_many(m.start, rule);
+                return;
             }
+            // each byte is passed once: `from` never goes back
+            let between = src[from..m.start].bytes().enumerate();
+            for (i, _) in between.filter(|(_, b)| *b == b'\n') {
+                (start, line) = (from + i + 1, line + 1);
+            }
+            let message = format!("this matches {shown}, which isn't allowed");
+            v.push(on_line(src, m.clone(), start, line, rule, message));
         }
+        // after the match, and not in the line it starts in
+        let (at, after) = found.map_or((from, end), |m| (m.start, m.end));
+        let Some(next) = src[at..].find('\n').map(|i| at + i + 1) else {
+            return;
+        };
+        (start, line, from) = (next, line + 1, next);
+        for (i, _) in src[next..after.max(next)]
+            .bytes()
+            .enumerate()
+            .filter(|(_, b)| *b == b'\n')
+        {
+            (start, line) = (next + i + 1, line + 1);
+        }
+        from = from.max(after);
     }
 }
 
@@ -372,8 +342,7 @@ fn strings(
         return;
     };
     let src = look.src;
-    if !look.spend(src.len()) {
-        look.cut(0..0, 1, rule, want);
+    if !look.may_read(0, 1, rule, want) {
         return;
     }
     // the config's line breaks match a file's of either kind
@@ -386,7 +355,10 @@ fn strings(
     match found {
         Some(range) if !required => {
             let message = format!("the text {shown} isn't allowed");
-            v.push(Place::new(src).at(range, rule, message));
+            let before = &src[..range.start];
+            let line = before.matches('\n').count() + 1;
+            let start = before.rfind('\n').map_or(0, |i| i + 1);
+            v.push(on_line(src, range, start, line, rule, message));
         }
         None if required => {
             v.push(missing(
@@ -413,47 +385,28 @@ fn missing(rule: &'static str, message: String) -> Violation {
     }
 }
 
-/// Turns ranges of a text, asked for in order, into lines and columns.
-struct Place<'t> {
-    src: &'t str,
-    row: usize,
-    /// Where that row starts.
+/// A report of the part of `range` in the line it starts in: that is number `line` and starts
+/// at byte `start`.
+fn on_line(
+    src: &str,
+    range: Range<usize>,
     start: usize,
-}
-
-impl<'t> Place<'t> {
-    fn new(src: &'t str) -> Place<'t> {
-        Place {
-            src,
-            row: 0,
-            start: 0,
-        }
-    }
-
-    fn at(&mut self, range: Range<usize>, rule: &'static str, message: String) -> Violation {
-        let to = |start: &mut usize, row: &mut usize, byte: usize| {
-            while let Some(i) = self.src[*start..byte].find('\n') {
-                *start += i + 1;
-                *row += 1;
-            }
-            (*row + 1, byte - *start + 1)
-        };
-        let (line, col) = to(&mut self.start, &mut self.row, range.start);
-        // only the first line of a match of several: two can't overlap, but the next one's
-        // start is looked for from here
-        let first = self.src[range.clone()].find(['\r', '\n']);
-        let end = first.map_or(range.end, |i| range.start + i);
-        Violation {
-            line,
-            col,
-            end_line: line,
-            end_col: col + (end - range.start),
-            rule,
-            message,
-            fix: None,
-            span: range.start..end,
-            owner: None,
-        }
+    line: usize,
+    rule: &'static str,
+    message: String,
+) -> Violation {
+    let first = src[range.clone()].find(['\r', '\n']);
+    let end = first.map_or(range.end, |i| range.start + i);
+    Violation {
+        line,
+        col: range.start - start + 1,
+        end_line: line,
+        end_col: end - start + 1,
+        rule,
+        message,
+        fix: None,
+        span: range.start..end,
+        owner: None,
     }
 }
 
@@ -872,7 +825,7 @@ interface Post {
     fn texts() {
         let src = "// Copyright\r\nclass A {\r\n  def a = 'TODO' // TODO\r\n}\r\n";
         for (rule, to, want) in [
-            ("IllegalRegex", "{ regex = 'TODO' }", vec![3, 3]),
+            ("IllegalRegex", "{ regex = 'TODO' }", vec![3]),
             ("IllegalRegex", r"{ regex = '\{\s+def' }", vec![2]),
             ("IllegalRegex", "{ regex = '(?m)^class.*$' }", vec![2]),
             ("IllegalRegex", "{ regex = '^class' }", vec![]),
@@ -893,54 +846,77 @@ interface Post {
     }
 
     #[test]
-    fn matches_are_what_one_search_of_the_whole_text_finds() {
+    fn a_match_for_each_line() {
         let line = "é a = [b, 'c'] // x\n";
-        let src = format!("{}\n\n{{\n{}}}\n", line.repeat(150), "\n".repeat(90)).repeat(4);
+        let src = format!("{}\n\n{{\n{}}}\n", line.repeat(15), "\n".repeat(9)).repeat(4);
+        let crlf = src.replace('\n', "\r\n");
         for re in [
             "a",
             "(?:)",
             "x*",
-            r"\s+",
+            r"\s+=",
             r"\bb\b",
             r"(?m)^\s*$",
-            r"(?m)$",
+            r"(?m)x$",
             r"\{\s*\}",
-            "[^a]+",
-            r"x\né",
+            "[^a]b",
+            r"x\s+é",
             r"\}\s*\z",
             "(?s)b.*?c",
+            "(?s)b.*c",
+            "^é",
         ] {
-            let whole = regex_lite::RegexBuilder::new(re)
-                .crlf(true)
-                .build()
-                .unwrap();
-            let want = whole
-                .find_iter(&src)
-                .map(|m| src[..m.start()].matches('\n').count() + 1);
-            let want: Vec<usize> = want.collect();
-            let to = format!("{{ regex = '{re}' }}");
-            assert_eq!(at(&src, "IllegalRegex", &to), want, "{re}");
+            for src in [&src, &crlf] {
+                let whole = regex_lite::RegexBuilder::new(re).crlf(true).build();
+                let whole = whole.unwrap();
+                let row = |i: usize| src[..i].matches('\n').count() + 1;
+                // where Java's `find()`, one after another, has the first of a line
+                let (mut want, mut from) = (Vec::new(), 0);
+                while let Some(m) = whole.find_at(src, from) {
+                    if want.last() != Some(&row(m.start())) {
+                        want.push(row(m.start()));
+                    }
+                    let c = src[m.end()..].chars().next().map_or(1, char::len_utf8);
+                    from = m.end() + if m.is_empty() { c } else { 0 };
+                    if from > src.len() {
+                        break;
+                    }
+                }
+                let to = format!("{{ regex = '{re}' }}");
+                assert_eq!(at(src, "IllegalRegex", &to), want, "{re}");
+            }
         }
+        let v = found(
+            "A.groovy",
+            "a = 1\nb = [\n  2]\n",
+            "IllegalRegex",
+            r"{ regex = '\[\s+\d' }",
+        );
+        assert_eq!(v.len(), 1);
     }
 
     #[test]
     fn searches_have_a_limit_and_say_so() {
-        // each `a` is looked for up to the end of the file
-        let to = r"[{ regex = 'a[^b]*b|a\z|a' }, { regex = 'c' }, { regex = 'c', violationMessage = 'no c' }]";
-        let src = format!("x = '{}'\nc()\n", "a".repeat(20_000));
-        let v = found("A.groovy", &src, "IllegalRegex", to);
         let cut = "not looked for ";
-        let (last, all) = v.split_last().unwrap();
-        assert!(all.len() > 100 && all.len() < 2_000, "{}", all.len());
-        assert_eq!(v.iter().filter(|v| v.1.starts_with(cut)).count(), 3);
-        assert_eq!(last.0, 1);
+        // a long pattern counts for more
+        let long = format!(r"(?:x{}){{9}}|a\s?", "[a-z][^a]".repeat(40));
+        let to = format!(
+            r"[{{ regex = '{long}' }}, {{ regex = 'c', violationMessage = 'no c' }}, {{ regex = '\s+c', applyToClassNames = 'B' }}]"
+        );
+        let src = "a()\n".repeat(10_000);
+        let v = found("A.groovy", &src, "IllegalRegex", &to);
+        let reports = v.iter().filter(|v| !v.1.starts_with(cut)).count();
+        assert!((40..400).contains(&reports), "{reports}");
+        let mut lines = v.iter().filter(|v| v.1.starts_with(cut)).map(|v| v.0);
+        assert!(lines.any(|line| line == reports + 1));
         // the same for the rules after it
         for (rule, to) in [
             ("RequiredRegex", "{ regex = 'c' }"),
             ("IllegalString", "{ string = 'c' }"),
+            ("RequiredString", "{ string = 'c' }"),
         ] {
-            let cfg =
-                format!("[lint]\n{rule} = {to}\nIllegalRegex = [{{ regex = 'a[^b]*b|a\\z|a' }}]");
+            let all = format!("{{ regex = '{long}' }}, {{ regex = 'c|a\\s?' }}, ").repeat(50);
+            let cfg = format!("[lint]\n{rule} = {to}\nIllegalRegex = [{all}]");
             let cfg = crate::config::Config::parse(&cfg).unwrap();
             let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
             let v = crate::lint::lint_with(std::path::Path::new("A.groovy"), &src, &cx).unwrap();
@@ -962,6 +938,27 @@ interface Post {
     }
 
     #[test]
+    fn reports_have_a_limit_and_say_so() {
+        let src = "a()\n".repeat(2_000);
+        for rule in ["IllegalRegex = [", "LineLength = ["] {
+            let to = if rule.starts_with('I') {
+                "{ regex = 'a' }, "
+            } else {
+                "{ length = 0 }, "
+            };
+            let (name, _) = rule.split_once(' ').unwrap();
+            let name = crate::lint::RULES
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .name;
+            let v = found("A.groovy", &src, name, &format!("[{}]", to.repeat(100)));
+            assert!((100_000..100_100).contains(&v.len()), "{}", v.len());
+            assert!(v.iter().any(|v| v.1.starts_with("not looked further ")));
+        }
+    }
+
+    #[test]
     fn linear_in_the_file() {
         let to = "{ classNames = \"Foo\" }";
         for (what, open, close, max) in [
@@ -978,9 +975,18 @@ interface Post {
         let run = |n: usize| {
             let src = format!("x = [{}]\n", "Foo.a.b, ".repeat(n));
             assert_eq!(at(&src, "IllegalClassReference", to).len(), n);
-            assert_eq!(at(&src, "IllegalRegex", "{ regex = 'Foo' }").len(), n);
+            assert_eq!(at(&src, "IllegalRegex", "{ regex = 'Foo' }").len(), 1);
         };
         crate::scaling::assert_scales_up_to("a long line", run, 500, 8_000, 4, 8);
+        // matches all over a line, reading on to its end for each, and over many lines
+        let to = r"[{ regex = 'a[^b\n]*b|a' }, { regex = 'a.*b' }, { regex = 'a.*b|a' }, { regex = '[^b]b' }]";
+        for (what, end) in [("matches in a line", " "), ("matches in lines", "\n")] {
+            let run = |n: usize| {
+                let src = format!("x = [{end}{}1]\n", format!("a,{end}").repeat(n));
+                std::hint::black_box(at(&src, "IllegalRegex", to));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 500, 8_000, 4, 8);
+        }
         let to = "{ applyToClassNames = \"*\", illegalFieldModifiers = \"static\" }";
         let run = |n: usize| {
             let src = "class A { ".repeat(n) + "static int a; " + &"}".repeat(n);
