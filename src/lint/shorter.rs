@@ -12,7 +12,7 @@ use super::themes::{
 };
 use super::{Edit, Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -268,6 +268,7 @@ pub(super) struct Facts<'t> {
     by_identity: OnceCell<bool>,
     /// The end of the last closure that sets up a Spock mock, in bytes.
     mock_end: Cell<usize>,
+    chains: RefCell<HashSet<usize>>,
 }
 
 impl<'t> Facts<'t> {
@@ -318,6 +319,15 @@ impl<'t> Facts<'t> {
                 })
                 .collect()
         })
+    }
+
+    /// The binary expressions and calls that are part of a chain already looked at.
+    pub fn chained(&self, n: Node) -> bool {
+        self.chains.borrow().contains(&n.id())
+    }
+
+    pub fn chain(&self, n: Node) {
+        self.chains.borrow_mut().insert(n.id());
     }
 
     /// The type that every declaration of `name` in the file gives it.

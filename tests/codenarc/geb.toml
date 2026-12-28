@@ -250,29 +250,35 @@ UnnecessarySafeNavigationOperator = true
 UnnecessarySetter = true
 UnnecessaryStringInstantiation = true
 UnnecessaryToString = true
+AddEmptyString = true
+ConfusingTernary = true
+ConsecutiveLiteralAppends = true
+ConsecutiveStringConcatenation = true
+CouldBeElvis = true
+IfStatementCouldBeTernary = true
+InvertedCondition = true
+InvertedIfElse = false
+TernaryCouldBeElvis = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (56):
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
-#   CouldBeSwitchStatement, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+# Enabled in the source, no groovyfmt equivalent yet (48):
+#   AssignCollectionSort, AssignCollectionUnique, CouldBeSwitchStatement,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
 #   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
 #   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, IfStatementCouldBeTernary, InvertedCondition,
-#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
-#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
-#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
+#   ExplicitTreeSetInstantiation, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
+#   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
+#   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription, NoDouble, NoFloat,
 #   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
 #   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
 #   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis, UseCollectMany,
-#   UseCollectNested
+#   StaticMethodsBeforeInstanceMethods, UseCollectMany, UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

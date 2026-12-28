@@ -247,6 +247,15 @@ UnnecessarySafeNavigationOperator = false
 UnnecessarySetter = false
 UnnecessaryStringInstantiation = false
 UnnecessaryToString = false
+AddEmptyString = false
+ConfusingTernary = false
+ConsecutiveLiteralAppends = false
+ConsecutiveStringConcatenation = false
+CouldBeElvis = false
+IfStatementCouldBeTernary = false
+InvertedCondition = false
+InvertedIfElse = false
+TernaryCouldBeElvis = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (5):

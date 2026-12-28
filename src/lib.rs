@@ -678,7 +678,7 @@ pub(crate) mod scaling {
     /// How long `reps` calls of `f(n)` take: this thread's CPU time where available, else
     /// wall time, which counts whatever else the machine is doing too, so the fastest of
     /// three tries.
-    fn cost(f: &impl Fn(usize), n: usize, reps: usize) -> Duration {
+    pub fn cost(f: &impl Fn(usize), n: usize, reps: usize) -> Duration {
         let run = || (0..reps).for_each(|_| f(n));
         let (cpu, wall) = (thread_cpu(), Instant::now());
         run();
