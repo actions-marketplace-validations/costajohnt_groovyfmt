@@ -4,6 +4,7 @@
 
 ### Added
 
+- 41 lint rules on exceptions and on code that several threads run, named as in CodeNarc so that its configurations carry over: 17 on exceptions (`CatchException`, `ThrowRuntimeException`, `ReturnNullFromCatchBlock` and others) and 24 on concurrency (`StaticDateFormatField`, `DoubleCheckedLocking`, `SynchronizedOnString` and others). 13 of the concurrency rules are on by default, the rest off. `--import-codenarc` carries them all over.
 - A lint rule can have a severity: `DeadCode = "error"`, `"warning"` (what `true` means) or `"info"` in `[lint]`. It shows in every output format and in editors. `--fail-on error|warning|info|none`, or `fail_on` in `[lint]`, sets which severities make `--lint` exit 1; by default any violation does, as before. `--import-codenarc` carries over npm-groovy-lint severities and CodeNarc priorities.
 - Lint presets: `extends = ["recommended", "gradle"]` in `[lint]`, with `recommended` (the defaults), `all`, `gradle`, `jenkins` and `spock`. A rule's own setting wins. `--rules` says in brackets what in the config decides a rule's state.
 - `--lint --fix=UnusedImport,DuplicateImport` fixes only those rules, and `--fix=-UnusedImport` all but that one.

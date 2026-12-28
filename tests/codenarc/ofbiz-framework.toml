@@ -56,28 +56,66 @@ ClassNameSameAsFilename = true
 UnusedPrivateField = true
 UnusedPrivateMethod = true
 UnusedVariable = true
+CatchArrayIndexOutOfBoundsException = true
+CatchError = true
+CatchException = false
+CatchIllegalMonitorStateException = true
+CatchIndexOutOfBoundsException = true
+CatchNullPointerException = true
+CatchRuntimeException = true
+CatchThrowable = true
+ThrowError = true
+ThrowException = true
+ThrowNullPointerException = true
+ThrowRuntimeException = true
+ThrowThrowable = true
+ConfusingClassNamedException = true
+ExceptionExtendsError = true
+ExceptionExtendsThrowable = true
+ReturnNullFromCatchBlock = true
+BusyWait = true
+DoubleCheckedLocking = true
+InconsistentPropertyLocking = true
+InconsistentPropertySynchronization = true
+NestedSynchronization = true
+StaticCalendarField = true
+StaticConnection = true
+StaticDateFormatField = true
+StaticMatcherField = true
+StaticSimpleDateFormatField = true
+SynchronizedMethod = true
+SynchronizedOnBoxedPrimitive = true
+SynchronizedOnGetClass = true
+SynchronizedOnReentrantLock = true
+SynchronizedOnString = true
+SynchronizedOnThis = true
+SynchronizedReadObjectMethod = true
+ThisReferenceEscapesConstructor = true
+ThreadGroup = true
+ThreadLocalNotStaticFinal = true
+ThreadYield = true
+UseOfNotifyMethod = true
+VolatileArrayField = true
+WaitOutsideOfWhileLoop = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (288):
+# Enabled in the source, no groovyfmt equivalent yet (248):
 #   AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, AssignmentToStaticFieldFromInstanceMethod,
 #   BlankLineBeforePackage, BlockEndsWithBlankLine, BlockStartsWithBlankLine,
 #   BooleanGetBoolean, BooleanMethodReturnsNull, BracesForClass, BracesForForLoop,
 #   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
-#   BuilderMethodWithSideEffects, BusyWait, CatchArrayIndexOutOfBoundsException,
-#   CatchError, CatchIllegalMonitorStateException, CatchIndexOutOfBoundsException,
-#   CatchNullPointerException, CatchRuntimeException, CatchThrowable, ChainedTest,
-#   ClassEndsWithBlankLine, ClassForName, ClassName, ClassNameSameAsSuperclass, ClassSize,
-#   ClassStartsWithBlankLine, CloneableWithoutClone, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
-#   CollectAllIsDeprecated, CompareToWithoutComparable, ConfusingClassNamedException,
-#   ConfusingMethodName, ConfusingMultipleReturns, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
-#   DoubleCheckedLocking, ElseBlockBraces, EmptyClass, EmptyMethod,
-#   EmptyMethodInAbstractClass, EnumCustomSerializationIgnored, ExceptionExtendsError,
-#   ExceptionExtendsThrowable, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   BuilderMethodWithSideEffects, ChainedTest, ClassEndsWithBlankLine, ClassForName,
+#   ClassName, ClassNameSameAsSuperclass, ClassSize, ClassStartsWithBlankLine,
+#   CloneableWithoutClone, CloseWithoutCloseable, ClosureAsLastMethodParameter,
+#   ClosureStatementOnOpeningLineOfMultipleLineClosure, CollectAllIsDeprecated,
+#   CompareToWithoutComparable, ConfusingMethodName, ConfusingMultipleReturns,
+#   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
+#   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
+#   DirectConnectionManagement, ElseBlockBraces, EmptyClass, EmptyMethod,
+#   EmptyMethodInAbstractClass, EnumCustomSerializationIgnored,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -96,8 +134,7 @@ UnusedVariable = true
 #   HardCodedWindowsRootDirectory, HashtableIsObsolete, IfStatementBraces,
 #   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
 #   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, ImportFromSunPackages, InconsistentPropertyLocking,
-#   InconsistentPropertySynchronization, InsecureRandom, InterfaceName,
+#   ImplementationAsType, ImportFromSunPackages, InsecureRandom, InterfaceName,
 #   InterfaceNameSameAsSuperInterface, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
 #   JUnitLostTest, JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty,
@@ -113,25 +150,18 @@ UnusedVariable = true
 #   LongLiteralWithLowerCaseL, MethodCount, MethodName, MethodParameterTypeRequired,
 #   MethodReturnTypeRequired, MisorderedStaticImports, MissingBlankLineAfterImports,
 #   MissingBlankLineAfterPackage, MultipleLoggers, MultipleUnaryOperators, NestedForLoop,
-#   NestedSynchronization, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoTabCharacter,
-#   NoWildcardImports, NonFinalPublicField, NonFinalSubclassOfSensitiveInterface,
-#   ObjectFinalize, PackageName, PackageNameMatchesFilePath, ParameterName,
-#   PrintStackTrace, Println, PrivateFieldCouldBeFinal, PropertyName,
-#   PublicFinalizeMethod, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
-#   RequiredRegex, RequiredString, ReturnNullFromCatchBlock,
+#   NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoTabCharacter, NoWildcardImports,
+#   NonFinalPublicField, NonFinalSubclassOfSensitiveInterface, ObjectFinalize,
+#   PackageName, PackageNameMatchesFilePath, ParameterName, PrintStackTrace, Println,
+#   PrivateFieldCouldBeFinal, PropertyName, PublicFinalizeMethod, PublicInstanceField,
+#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
 #   ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
 #   SerialPersistentFields, SerialVersionUID, SerializableClassMustDefineSerialVersionUID,
 #   SimpleDateFormatMissingLocale, SpaceAfterSemicolon, SpaceAroundMapEntryColon,
-#   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton, StaticCalendarField,
-#   StaticConnection, StaticDateFormatField, StaticFieldsBeforeInstanceFields,
-#   StaticMatcherField, StaticMethodsBeforeInstanceMethods, StaticSimpleDateFormatField,
-#   SwallowThreadDeath, SynchronizedMethod, SynchronizedOnBoxedPrimitive,
-#   SynchronizedOnGetClass, SynchronizedOnReentrantLock, SynchronizedOnString,
-#   SynchronizedOnThis, SynchronizedReadObjectMethod, SystemErrPrint, SystemExit,
-#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
-#   ThisReferenceEscapesConstructor, ThreadGroup, ThreadLocalNotStaticFinal, ThreadYield,
-#   ThrowError, ThrowException, ThrowNullPointerException, ThrowRuntimeException,
-#   ThrowThrowable, UnnecessaryBigDecimalInstantiation,
+#   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   SwallowThreadDeath, SystemErrPrint, SystemExit, SystemOutPrint,
+#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
 #   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanExpression,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
 #   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
@@ -152,9 +182,8 @@ UnusedVariable = true
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, UseOfNotifyMethod, VariableName, VariableTypeRequired,
-#   VectorIsObsolete, VolatileArrayField, VolatileLongOrDoubleField,
-#   WaitOutsideOfWhileLoop, WhileStatementBraces
+#   UseCollectNested, VariableName, VariableTypeRequired, VectorIsObsolete,
+#   VolatileLongOrDoubleField, WhileStatementBraces
 
 # Formatting rules groovyfmt's formatter covers (16):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

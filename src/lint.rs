@@ -99,6 +99,8 @@ const PARTS: &[&[Rule]] = &[
     gradle::RULES,
     spock::RULES,
     basic::LATE_RULES,
+    exceptions::RULES,
+    concurrency::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -144,13 +146,16 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
 
 mod ast;
 mod basic;
+mod concurrency;
 mod elsewhere;
+mod exceptions;
 mod general;
 mod gradle;
 mod imports;
 mod jenkins;
 mod spock;
 mod suppress;
+mod themes;
 mod unused;
 
 pub use elsewhere::{Context, Projects};
@@ -282,7 +287,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
-    let mut by_module: [Vec<Node>; 6] = Default::default();
+    let mut by_module: [Vec<Node>; 7] = Default::default();
     for (i, (&n, &(kind, m))) in nodes.iter().zip(&about).enumerate() {
         if m == 0 {
             continue;
@@ -314,11 +319,13 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         name_leaves,
         dynamic,
         directives,
+        themed,
     ] = by_module;
     basic::check(src, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(src, &unused_nodes, &name_leaves, &dynamic, &mut v);
     imports::check(path, src, &import_nodes, &mut v);
+    themes::check(path, src, &themed, &mut v);
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
@@ -362,14 +369,14 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
 type Kind = (&'static str, u16);
 
 /// The bit of the kinds `general::node` looks at, and of comments.
-const GENERAL: u16 = 1 << 6;
-const COMMENT: u16 = 1 << 7;
+const GENERAL: u16 = 1 << 7;
+const COMMENT: u16 = 1 << 8;
 
 /// By node kind id: the kind's name, and a bit for each list in [basic, unused, imports,
-/// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it,
-/// then `GENERAL` and `COMMENT`. Looking the name up here costs one call into tree-sitter per
-/// node instead of two, and each module sees only its own nodes: a pass over every node per
-/// module cost 25% of `--lint`.
+/// unused's name leaves, unused's dynamic member access, suppressions, the themed rules] whose
+/// kinds include it, then `GENERAL` and `COMMENT`. Looking the name up here costs one call into
+/// tree-sitter per node instead of two, and each module sees only its own nodes: a pass over
+/// every node per module cost 25% of `--lint`.
 fn kinds() -> &'static [Kind] {
     // the names borrow from the language, so it lives as long as the table
     static LANGUAGE: std::sync::OnceLock<tree_sitter::Language> = std::sync::OnceLock::new();
@@ -383,6 +390,7 @@ fn kinds() -> &'static [Kind] {
             unused::LEAVES,
             unused::DYNAMIC,
             suppress::KINDS,
+            themes::KINDS,
         ];
         (0..lang.node_kind_count())
             .map(|id| {
@@ -446,6 +454,7 @@ mod tests {
         lint(src)
             .expect("parses")
             .into_iter()
+            .filter(|v| !themes::themed(v.rule))
             .map(|v| (v.rule, v.line))
             .collect()
     }
@@ -913,6 +922,10 @@ mod tests {
                     .map(|v| v.rule),
             );
         }
+        for r in themes::PARTS.iter().copied().flatten() {
+            let vs = lint_file(Path::new("Example.groovy"), r.bad).expect("parses");
+            emitted.extend(vs.iter().map(|v| v.rule));
+        }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
         assert_eq!(emitted, all);
     }
@@ -1136,6 +1149,7 @@ mod tests {
             let path = match &r.name[..r.name.len().min(6)] {
                 "Jenkin" => "Jenkinsfile",
                 "Gradle" => "build.gradle",
+                _ if themes::NOT_IN_TESTS.contains(&r.name) => "Example.groovy",
                 _ => "MathSpec.groovy",
             };
             let fired = |src: &str| {

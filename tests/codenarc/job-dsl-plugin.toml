@@ -56,78 +56,107 @@ ClassNameSameAsFilename = true
 UnusedPrivateField = true
 UnusedPrivateMethod = true
 UnusedVariable = true
+CatchArrayIndexOutOfBoundsException = true
+CatchError = true
+CatchException = true
+CatchIllegalMonitorStateException = true
+CatchIndexOutOfBoundsException = true
+CatchNullPointerException = true
+CatchRuntimeException = true
+CatchThrowable = true
+ThrowError = true
+ThrowException = true
+ThrowNullPointerException = true
+ThrowRuntimeException = true
+ThrowThrowable = true
+ConfusingClassNamedException = true
+ExceptionExtendsError = true
+ExceptionExtendsThrowable = true
+ReturnNullFromCatchBlock = true
+BusyWait = true
+DoubleCheckedLocking = true
+InconsistentPropertyLocking = true
+InconsistentPropertySynchronization = true
+NestedSynchronization = true
+StaticCalendarField = true
+StaticConnection = true
+StaticDateFormatField = true
+StaticMatcherField = true
+StaticSimpleDateFormatField = true
+SynchronizedMethod = true
+SynchronizedOnBoxedPrimitive = true
+SynchronizedOnGetClass = true
+SynchronizedOnReentrantLock = true
+SynchronizedOnString = true
+SynchronizedOnThis = true
+SynchronizedReadObjectMethod = true
+ThisReferenceEscapesConstructor = true
+ThreadGroup = true
+ThreadLocalNotStaticFinal = true
+ThreadYield = true
+UseOfNotifyMethod = true
+VolatileArrayField = true
+WaitOutsideOfWhileLoop = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (242):
+# Enabled in the source, no groovyfmt equivalent yet (201):
 #   AbstractClassName, AbstractClassWithPublicConstructor, AddEmptyString,
 #   AssignCollectionSort, AssignCollectionUnique,
 #   AssignmentToStaticFieldFromInstanceMethod, BlankLineBeforePackage,
 #   BlockEndsWithBlankLine, BlockStartsWithBlankLine, BooleanGetBoolean,
 #   BooleanMethodReturnsNull, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, BusyWait,
-#   CatchArrayIndexOutOfBoundsException, CatchError, CatchException,
-#   CatchIllegalMonitorStateException, CatchIndexOutOfBoundsException,
-#   CatchNullPointerException, CatchRuntimeException, CatchThrowable, ChainedTest,
-#   ClassEndsWithBlankLine, ClassForName, ClassName, ClassNameSameAsSuperclass,
-#   ClassStartsWithBlankLine, CloneableWithoutClone, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
-#   CollectAllIsDeprecated, CompareToWithoutComparable, ConfusingClassNamedException,
-#   ConfusingMultipleReturns, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis, CoupledTestCase,
-#   DoubleCheckedLocking, ElseBlockBraces, EmptyClass, EmptyMethod,
-#   EnumCustomSerializationIgnored, ExceptionExtendsError, ExceptionExtendsThrowable,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod, ExplicitCallToDivMethod,
-#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
-#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
-#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitGarbageCollection,
-#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
-#   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
-#   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldName,
-#   FieldTypeRequired, FinalClassWithProtectedMember, ForStatementBraces, GStringAsMapKey,
+#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassEndsWithBlankLine,
+#   ClassForName, ClassName, ClassNameSameAsSuperclass, ClassStartsWithBlankLine,
+#   CloneableWithoutClone, CloseWithoutCloseable, ClosureAsLastMethodParameter,
+#   ClosureStatementOnOpeningLineOfMultipleLineClosure, CollectAllIsDeprecated,
+#   CompareToWithoutComparable, ConfusingMultipleReturns, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CoupledTestCase, ElseBlockBraces, EmptyClass, EmptyMethod,
+#   EnumCustomSerializationIgnored, ExplicitArrayListInstantiation,
+#   ExplicitCallToAndMethod, ExplicitCallToDivMethod, ExplicitCallToGetAtMethod,
+#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod, ExplicitCallToModMethod,
+#   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
+#   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
+#   ExplicitCallToXorMethod, ExplicitGarbageCollection, ExplicitHashMapInstantiation,
+#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
+#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
+#   ExplicitTreeSetInstantiation, FieldName, FieldTypeRequired,
+#   FinalClassWithProtectedMember, ForStatementBraces, GStringAsMapKey,
 #   GetterMethodCouldBeProperty, GroovyLangImmutable, HardCodedWindowsFileSeparator,
 #   HardCodedWindowsRootDirectory, HashtableIsObsolete, IfStatementBraces,
 #   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
 #   IllegalString, IllegalSubclass, ImplementationAsType, ImportFromSunPackages,
-#   InconsistentPropertyLocking, InconsistentPropertySynchronization, InsecureRandom,
-#   InterfaceName, InterfaceNameSameAsSuperInterface, InvertedCondition, InvertedIfElse,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitLostTest, JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper,
-#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   LineLength, LocaleSetDefault, LoggerForDifferentClass, LoggerWithWrongModifiers,
-#   LoggingSwallowsStacktrace, LongLiteralWithLowerCaseL, MisorderedStaticImports,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, MultipleLoggers, MultipleUnaryOperators,
-#   NestedForLoop, NestedSynchronization, NoJavaUtilDate, NoScriptBindings,
+#   InsecureRandom, InterfaceName, InterfaceNameSameAsSuperInterface, InvertedCondition,
+#   InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   JUnitFailWithoutMessage, JUnitLostTest, JUnitPublicField, JUnitPublicProperty,
+#   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
+#   JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
+#   JUnitUnnecessaryThrowsException, LineLength, LocaleSetDefault,
+#   LoggerForDifferentClass, LoggerWithWrongModifiers, LoggingSwallowsStacktrace,
+#   LongLiteralWithLowerCaseL, MisorderedStaticImports, MissingBlankLineAfterImports,
+#   MissingBlankLineAfterPackage, MissingBlankLineBeforeAnnotatedField, MultipleLoggers,
+#   MultipleUnaryOperators, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
 #   NoTabCharacter, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
 #   ObjectFinalize, OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
 #   OptionalMethodParameter, PackageName, PackageNameMatchesFilePath,
 #   ParameterAssignmentInFilterClosure, ParameterName, ParameterReassignment,
 #   PrintStackTrace, Println, PrivateFieldCouldBeFinal, PropertyName,
 #   PublicFinalizeMethod, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, ReturnNullFromCatchBlock, ReturnsNullInsteadOfEmptyArray,
-#   ReturnsNullInsteadOfEmptyCollection, SerialPersistentFields, SerialVersionUID,
-#   SimpleDateFormatMissingLocale, SpaceAfterNotOperator, SpaceAfterSemicolon,
-#   SpaceAroundMapEntryColon, StatelessClass, StatelessSingleton, StaticCalendarField,
-#   StaticConnection, StaticDateFormatField, StaticFieldsBeforeInstanceFields,
-#   StaticMatcherField, StaticSimpleDateFormatField, SwallowThreadDeath,
-#   SynchronizedMethod, SynchronizedOnBoxedPrimitive, SynchronizedOnGetClass,
-#   SynchronizedOnReentrantLock, SynchronizedOnString, SynchronizedOnThis,
-#   SynchronizedReadObjectMethod, SystemErrPrint, SystemExit, SystemOutPrint,
-#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, ThisReferenceEscapesConstructor,
-#   ThreadGroup, ThreadLocalNotStaticFinal, ThreadYield, ThrowError, ThrowException,
-#   ThrowNullPointerException, ThrowRuntimeException, ThrowThrowable,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryCollectionCall, UnnecessaryConstructor,
-#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
-#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
-#   UnnecessaryDoubleInstantiation, UnnecessaryFail, UnnecessaryFinalOnPrivateMethod,
-#   UnnecessaryFloatInstantiation, UnnecessaryIfStatement,
-#   UnnecessaryInstantiationToGetClass, UnnecessaryIntegerInstantiation,
-#   UnnecessaryLongInstantiation, UnnecessaryNullCheck,
+#   RequiredString, ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
+#   SerialPersistentFields, SerialVersionUID, SimpleDateFormatMissingLocale,
+#   SpaceAfterNotOperator, SpaceAfterSemicolon, SpaceAroundMapEntryColon, StatelessClass,
+#   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
+#   SystemErrPrint, SystemExit, SystemOutPrint, SystemRunFinalizersOnExit,
+#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
+#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
+#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
+#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryCollectionCall,
+#   UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
+#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
+#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
+#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
 #   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryPackageReference,
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
 #   UnnecessaryReturnKeyword, UnnecessarySafeNavigationOperator,
@@ -137,9 +166,8 @@ UnusedVariable = true
 #   UnusedPrivateMethodParameter, UseAssertEqualsInsteadOfAssertTrue,
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, UseOfNotifyMethod,
-#   VariableName, VectorIsObsolete, VolatileArrayField, VolatileLongOrDoubleField,
-#   WaitOutsideOfWhileLoop, WhileStatementBraces
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, VariableName,
+#   VectorIsObsolete, VolatileLongOrDoubleField, WhileStatementBraces
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass
