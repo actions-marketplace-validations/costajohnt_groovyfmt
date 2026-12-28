@@ -845,7 +845,7 @@ fn count(src: &str, n: Node) -> Count {
             };
             c.branches = usize::from(!on.is_some_and(|f| reads(f.kind()) || cast(f)));
         }
-        // `a b c d`, which the grammar takes for four statements
+        // `a b c d`, which the grammar takes for four statements, and `String var` for two
         "expression_statement" => {
             let word = n
                 .named_child(0)
