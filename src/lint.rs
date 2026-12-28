@@ -108,6 +108,8 @@ const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     naming::RULES,
+    sizes::RULES,
+    generic::RULES,
     layout::RULES,
     unnecessary::RULES,
 ];
@@ -161,6 +163,7 @@ mod design;
 mod elsewhere;
 mod exceptions;
 mod general;
+mod generic;
 mod gradle;
 mod imports;
 mod jenkins;
@@ -172,6 +175,7 @@ pub mod options;
 mod pattern;
 mod security;
 mod serialization;
+mod sizes;
 mod spock;
 mod suppress;
 mod themes;
@@ -248,6 +252,13 @@ pub fn lint_opt_in(
     opt_in_fixes(&mut vs, src, compile);
     base.options.scope(path, src, &mut vs);
     Ok(vs)
+}
+
+/// Whether `rule` measures the file or looks at its text, so that a fix of another rule's
+/// report can change what it says.
+pub(crate) fn is_measure(rule: &str) -> bool {
+    let rules = [sizes::RULES, generic::RULES];
+    rules.iter().copied().flatten().any(|r| r.name == rule)
 }
 
 /// What `src`, the text of the file at `path`, reports under `cfg`: the one pipeline for
@@ -386,6 +397,13 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     );
     if base.themes.any(themes::NAMING) {
         naming::check(path, src, base.themes, base.options, &nodes, &mut v);
+    }
+    let mut run = options::Run::new(path, src, base.options);
+    if base.themes.any(themes::SIZES) {
+        sizes::check(base.themes, &nodes, &mut run, &mut v);
+    }
+    if base.themes.any(themes::GENERIC) {
+        generic::check(base.themes, &nodes, &mut run, &mut v);
     }
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
@@ -555,7 +573,8 @@ mod tests {
     #[test]
     fn nesting_too_deep_to_lint_is_refused() {
         let nested = |n: usize| format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
-        assert_eq!(lint(&nested(1_000)), Ok(vec![]));
+        let v = lint(&nested(1_000)).unwrap();
+        assert!(v.iter().all(|v| v.rule == "LineLength"));
         assert_eq!(lint(&nested(6_000)), Err("nesting too deep to lint"));
     }
 
