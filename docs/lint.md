@@ -532,6 +532,8 @@ There is no fix for a declaration (`if (a) def b = c`), a label, an empty statem
 A brace on the wrong line is a lint rule, not a setting of the formatter: formatting leaves it on the line it is on, so what these ask for stays, either way `sameLine` is set. Where these differ from CodeNarc on purpose:
 
 - An `else` is reported where it is, not at its `if`.
+- BracesForClass leaves anonymous classes alone: with `sameLine = false` CodeNarc asks for a line break before the brace of `new A() {`, where Groovy doesn't take one.
+- BracesForTryCatchFinally looks at `try (...)` too.
 - BracesForForLoop goes by the line of the `)`, so a header of several lines isn't reported.
 - With `validateFinally`, the `{` after `finally` goes by finallyOnSameLineAsOpeningBrace alone. CodeNarc also looks at what is set for `catch`.
 
