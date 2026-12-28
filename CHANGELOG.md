@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- A lint rule can have a severity: `DeadCode = "error"`, `"warning"` (what `true` means) or `"info"` in `[lint]`. It shows in every output format and in editors. `--fail-on error|warning|info|none`, or `fail_on` in `[lint]`, sets which severities make `--lint` exit 1; by default any violation does, as before. `--import-codenarc` carries over npm-groovy-lint severities and CodeNarc priorities.
+- Lint presets: `extends = ["recommended", "gradle"]` in `[lint]`, with `recommended` (the defaults), `all`, `gradle`, `jenkins` and `spock`. A rule's own setting wins. `--rules` says in brackets what in the config decides a rule's state.
+- `--lint --fix=UnusedImport,DuplicateImport` fixes only those rules, and `--fix=-UnusedImport` all but that one.
+- `--lint --stdin` reports the violations in stdin, in every output format, as the file `--stdin-filepath` names.
+- `--output-format checkstyle` (Jenkins and other CI tools), `gitlab` (Code Quality) and `html` for `--lint` and `--syntax`.
+- SARIF: each rule has a `fullDescription` and a `helpUri`, and each lint result a partial fingerprint that doesn't change when its line moves.
+
 ### Fixed
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
