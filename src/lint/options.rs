@@ -337,6 +337,17 @@ pub fn from_codenarc(rule: &str, name: &str, value: &str) -> Result<toml::Value,
     }
 }
 
+/// The items of a JSON list as the one text option `name` of `rule` takes, if it takes a list.
+/// Not an item that would read as two.
+pub fn joined(rule: &str, name: &str, items: &[String]) -> Option<String> {
+    match find(rule, name)?.default {
+        Preset::Names(_) | Preset::Modifiers => {}
+        Preset::List(_) if !items.iter().any(|i| i.contains(',')) => {}
+        _ => return None,
+    }
+    Some(items.join(","))
+}
+
 /// The options a config sets, by rule.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {

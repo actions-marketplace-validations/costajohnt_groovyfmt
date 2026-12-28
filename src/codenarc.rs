@@ -988,7 +988,7 @@ impl Import {
                     );
                     continue;
                 }
-                use crate::json::Value::{Bool, Obj, Str};
+                use crate::json::Value::{Arr, Bool, Obj, Str};
                 let (mut on, mut severity) = match val {
                     Str(s) => setting(s),
                     _ => setting(val.get("severity").str().unwrap_or("")),
@@ -1002,9 +1002,13 @@ impl Import {
                             severity = Some(s);
                         } else if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
                             self.add_prop((name.into(), p.clone(), json_text(pv)));
-                            let v = json_text(pv);
-                            let plain = !matches!(pv, Obj(_) | crate::json::Value::Arr(_));
-                            props.insert(p.clone(), if plain { Val::Lit(v) } else { Val::Code(v) });
+                            let v = match pv {
+                                Obj(_) => Val::Code(json_text(pv)),
+                                Arr(a) => json_list(name, p, a)
+                                    .map_or_else(|| Val::Code(json_text(pv)), Val::Lit),
+                                _ => Val::Lit(json_text(pv)),
+                            };
+                            props.insert(p.clone(), v);
                         }
                     }
                 }
@@ -1456,6 +1460,15 @@ fn json_text(v: &crate::json::Value) -> String {
         ),
         Obj(_) => "{...}".into(),
     }
+}
+
+/// A JSON list as the text option `name` of `rule` takes: `[0, 1]` as `0,1`. CodeNarc makes `[0`
+/// and `1]` of it, so it ignores neither, but what is meant is clear.
+fn json_list(rule: &str, name: &str, list: &[crate::json::Value]) -> Option<String> {
+    use crate::json::Value::{Num, Str};
+    let plain = list.iter().all(|v| matches!(v, Num(_) | Str(_)));
+    let items: Vec<String> = list.iter().map(json_text).collect();
+    plain.then(|| options::joined(rule, name, &items)).flatten()
 }
 
 /// `//` and `/* */` comments outside strings removed, as npm-groovy-lint does.
@@ -2211,6 +2224,33 @@ mod tests {
         let (s, _) = states(&[f]);
         assert!(!s["VariableName"]);
         assert!(s["DeadCode"]);
+    }
+
+    #[test]
+    fn json_lists_as_option_values() {
+        let d = Dir::new("lists");
+        let f = d.write(
+            ".groovylintrc.json",
+            r#"{"rules": {"DuplicateNumberLiteral": {"ignoreNumbers": [0, 1, -1]},
+                "UnusedVariable": {"ignoreVariableNames": ["tmp*", "x"]}, "DeadCode": {"doNotApplyToClassNames": []},
+                "DuplicateStringLiteral": {"ignoreStrings": ["a, b", "c"]}, "LineLength": {"length": [120]},
+                "MethodName": {"regex": ["a", "b"]}, "UnusedImport": {"applyToFileNames": [["a"]]}}}"#,
+        );
+        let t = import(&[f]).unwrap().toml();
+        for want in [
+            "DuplicateNumberLiteral = { ignoreNumbers = \"0,1,-1\" }",
+            "UnusedVariable = { ignoreVariableNames = \"tmp*,x\" }",
+            "DeadCode = { doNotApplyToClassNames = \"\" }",
+            // one text holding a comma, a number, a pattern and a list in a list aren't lists
+            "DuplicateStringLiteral = true",
+            "LineLength = true",
+            "MethodName = true",
+            "UnusedImport = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        assert_eq!(t.matches(": not a plain value").count(), 4, "{t}");
+        crate::config::Config::parse(&t).unwrap();
     }
 
     #[test]
