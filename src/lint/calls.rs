@@ -553,11 +553,12 @@ pub(super) fn unary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 /// LongLiteralWithLowerCaseL. CodeNarc looks only at a literal at the end of a line.
 pub(super) fn number(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if text(n, cx.src).ends_with('l') {
+    if let Some(digits) = text(n, cx.src).strip_suffix('l') {
         v.push(Violation {
+            // the whole literal: `--fix` compares the tokens outside an edit
             fix: Some(Edit {
-                range: n.end_byte() - 1..n.end_byte(),
-                with: "L".into(),
+                range: n.byte_range(),
+                with: format!("{digits}L"),
             }),
             ..at(
                 n,
@@ -763,7 +764,7 @@ mod tests {
         assert_eq!(lines(src, "GStringExpressionWithinString"), vec![6, 7, 11]);
         let v = lint("x = 1l + 2\n").unwrap();
         let fix = v[0].fix.clone().unwrap();
-        assert_eq!((fix.range, fix.with.as_str()), (5..6, "L"));
+        assert_eq!((fix.range, fix.with.as_str()), (4..6, "1L"));
     }
 
     #[test]
