@@ -7,8 +7,8 @@
 use super::Rule;
 use super::ast::{has_modifier, operator};
 use super::{
-    Violation, calls, concurrency, design, exceptions, import_has, import_name, logging, security,
-    serialization,
+    Violation, calls, concurrency, design, exceptions, import_has, import_name, junit, logging,
+    security, serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -26,6 +26,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     logging::RULES,
     design::RULES,
     calls::RULES,
+    junit::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -155,7 +156,8 @@ impl<'t> Scope<'t> {
 #[derive(Default)]
 struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
-    imports_a_package: OnceCell<bool>,
+    /// The name each import gives, and whether it is of every class of a package.
+    imports: OnceCell<Vec<(String, bool)>>,
     /// Where each `throw` starts, in order.
     throws: OnceCell<Vec<usize>>,
     /// The fields of each class asked about, by the class's node id.
@@ -423,12 +425,33 @@ impl<'t> Cx<'t, '_> {
         self.imported().get(name).map(String::as_str)
     }
 
+    /// What the file's imports name, and whether each is of every class of a package.
+    fn imports(&self) -> &[(String, bool)] {
+        self.file.imports.get_or_init(|| {
+            let all = self
+                .nodes
+                .iter()
+                .filter(|n| n.kind() == "import_declaration");
+            all.map(|n| {
+                (
+                    import_name(*n, self.src).0.to_string(),
+                    import_has(*n, ".*"),
+                )
+            })
+            .collect()
+        })
+    }
+
+    /// Whether the file imports something whose name starts with `package`.
+    pub fn imports_from(&self, package: &str) -> bool {
+        self.imports()
+            .iter()
+            .any(|(name, _)| name.starts_with(package))
+    }
+
     /// Whether the file imports every class of some package.
     pub fn imports_a_package(&self) -> bool {
-        *self.file.imports_a_package.get_or_init(|| {
-            let mut all = self.nodes.iter();
-            all.any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
-        })
+        self.imports().iter().any(|(_, all)| *all)
     }
 
     /// The class each simple name means by a single-class import.
@@ -590,6 +613,7 @@ pub(super) fn check(
             | "record_declaration" => design::types(&cx, n, v),
             "class_declaration" => {
                 design::types(&cx, n, v);
+                junit::class(&cx, n, v);
                 exceptions::class(&cx, n, v);
                 concurrency::class(&cx, n, v);
                 serialization::class(&cx, n, v);

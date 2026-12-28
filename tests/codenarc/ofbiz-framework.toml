@@ -151,9 +151,10 @@ UnnecessarySelfAssignment = true
 UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
+JUnitLostTest = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (195):
+# Enabled in the source, no groovyfmt equivalent yet (194):
 #   AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, BlankLineBeforePackage, BlockEndsWithBlankLine,
@@ -182,12 +183,12 @@ VectorIsObsolete = true
 #   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
 #   ImplementationAsType, InterfaceName, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitLostTest, JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty,
-#   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
-#   JUnitUnnecessaryThrowsException, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
-#   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
-#   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
+#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
+#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
+#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
+#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
 #   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount, MethodName,

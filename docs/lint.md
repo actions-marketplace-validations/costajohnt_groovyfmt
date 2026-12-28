@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 187 rules, 90 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 188 rules, 91 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -355,6 +355,14 @@ Where these differ from CodeNarc on purpose:
 - UnusedObject and UnusedArray leave the last statement of a block alone, which may be its value, and the body without braces of an `if` or a loop.
 - GStringExpressionWithinString leaves `"\${x}"` alone, where the escape shows that it is meant.
 - LongLiteralWithLowerCaseL sees a literal anywhere, not only at the end of a line.
+
+### JUnit tests
+
+| Rule | Default | Flags |
+|---|---|---|
+| JUnitLostTest | on | a public `void test...()` without an annotation, in a class that extends nothing and has none either, in a file that imports from `org.junit` |
+
+JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
 
 ### Jenkinsfiles
 
