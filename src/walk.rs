@@ -5,6 +5,7 @@ use crate::config::{self, Config, Resolver};
 use crate::display_path;
 use crate::output::{die, shown};
 use std::collections::HashMap;
+use std::fs::FileType;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,23 +22,25 @@ pub type Configs = HashMap<PathBuf, Arc<Config>>;
 /// Paths named on the command line are taken as given (a named symlink is followed).
 /// Below them, symlinks are never followed, so a link cycle can't loop the walk and a link
 /// out of the tree can't make us read or rewrite files elsewhere; only regular files count.
-/// Whether a path is excluded is up to the config governing its directory (`dir_cfg`, found
-/// here for an argument), so a nested config is never read when its parent's excludes the
-/// directory holding it. A config that failed to load is fatal only once something needs it.
+/// Whether a path is excluded is up to the config governing its directory (in `below`, with
+/// what the path is; found here for an argument), so a nested config is never read when its
+/// parent's excludes the directory holding it. A config that failed to load is fatal only once
+/// something needs it.
 fn walk(
     p: &Path,
-    dir_cfg: Option<&Result<Arc<Config>, String>>,
+    below: Option<(FileType, &Result<Arc<Config>, String>)>,
     out: &mut Vec<(PathBuf, Arc<Config>)>,
     res: &mut Resolver,
 ) {
-    let top = dir_cfg.is_none();
-    let meta = if top {
-        std::fs::metadata(p)
-    } else {
-        std::fs::symlink_metadata(p)
+    let top = below.is_none();
+    let kind = match below {
+        Some((kind, _)) => kind,
+        None => match std::fs::metadata(p) {
+            Ok(meta) => meta.file_type(),
+            Err(_) => return,
+        },
     };
-    let Ok(meta) = meta else { return };
-    let wanted = if meta.is_dir() {
+    let wanted = if kind.is_dir() {
         let why = (!top).then(|| crate::skipped_dir(p)).flatten();
         if let Some(why) = why.filter(|_| WALK_VERBOSE.load(Ordering::Relaxed)) {
             eprintln!(
@@ -47,7 +50,7 @@ fn walk(
         }
         why.is_none()
     } else {
-        meta.is_file() && (top || crate::is_walked_file(p))
+        kind.is_file() && (top || crate::is_walked_file(p))
     };
     if !wanted {
         return;
@@ -56,40 +59,61 @@ fn walk(
     if top && res.excluded(p).unwrap_or_else(|e| die(e)) {
         return;
     }
-    let cfg = dir_cfg
-        .cloned()
-        .unwrap_or_else(|| res.of(p))
+    let cfg = below
+        .map_or_else(|| res.of(p), |(_, cfg)| cfg.clone())
         .unwrap_or_else(|e| die(e));
     if cfg.excluded(p) {
         return;
     }
-    if meta.is_dir() {
-        let rd = match std::fs::read_dir(p) {
-            Ok(rd) => rd,
+    if kind.is_dir() {
+        let entries = match entries(p) {
+            Ok(entries) => entries,
             Err(e) => {
                 eprintln!("groovyfmt: {}: {e}", shown(p));
                 WALK_FAILED.store(true, Ordering::Relaxed);
                 return;
             }
         };
-        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        // without a config file of its own, `p` has the config that governs its parent
-        let named = |e: &PathBuf| {
-            e.file_name()
-                .is_some_and(|n| config::FILE_NAMES.iter().any(|c| n == *c))
-        };
-        let inner = if entries.iter().any(named) {
-            res.inside(p)
-        } else {
-            Ok(cfg)
-        };
-        for path in entries {
-            walk(&path, Some(&inner), out, res);
+        let inner = governing(&entries, p, &cfg, res);
+        for (path, kind) in entries {
+            walk(&path, Some((kind, &inner)), out, res);
         }
     } else {
         // `./src/A.groovy` reads as `src/A.groovy`, as in git and cargo output
         out.push((p.strip_prefix(".").unwrap_or(p).to_path_buf(), cfg));
+    }
+}
+
+/// What `dir` holds, by name, and what each entry is: a symlink is one, whatever it points
+/// to. The type comes with the listing on most file systems, without asking for each file.
+pub fn entries(dir: &Path) -> std::io::Result<Vec<(PathBuf, FileType)>> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| Some((e.file_name(), e.file_type().ok()?)))
+        .collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries
+        .into_iter()
+        .map(|(name, kind)| (dir.join(name), kind))
+        .collect())
+}
+
+/// The config governing the files directly in `dir`, whose `entries` these are: without a
+/// config file of its own, `cfg`, the one that governs its parent.
+pub fn governing(
+    entries: &[(PathBuf, FileType)],
+    dir: &Path,
+    cfg: &Arc<Config>,
+    res: &mut Resolver,
+) -> Result<Arc<Config>, String> {
+    let named = |(e, _): &(PathBuf, FileType)| {
+        e.file_name()
+            .is_some_and(|n| config::FILE_NAMES.iter().any(|c| n == *c))
+    };
+    if entries.iter().any(named) {
+        res.inside(dir)
+    } else {
+        Ok(cfg.clone())
     }
 }
 
@@ -149,18 +173,33 @@ pub fn collect(
     // inode) on unix; elsewhere (std's Windows file index is unstable) and when metadata
     // fails, its canonical path, which can't see hard links.
     let mut seen = std::collections::HashSet::new();
-    #[cfg(unix)]
-    let mut nodes = std::collections::HashSet::new();
-    files.retain(|(f, _)| {
-        #[cfg(unix)]
-        if let Ok(m) = std::fs::metadata(f) {
-            use std::os::unix::fs::MetadataExt;
-            return nodes.insert((m.dev(), m.ino()));
+    let (paths, cfgs): (Vec<PathBuf>, Vec<_>) = files.into_iter().unzip();
+    let ids = par_map(&paths, |f| Ok(identity(f)));
+    let (mut files, mut by_file) = (Vec::new(), Configs::new());
+    for ((f, cfg), id) in paths.into_iter().zip(cfgs).zip(ids) {
+        if seen.insert(id.unwrap_or_else(|_| Identity::Path(f.clone()))) {
+            by_file.insert(f.clone(), cfg);
+            files.push(f);
         }
-        seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()))
-    });
-    let cfgs = files.iter().cloned().collect();
-    (files.into_iter().map(|(f, _)| f).collect(), links, cfgs)
+    }
+    (files, links, by_file)
+}
+
+/// What makes two names one file (see `collect`).
+#[derive(PartialEq, Eq, Hash)]
+enum Identity {
+    #[cfg(unix)]
+    Node(u64, u64),
+    Path(PathBuf),
+}
+
+fn identity(f: &Path) -> Identity {
+    #[cfg(unix)]
+    if let Ok(m) = std::fs::metadata(f) {
+        use std::os::unix::fs::MetadataExt;
+        return Identity::Node(m.dev(), m.ino());
+    }
+    Identity::Path(std::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf()))
 }
 
 /// Run `f` over every file on all cores; results come back in input order. A panic while
@@ -207,6 +246,34 @@ pub fn par_map<T: Send>(
         .collect()
 }
 
+/// Run `f` for each of `0..n` on all cores, each worker with an accumulator of its own that
+/// starts as `init()` and sees rising numbers. The accumulators, `None` for a worker that
+/// panicked.
+pub fn par_fold<A: Send>(
+    n: usize,
+    init: impl Fn() -> A + Sync,
+    f: impl Fn(&mut A, usize) + Sync,
+) -> Vec<Option<A>> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(n.max(1));
+    std::thread::scope(|s| {
+        let work = || {
+            let mut acc = init();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    return acc;
+                }
+                f(&mut acc, i);
+            }
+        };
+        let handles: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        handles.into_iter().map(|h| h.join().ok()).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +300,33 @@ mod tests {
                 assert_eq!(r, &Ok(f.display().to_string()));
             }
         }
+    }
+
+    #[test]
+    fn par_fold_takes_each_number_once_and_reports_a_panic() {
+        let sum = |acc: &mut Vec<usize>, i| acc.push(i);
+        let parts = par_fold(1_000, Vec::new, sum);
+        let mut all: Vec<usize> = Vec::new();
+        for part in parts {
+            let part = part.unwrap();
+            assert!(part.is_sorted());
+            all.extend(part);
+        }
+        all.sort_unstable();
+        assert_eq!(all, (0..1_000).collect::<Vec<_>>());
+        let parts = par_fold(20, Vec::new, |acc, i| {
+            assert!(i != 7, "boom");
+            sum(acc, i);
+        });
+        assert_eq!(parts.iter().filter(|p| p.is_none()).count(), 1);
+        assert!(
+            par_fold(0, Vec::new, sum)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
