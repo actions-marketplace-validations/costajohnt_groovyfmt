@@ -1411,7 +1411,8 @@ fn the_nearest_vars_directory_defines_a_step() {
 }
 
 /// Links in a repository `repo` in `d`: `inside` to a step elsewhere in it, `outside` to one
-/// beside it, and the `vars` of `linked` to a directory beside it.
+/// beside it, and the `vars` of `linked`, `git` and `config` to directories beside it, the last
+/// two of which look like the root of a project.
 #[cfg(unix)]
 fn linked_steps(d: &Dir) -> PathBuf {
     use std::os::unix::fs::symlink;
@@ -1421,7 +1422,16 @@ fn linked_steps(d: &Dir) -> PathBuf {
     d.write("repo/src/real.txt", "Real.\n");
     d.write("repo/lib/vars/outside.groovy", "def call(other) { }\n");
     let repo = d.0.join("repo");
-    for dir in [".git", "vars", "linked"] {
+    for dir in ["git", "config"] {
+        d.write(
+            &format!("out/{dir}/secret.groovy"),
+            "def call() { }\ndef roll() { }\n",
+        );
+        d.write(&format!("out/{dir}/secret.txt"), "secret\n");
+    }
+    d.write("out/config/.groovyfmt.toml", "");
+    std::fs::create_dir_all(d.0.join("out/git/.git")).unwrap();
+    for dir in [".git", "vars", "linked", "git", "config"] {
         std::fs::create_dir_all(repo.join(dir)).unwrap();
     }
     for (to, link) in [
@@ -1430,6 +1440,8 @@ fn linked_steps(d: &Dir) -> PathBuf {
         ("../../out/vars/secret.groovy", "vars/outside.groovy"),
         ("../../out/vars/secret.txt", "vars/outside.txt"),
         ("../../out/vars", "linked/vars"),
+        ("../../out/git", "git/vars"),
+        ("../../out/config", "config/vars"),
     ] {
         symlink(to, repo.join(link)).unwrap();
     }
@@ -1458,6 +1470,10 @@ fn a_link_out_of_the_repository_defines_no_step() {
         ("Jenkinsfile", "outside.^roll()\n", &[]),
         ("linked/Jenkinsfile", "^secret()\n", &[]),
         ("linked/Jenkinsfile", "secret.^roll()\n", &[]),
+        ("git/Jenkinsfile", "^secret()\n", &[]),
+        ("git/Jenkinsfile", "secret.^roll()\n", &[]),
+        ("config/Jenkinsfile", "^secret()\n", &[]),
+        ("config/Jenkinsfile", "secret.^roll()\n", &[]),
     ] {
         let file = repo.join(file);
         open_at(&mut srv, &file, text);
