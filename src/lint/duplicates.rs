@@ -399,7 +399,7 @@ fn collections(
         let items = n
             .named_children(&mut c)
             .filter(|c| !kind::is(*c, kind::COMMENT));
-        let (mut any, mut constants) = (false, true);
+        let (mut end, mut constants) = (None, true);
         for item in items {
             let of = |n| hash_of(n, src, &hashes);
             let hash = match (list, item.kind()) {
@@ -419,7 +419,7 @@ fn collections(
                 _ if *kind != "map_literal" => continue,
                 _ => None,
             };
-            any = true;
+            end = Some(item.end_byte());
             match hash {
                 Some(one) => one.hash(&mut h),
                 None => {
@@ -433,8 +433,8 @@ fn collections(
             if matches!(*kind, "list_literal" | "map_literal") {
                 hashes.insert(n.id(), hash);
             }
-            if any {
-                found.push((n, list, hash));
+            if let Some(end) = end {
+                found.push((n, list, hash, end));
             }
         }
     }
@@ -447,7 +447,7 @@ fn collections(
     let mut seen = HashSet::new();
     // what a duplicate holds isn't reported again
     let mut inside = [0, 0];
-    for (n, list, hash) in found.into_iter().rev() {
+    for (n, list, hash, last) in found.into_iter().rev() {
         while let Some((a, _)) = annotations.next_if(|(a, _)| a.start_byte() <= n.start_byte()) {
             annotated = annotated.max(a.end_byte());
         }
@@ -456,7 +456,7 @@ fn collections(
             continue;
         }
         if !seen.insert((list, hash)) {
-            *end = n.end_byte();
+            *end = last;
             let (rule, message) = match list {
                 true => (
                     "DuplicateListLiteral",
@@ -647,6 +647,11 @@ mod tests {
     #[test]
     fn maps() {
         for (src, at) in [
+            // a closure after them isn't in the map
+            (
+                "f(a: 1) { }\nf(a: 1, { g(b: 2) })\nf a: 1, { g(b: 2) }\n",
+                vec![2, 3, 3],
+            ),
             ("a = [b: 1, c: null]\nb = ['b': 1, \"c\": null]\n", vec![2]),
             ("a = [b: 1, c: [x: 3]]\nb = [b: 1, c: [x: 3]]\n", vec![2]),
             ("a = [b: 1, c: [x: 3]]\nb = [b: 2, c: [x: 3]]\n", vec![2]),
