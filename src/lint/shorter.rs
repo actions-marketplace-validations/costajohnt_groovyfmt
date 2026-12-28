@@ -485,6 +485,8 @@ pub(super) fn is_whole(cx: &Cx, n: Node) -> bool {
                 | "local_variable_declaration"
                 | "field_declaration"
                 | "return_statement"
+                | "formal_parameter"
+                | "closure_parameter"
         ) && !(p.kind() == "map_entry" && p.child_by_field_name("key") == Some(n))
     })
 }
@@ -844,8 +846,9 @@ fn setter(cx: &Cx, x: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
     if in_capitals
         || matches!(
             arg.kind(),
-            "named_argument" | "map_entry" | "closure" | "spread_argument"
+            "named_argument" | "map_entry" | "closure"
         )
+        || text(arg, cx.src).starts_with('*')
         || on.is_some_and(|o| text(o, cx.src) == "super")
         || elsewhere
         || cx.own_field(&p)
@@ -1685,6 +1688,7 @@ mod tests {
                 ),
                 ("x = (A) new A(1)\n", "x = new A(1)\n"),
                 ("x = 1 + (int) 2\n", "x = 1 + 2\n"),
+                ("def f(x = (int) 2) { }\n", "def f(x = 2) { }\n"),
             ],
         );
         reports_only(
@@ -1844,6 +1848,7 @@ mod tests {
                 "a.setB(1).setC(2).d()\n",
                 "a.setB(c: 1)\n",
                 "a.setB { }\n",
+                "a.setB(*x)\n",
                 "setB(1)\n",
                 "class A { def f() { a { setB(1) } } }\n",
                 "class A { def b; def f() { setB(1) } }\n",
