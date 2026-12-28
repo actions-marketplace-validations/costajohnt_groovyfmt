@@ -535,7 +535,9 @@ fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "boolean_literal" => false,
             _ => true,
         };
-    let sure = alike || [a, b].iter().any(|x| x.kind() == "null_literal");
+    // what follows an `if` that returns either way is dead code, but no rule sees that yet
+    let last = next_statement(cx, end).is_none();
+    let sure = last && (alike || [a, b].iter().any(|x| x.kind() == "null_literal"));
     let bare = matches!(
         condition.kind(),
         "identifier"
@@ -905,6 +907,8 @@ mod tests {
         reports_only(
             rule,
             &[
+                // what follows would be reported as dead code
+                "def f() {\n  if (a) { return 1 } else { return 2 }\n  g()\n}\n",
                 // the 1 would become a BigDecimal
                 "def f() { if (a) { return 1 } else { return 2.5 } }\n",
                 "def f() { if (a) { return 1 } else { return 'b' } }\n",

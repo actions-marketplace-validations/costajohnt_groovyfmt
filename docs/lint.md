@@ -913,7 +913,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
   - `ConsecutiveStringConcatenation` and `ConsecutiveLiteralAppends`: only strings in the same single or double quotes, without a `\` or, in double quotes, a `$`; and `append` only on a StringBuilder or StringBuffer that the file declares or makes
   - `ConfusingTernary`: not with another `?:` as one of the values
   - `CouldBeElvis`: only for a local variable or parameter, not in the last statement of a block, whose value a method may return, nor with `@CompileStatic` or `@TypeChecked`
-  - `IfStatementCouldBeTernary`: only for two strings, two numbers of the same type, two lists or two maps, or one of these and `null`
+  - `IfStatementCouldBeTernary`: only where nothing follows it in its block, and only for two strings, two numbers of the same type, two lists or two maps, or one of these and `null`
   - `InvertedCondition`: only `null == x`, and a string compared with a variable that the file declares as a String. For others `a == b` and `b == a` can call different methods
   - `InvertedIfElse`: only when both parts are blocks
   - `TernaryCouldBeElvis`: only for a name, as a call may do something each time
@@ -927,7 +927,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 
 A Gradle fix is made only where its report fires, so the wrapper version still decides: a build pinned to a Gradle that still has `testCompile` is left alone, as is a configuration the build declares itself (`configurations { runtime }`, `create('runtime')`, `register('runtime')` and the like in that block).
 
-A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes. A file that needs more keeps the fixes of those 64, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
+A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
 
 `ImplicitReturnStatement` adds the `return` that `UnnecessaryReturnKeyword` removes. While both are on, both report but neither is fixed; the file's other fixes are made.
 
