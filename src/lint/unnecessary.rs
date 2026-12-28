@@ -151,7 +151,7 @@ pub(super) const RULES: &[Rule] = &[
     },
 ];
 
-const IMPLICIT_ELSE: Opt = Opt {
+pub(super) const IMPLICIT_ELSE: Opt = Opt {
     name: "checkLastStatementImplicitElse",
     default: Preset::Bool(true),
     about: "also report an `if` without `else` whose other answer is the statement after it, the last of the block",
@@ -302,13 +302,28 @@ fn public(cx: &Cx, n: Node, kind: &str, v: &mut Vec<Violation>) {
     let returns = n.child_by_field_name("return_type");
     let edit = without(cx.src, w);
     let fix = if kind == "class_declaration"
-        || word(n, "def").is_some()
         || has_word(n, MODIFIERS)
         || (is_constructor(cx, n) && n.child_by_field_name("parameters").is_some())
     {
         Some(edit)
+    } else if let Some(d) = word(n, "def") {
+        // one edit for both words, as the report on `def` goes with this one
+        let (from, to) = (
+            w.start_byte().min(d.start_byte()),
+            w.end_byte().max(d.end_byte()),
+        );
+        let words: Vec<&str> = cx.src[from..to].split_whitespace().collect();
+        Some(if returns.is_none() && words.len() == 2 {
+            Edit {
+                range: from..to,
+                with: "def".into(),
+            }
+        } else {
+            edit
+        })
     } else if let Some(t) = returns {
-        (cx.classes().next().is_some() || reads_as_type(cx.src, t)).then_some(edit)
+        let sure = cx.classes().next().is_some() || reads_as_type(cx.src, t);
+        (sure && !is_quoted(n)).then_some(edit)
     } else if is_constructor(cx, n) {
         None
     } else {
@@ -328,6 +343,13 @@ fn public(cx: &Cx, n: Node, kind: &str, v: &mut Vec<Violation>) {
     });
 }
 
+/// Whether a method's name is in quotes. The grammar only reads that after a modifier or
+/// `def`, not after a type.
+fn is_quoted(n: Node) -> bool {
+    n.child_by_field_name("name")
+        .is_some_and(|x| x.kind() == "quoted_identifier")
+}
+
 /// Whether a method or constructor has type parameters. Those of a class don't matter.
 fn has_type_parameters(n: Node, kind: &str) -> bool {
     let mut c = n.walk();
@@ -343,14 +365,16 @@ fn def_in_method(cx: &Cx, n: Node, kind: &str, v: &mut Vec<Violation>) {
     let constructor = in_class.is_some_and(|c| {
         c.kind() != "object_creation_expression" && name_of(cx.src, c) == name_of(cx.src, n)
     }) && returns.is_none();
-    let modified = has_word(n, MODIFIERS) || word(n, "public").is_some();
-    if has_type_parameters(n, kind) || !(constructor || modified || returns.is_some()) {
+    let modified = has_word(n, MODIFIERS);
+    let public = word(n, "public").is_some();
+    if has_type_parameters(n, kind) || !(constructor || modified || public || returns.is_some()) {
         return;
     }
+    // beside `public` alone it stays: UnnecessaryPublicModifier takes that one away
     let sure = constructor
         || modified
-        || in_class.is_some()
-        || returns.is_some_and(|t| reads_as_type(cx.src, t));
+        || returns
+            .is_some_and(|t| (in_class.is_some() || reads_as_type(cx.src, t)) && !is_quoted(n));
     v.push(Violation {
         fix: sure.then(|| without(cx.src, w)),
         ..at(w, "UnnecessaryDefInMethodDeclaration", DEF.into())
@@ -666,7 +690,7 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
 }
 
 /// The last statement of a block or closure.
-fn last_statement(body: Node) -> Option<Node> {
+pub(super) fn last_statement(body: Node) -> Option<Node> {
     let mut i = body.named_child_count();
     while i > 0 {
         i -= 1;
@@ -749,8 +773,9 @@ fn true_or_false(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         None => {
             let next = next_statement(cx, n).filter(|s| {
                 yes.1
-                    && s.kind() == "return_statement"
-                    && answer(cx.src, *s) == Some((!yes.0, true))
+                    && answer(cx.src, *s).is_some_and(|(says, returns)| {
+                        says != yes.0 && (returns || is_answer(cx, *s))
+                    })
                     && last_in_block(*s)
                     && cx
                         .options
@@ -775,8 +800,19 @@ fn true_or_false(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     });
 }
 
+/// Whether the value of `s`, the last statement of its block, is what a method or closure
+/// returns.
+pub(super) fn is_answer(cx: &Cx, s: Node) -> bool {
+    cx.parent(s).is_some_and(|b| {
+        b.kind() == "closure"
+            || cx.parent(b).is_some_and(|m| {
+                m.kind() == "method_declaration" || m.kind() == "constructor_declaration"
+            })
+    })
+}
+
 /// The statement after `s` in its block.
-fn next_statement<'t>(cx: &Cx<'t, '_>, s: Node) -> Option<Node<'t>> {
+pub(super) fn next_statement<'t>(cx: &Cx<'t, '_>, s: Node) -> Option<Node<'t>> {
     let mut next = cx.after(s)?;
     while super::ast::is_comment(next) {
         next = cx.after(next)?;
@@ -1098,7 +1134,14 @@ pub(super) mod tests {
             ],
         );
         // `foo f() { }` in a script may be a call
-        reports_only(rule, &["public foo f() { }\n"]);
+        // and the grammar reads no name in quotes after a type
+        reports_only(
+            rule,
+            &[
+                "public foo f() { }\n",
+                "class A { public int 'a b'() { 1 } }\n",
+            ],
+        );
         silent(
             rule,
             &[
@@ -1375,6 +1418,10 @@ pub(super) mod tests {
                     "def f() {\n  return a == b\n}\n",
                 ),
                 (
+                    "def f() {\n  if (a == b) return true\n  false\n}\n",
+                    "def f() {\n  return a == b\n}\n",
+                ),
+                (
                     "def f() {\n  if (a && b) return false\n  return true\n}\n",
                     "def f() {\n  return !(a && b)\n}\n",
                 ),
@@ -1404,6 +1451,8 @@ pub(super) mod tests {
             &[
                 "def f() { if (a) { return true } else { return true } }\n",
                 "def f() { if (a) { return true } else { return 1 } }\n",
+                // here the `false` does nothing
+                "def f() { if (b) { if (a == c) { return true }\n  false }\n  d() }\n",
                 "def f() { if (a) { return true }\n  b()\n  return false }\n",
                 "def f() { if (a) { b(); return true } else { return false } }\n",
                 "def f() { if (a) { 'x' } else { 'y' } }\n",
@@ -1549,6 +1598,25 @@ pub(super) mod tests {
                 "x = a != null && !(a instanceof C)\n",
                 "x = a != null && a !instanceof C\n",
             ],
+        );
+    }
+
+    #[test]
+    fn the_fixes_go_together() {
+        // `public` and `def` are both unnecessary, but one of them has to stay
+        let src = "public class A {\n  public def f() { return 1 }\n  public static def g() { }\n  def A() { h() }\n  private def i() { if (a) { return true }\n    return false }\n}\n";
+        let cfg = Config::parse(
+            "[lint]\nextends = []\nUnnecessaryPublicModifier = true\nUnnecessaryDefInMethodDeclaration = true\nUnnecessaryReturnKeyword = true\nUnnecessaryIfStatement = true\n",
+        )
+        .unwrap();
+        let cx = Context::new(|_| None).for_config(&cfg);
+        let wanted = |v: &Violation, _: &str| cfg.rule_enabled(v.rule);
+        let Fix::Fixed(out, _) = fix(Path::new("A.groovy"), src, None, &cx, wanted) else {
+            panic!("fixed");
+        };
+        assert_eq!(
+            out,
+            "class A {\n  def f() { 1 }\n  static g() { }\n  A() { h() }\n  private i() { if (a) { return true }\n    false }\n}\n"
         );
     }
 

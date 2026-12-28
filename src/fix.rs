@@ -342,8 +342,9 @@ fn check(
             });
         }
         for (kind, _, _) in &mut shape {
-            if let Some((_, to)) = others.iter().find(|(from, _)| from == kind) {
-                *kind = *to;
+            // both to the same one of the two: another rule may change the other way round
+            if let Some((a, b)) = others.iter().find(|(a, b)| a == kind || b == kind) {
+                *kind = *a.min(b);
             }
         }
         shape
