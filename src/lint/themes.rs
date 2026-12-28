@@ -38,24 +38,25 @@ pub(super) fn themed(rule: &str) -> bool {
 /// The rules of `PARTS` that are on, a bit for each in order. What only rules that are off
 /// need isn't worked out: a rule that is off can be reported or not.
 #[derive(Clone, Copy)]
-pub(super) struct On(u128);
+pub(super) struct On([u64; WORDS]);
 
-const _: () = assert!(super::count(PARTS) <= 128);
+const WORDS: usize = super::count(PARTS).div_ceil(64);
 
 impl On {
-    pub const ALL: On = On(u128::MAX);
+    pub const ALL: On = On([u64::MAX; WORDS]);
+    const NONE: On = On([0; WORDS]);
 
     pub fn new(on: impl Fn(&Rule) -> bool) -> On {
         let rules = PARTS.iter().copied().flatten();
-        On(rules
-            .enumerate()
-            .fold(0, |m, (i, r)| m | u128::from(on(r)) << i))
+        rules.enumerate().fold(On::NONE, |mut m, (i, r)| {
+            m.0[i / 64] |= u64::from(on(r)) << (i % 64);
+            m
+        })
     }
 
-    /// The rules with these names. A name that isn't in `PARTS`, or a rule past the last bit,
-    /// fails to compile.
+    /// The rules with these names. A name that isn't in `PARTS` fails to compile.
     const fn of(names: &[&str]) -> On {
-        let mut mask = 0;
+        let mut on = On::NONE;
         let mut n = 0;
         while n < names.len() {
             let (mut part, mut i, mut bit) = (0, 0, 0);
@@ -64,7 +65,7 @@ impl On {
                     part += 1;
                     i = 0;
                 } else if same(PARTS[part][i].name, names[n]) {
-                    mask |= 1 << bit;
+                    on.0[bit / 64] |= 1 << (bit % 64);
                     break;
                 } else {
                     i += 1;
@@ -73,23 +74,33 @@ impl On {
             }
             n += 1;
         }
-        On(mask)
+        on
     }
 
     /// Every rule of one theme.
     const fn theme(rules: &[Rule]) -> On {
-        let mut mask = 0;
+        let mut on = On::NONE;
         let mut i = 0;
         while i < rules.len() {
-            mask |= On::of(&[rules[i].name]).0;
+            on = on.and(On::of(&[rules[i].name]));
             i += 1;
         }
-        On(mask)
+        on
+    }
+
+    /// These rules and those of `more`.
+    const fn and(mut self, more: On) -> On {
+        let mut i = 0;
+        while i < WORDS {
+            self.0[i] |= more.0[i];
+            i += 1;
+        }
+        self
     }
 
     /// Whether one of `rules` is on.
     pub fn any(self, rules: On) -> bool {
-        self.0 & rules.0 != 0
+        (0..WORDS).any(|i| self.0[i] & rules.0[i] != 0)
     }
 
     /// Whether a rule is on that needs the nodes of `MORE_KINDS`.
@@ -142,18 +153,14 @@ const NEW_OBJECTS: On = On::of(&[
 const BOOLEANS: On = On::of(&["UnnecessaryBooleanExpression"]);
 const DISCARDED: On = On::of(&["UnusedArray", "UnusedObject"]);
 /// The rules on calls besides those that `may_call` knows the names for.
-const ANY_CALL: On = On(SECURITY.0
-    | LOGGING.0
-    | NEW_THREADS.0
-    | On::of(&[
-        "ThreadYield",
-        "UseOfNotifyMethod",
-        "BooleanGetBoolean",
-        "ClassForName",
-        "ExplicitGarbageCollection",
-        "LocaleSetDefault",
-    ])
-    .0);
+const ANY_CALL: On = SECURITY.and(LOGGING).and(NEW_THREADS).and(On::of(&[
+    "ThreadYield",
+    "UseOfNotifyMethod",
+    "BooleanGetBoolean",
+    "ClassForName",
+    "ExplicitGarbageCollection",
+    "LocaleSetDefault",
+]));
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
@@ -171,16 +178,12 @@ pub(super) const LAYOUT_NODES: On = On::of(&[
     "TrailingComma",
 ]);
 /// The rules for which `check` looks at `MORE_KINDS`.
-const NEED_MORE: On = On(RETURNS.0
-    | BOOLEANS.0
-    | DECLARATIONS.0
-    | On::of(&[
-        "MultipleUnaryOperators",
-        "GStringAsMapKey",
-        "GStringExpressionWithinString",
-        "LongLiteralWithLowerCaseL",
-    ])
-    .0);
+const NEED_MORE: On = RETURNS.and(BOOLEANS).and(DECLARATIONS).and(On::of(&[
+    "MultipleUnaryOperators",
+    "GStringAsMapKey",
+    "GStringExpressionWithinString",
+    "LongLiteralWithLowerCaseL",
+]));
 
 /// Rules that leave out `*Test.groovy`, `*Spec.groovy` and the like: the ones CodeNarc
 /// doesn't run there, and those whose code is right in a test.
@@ -1177,6 +1180,19 @@ pub(super) mod tests {
         let mut vs = crate::lint::lint(src).expect("parses");
         vs.retain(|v| !themed(v.rule));
         vs
+    }
+
+    #[test]
+    fn each_rule_has_a_bit_of_its_own() {
+        let rules: Vec<&Rule> = PARTS.iter().copied().flatten().collect();
+        for r in &rules {
+            let one = On::new(|x| x.name == r.name);
+            let bits: u32 = one.0.iter().map(|w| w.count_ones()).sum();
+            assert_eq!(bits, 1, "{}", r.name);
+            assert!(On::ALL.any(one) && !On::NONE.any(one), "{}", r.name);
+            let others = On::new(|x| x.name != r.name);
+            assert!(!others.any(one), "{}", r.name);
+        }
     }
 
     #[test]
