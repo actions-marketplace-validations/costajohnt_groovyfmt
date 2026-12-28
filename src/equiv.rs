@@ -8,10 +8,10 @@ use tree_sitter::{Node, Tree, TreeCursor};
 /// A node's kind, field in its parent and depth, in document order (see `shape`).
 pub type Shape = Vec<(u16, Option<u16>, usize)>;
 
-/// Whether `n` lies within one of `skip`.
+/// Whether `n` lies within one of `skip`, which are in order and apart.
 fn skipped(n: Node, skip: &[Range<usize>]) -> bool {
-    skip.iter()
-        .any(|r| r.start <= n.start_byte() && n.end_byte() <= r.end)
+    let before = skip.partition_point(|r| r.start <= n.start_byte());
+    skip[..before].last().is_some_and(|r| n.end_byte() <= r.end)
 }
 
 /// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments are compared
