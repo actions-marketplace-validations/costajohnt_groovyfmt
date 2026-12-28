@@ -14,7 +14,7 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::ast::{Call, call, statements, unparen};
+use super::ast::{Call, Lazy, Source, call, statements, unparen};
 use super::{Rule, Violation, at, constant_value, has_interpolation};
 use crate::text;
 use std::collections::HashSet;
@@ -270,11 +270,11 @@ const RUNS: &[&str] = &["steps", "stages", "parallel", "matrix"];
 const MAX_DEPTH: usize = 64;
 
 /// The first line of a statement, for messages.
-fn head<'a>(n: Node, src: &'a str) -> &'a str {
+fn head<'a>(n: Node, src: &'a Source<'a>) -> &'a str {
     text(n, src).lines().next().unwrap_or("").trim()
 }
 
-pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) {
+pub(super) fn check(path: &Path, src: &str, source: &Lazy, root: Node, v: &mut Vec<Violation>) {
     let name = &*path
         .file_name()
         .map_or(std::borrow::Cow::Borrowed(""), |n| n.to_string_lossy());
@@ -286,9 +286,9 @@ pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) 
     });
     if named {
         top.filter(|n| n.kind() == "pipeline_statement")
-            .for_each(|p| pipeline(src, p, v));
+            .for_each(|p| pipeline(source, p, v));
     } else if let Some(p) = top.next().filter(|n| n.kind() == "pipeline_statement") {
-        pipeline(src, p, v);
+        pipeline(source, p, v);
     }
     if named || !library_step(path) {
         return;
@@ -300,7 +300,7 @@ pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) 
                 .is_some_and(|n| text(n, src) == "call")
     }) {
         if let Some(body) = m.child_by_field_name("body") {
-            step_pipelines(src, body, 0, v);
+            step_pipelines(source, body, 0, v);
         }
     }
 }
@@ -308,7 +308,7 @@ pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) 
 /// The pipelines in a `call` method's body, directly or in the branches of an `if`, the way a
 /// step picks one of several (`if (type == 'web') { pipeline { } } else { pipeline { } }`).
 /// One in a closure, a loop or a `try` is left alone.
-fn step_pipelines(src: &str, n: Node, depth: usize, v: &mut Vec<Violation>) {
+fn step_pipelines(src: &Source, n: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -336,7 +336,7 @@ pub(crate) fn library_step(path: &Path) -> bool {
 /// Reads the sections of a block: reports statements that aren't sections, names not in
 /// `allowed` and repeats, and returns the sections.
 fn sections<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     body: Node<'a>,
     allowed: &[&str],
     what: &str,
@@ -344,7 +344,7 @@ fn sections<'a>(
 ) -> Vec<Call<'a>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -395,7 +395,7 @@ fn unknown(name: &str, what: &str, allowed: &[&str]) -> String {
     format!("{hint}; {what} takes {}", allowed.join(", "))
 }
 
-fn pipeline(src: &str, p: Node, v: &mut Vec<Violation>) {
+fn pipeline(src: &Source, p: Node, v: &mut Vec<Violation>) {
     let Some(body) = p.child_by_field_name("body") else {
         return;
     };
@@ -420,7 +420,7 @@ fn pipeline(src: &str, p: Node, v: &mut Vec<Violation>) {
 /// Checks the sections found in a pipeline, stage or matrix. `nested`: inside a `parallel`
 /// or `matrix` (at any depth of `stages`), where another one is rejected.
 fn children(
-    src: &str,
+    src: &Source,
     secs: &[Call],
     in_stage: bool,
     nested: bool,
@@ -442,7 +442,7 @@ fn children(
                 | "parameters"
                 | "triggers"
                 | "libraries"
-        ) && c.body.is_some_and(|b| statements(b).is_empty())
+        ) && c.body.is_some_and(|b| statements(b, src).is_empty())
         {
             v.push(at(
                 c.node,
@@ -531,10 +531,17 @@ fn children(
     }
 }
 
-fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut Vec<Violation>) {
+fn stages(
+    src: &Source,
+    what: &str,
+    body: Node,
+    nested: bool,
+    depth: usize,
+    v: &mut Vec<Violation>,
+) {
     let mut names = HashSet::new();
     let mut any = false;
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -570,7 +577,7 @@ fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut
     }
     if !any {
         v.push(at(
-            body.parent().unwrap_or(body),
+            src.parent(body).unwrap_or(body),
             "JenkinsMissingSection",
             format!(
                 "{what} {{ }} has no stage; add at least one stage('name') {{ steps {{ ... }} }}"
@@ -581,7 +588,7 @@ fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut
 
 /// Checks a stage; returns its name when it's a valid literal.
 fn stage(
-    src: &str,
+    src: &Source,
     c: &Call,
     nested: bool,
     depth: usize,
@@ -672,11 +679,11 @@ fn stage(
 
 /// Plain Groovy statements directly in `steps { }` (or a post condition) are rejected: only
 /// steps may go there, and code needs a `script { }` around it.
-fn steps(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
+fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
-    let all = statements(body);
+    let all = statements(body, src);
     for &s in &all {
         // steps the validator blocks in steps (BlockedStepsAndMethodCalls)
         let blocked = match call(s, src).map(|c| c.name) {
@@ -725,11 +732,11 @@ fn steps(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
-fn when(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
+fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -753,7 +760,7 @@ fn when(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
             ));
         } else if matches!(c.name, "allOf" | "anyOf" | "not") {
             // ModelValidatorImpl.validateElement(ModelASTWhenCondition)
-            let n = c.body.map_or(0, |b| statements(b).len());
+            let n = c.body.map_or(0, |b| statements(b, src).len());
             let msg = if !c.args.is_empty() {
                 format!(
                     "`{}` takes no arguments, only conditions in its block",
@@ -785,10 +792,10 @@ fn when(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
-fn options(src: &str, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
+fn options(src: &Source, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
     let Some(body) = c.body else { return };
     duplicate_names(src, body, "options", v);
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(o) = call(s, src) else { continue };
         let msg = match o.name {
             "parameters" | "triggers" | "pipelineTriggers" => format!(
@@ -809,10 +816,10 @@ fn options(src: &str, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
     }
 }
 
-fn agent(src: &str, c: &Call, v: &mut Vec<Violation>) {
+fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let msg = match (c.body, c.args.as_slice()) {
         (Some(b), _) => {
-            let s = statements(b);
+            let s = statements(b, src);
             match s.as_slice() {
                 [] => {
                     "agent { } is empty; name one agent type, as in agent { label 'linux' }".into()
@@ -844,9 +851,9 @@ fn agent(src: &str, c: &Call, v: &mut Vec<Violation>) {
 }
 
 /// An option or trigger given twice in one block (DuplicateOptionName, DuplicateTriggerName).
-fn duplicate_names(src: &str, body: Node, what: &str, v: &mut Vec<Violation>) {
+fn duplicate_names(src: &Source, body: Node, what: &str, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         if let Some(c) = call(s, src)
             && !seen.insert(c.name)
         {
@@ -863,8 +870,8 @@ fn duplicate_names(src: &str, body: Node, what: &str, v: &mut Vec<Violation>) {
 }
 
 /// Each entry of `tools { }` is a tool type and one version (ModelParser.parseTools).
-fn tools(src: &str, body: Node, v: &mut Vec<Violation>) {
-    for s in statements(body) {
+fn tools(src: &Source, body: Node, v: &mut Vec<Violation>) {
+    for s in statements(body, src) {
         if call(s, src).is_some_and(|c| c.args.len() == 1 && c.body.is_none()) {
             continue;
         }
@@ -889,9 +896,9 @@ const INPUT: &[&str] = &[
     "parameters",
 ];
 
-fn input(src: &str, node: Node, body: Node, v: &mut Vec<Violation>) {
+fn input(src: &Source, node: Node, body: Node, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let msg = match call(s, src) {
             None => format!("`{}` is not an input field", head(s, src)),
             Some(c) if !INPUT.contains(&c.name) => format!(
@@ -931,9 +938,9 @@ fn env_identifier(s: &str) -> bool {
 /// value` or `String KEY = value`, is one too: it is a DeclarationExpression, which is a
 /// BinaryExpression with `=`, and ModelParser reads its variable as the key (#222). One of
 /// several variables, `def A = 'a', B = 'b'`, is a declaration each (#287).
-fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
+fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let a = s
             .named_child(0)
             .filter(|a| s.kind() == "expression_statement" && a.kind() == "assignment_expression")
@@ -1001,7 +1008,7 @@ fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
     }
 }
 
-fn env_value(n: Node, src: &str) -> bool {
+fn env_value(n: Node, src: &Source) -> bool {
     match n.kind() {
         "string_literal" | "number_literal" | "boolean_literal" | "null_literal"
         | "method_invocation" | "command_chain" => true,
@@ -1022,14 +1029,14 @@ fn env_value(n: Node, src: &str) -> bool {
 
 /// The left side of a `+` in an environment value: a literal, or another `+` of them
 /// (ModelParser.envValueForStringConcat).
-fn concat_part(n: Node, src: &str) -> bool {
+fn concat_part(n: Node, src: &Source) -> bool {
     let n = unparen(n);
     env_literal(n, src) || (n.kind() == "binary_expression" && env_value(n, src))
 }
 
 /// A literal in a `+` of an environment value. Parentheses don't count (Groovy's AST has
 /// none), and `-3` is the constant -3, as Groovy reads a negative number.
-fn env_literal(n: Node, src: &str) -> bool {
+fn env_literal(n: Node, src: &Source) -> bool {
     let n = unparen(n);
     match n.kind() {
         "string_literal" | "number_literal" | "boolean_literal" | "null_literal" => true,
@@ -1044,7 +1051,7 @@ fn env_literal(n: Node, src: &str) -> bool {
 
 /// `axes` and `excludes` of a matrix (ModelParser.parseMatrix*, ModelValidatorImpl for
 /// ModelASTAxisContainer, ModelASTAxis, ModelASTExcludes, ModelASTExclude).
-fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
+fn matrix(src: &Source, secs: &[Call], v: &mut Vec<Violation>) {
     let mut push = |n: Node, m: String| v.push(at(n, "JenkinsMatrixAxes", m));
     for sec in secs
         .iter()
@@ -1056,7 +1063,7 @@ fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
         } else {
             "exclude"
         };
-        let items: Vec<Call> = statements(body)
+        let items: Vec<Call> = statements(body, src)
             .into_iter()
             .filter_map(|s| {
                 let c = call(s, src).filter(|c| c.name == item && c.body.is_some());
@@ -1084,7 +1091,7 @@ fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
                 .into_iter()
                 .filter_map(|e| {
                     let b = e.body?;
-                    let axes: Vec<Call> = statements(b)
+                    let axes: Vec<Call> = statements(b, src)
                         .into_iter()
                         .filter_map(|s| {
                             let c = call(s, src).filter(|c| c.name == "axis" && c.body.is_some());
@@ -1114,7 +1121,7 @@ fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
 }
 
 fn axis<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     a: &Call<'a>,
     exclude: bool,
     names: &mut HashSet<String>,
@@ -1128,7 +1135,7 @@ fn axis<'a>(
     };
     let mut seen = HashSet::new();
     let mut values = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src).filter(|c| keys.contains(&c.name)) else {
             push(
                 s,

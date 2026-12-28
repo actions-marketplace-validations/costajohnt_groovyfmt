@@ -170,6 +170,7 @@ mod suppress;
 mod themes;
 mod unused;
 
+pub(crate) use ast::Source;
 pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
 use general::{
@@ -299,9 +300,10 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let mut v = Vec::new();
     // this file's classes, for the Spock rules, read the first time a class needs them
     let local = std::cell::OnceCell::new();
+    let source = ast::lazy(src, tree.root_node());
     general::imports(src, &nodes, &about, &mut v);
-    jenkins::check(path, src, tree.root_node(), &mut v);
-    gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
+    jenkins::check(path, src, &source, tree.root_node(), &mut v);
+    gradle::check(path, &source, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
     let mut by_module: [Vec<Node>; 7] = Default::default();
@@ -323,6 +325,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         }
         general::node(
             src,
+            &source,
             kind,
             n,
             nodes.get(i + 1..).unwrap_or(&[]),
@@ -330,7 +333,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
             &mut v,
         );
         if kind == "class_declaration" {
-            spock::class(src, n, &local, &*base.spec_base, &mut v);
+            spock::class(src, &source, n, &local, &*base.spec_base, &mut v);
         }
     }
     let [
@@ -342,9 +345,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         directives,
         themed,
     ] = by_module;
-    basic::check(src, &basic_nodes, &mut v);
+    basic::check(src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
-    unused::check(src, &unused_nodes, &name_leaves, &dynamic, &mut v);
+    unused::check(src, &source, &unused_nodes, &name_leaves, &dynamic, &mut v);
     imports::check(path, src, &import_nodes, &mut v);
     themes::check(path, src, base.themes, &themed, &name_leaves, &mut v);
     suppress::apply(src, &directives, &mut v);
@@ -704,16 +707,101 @@ mod tests {
             std::hint::black_box(lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("; in a class", run, 1_000, 256_000, 4, 8);
+        // 2,000 (4 KB) took 12 s: each `a` counted the ones before it on the line, to know
+        // whether it is a command or the last one's argument
+        for name in ["build.gradle", "Jenkinsfile"] {
+            let run = |n: usize| {
+                let src = format!("pipeline {{ {}}}\n", "a ".repeat(n));
+                std::hint::black_box(lint_file(Path::new(name), &src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(name, run, 1_000, 64_000, 4, 8);
+        }
+        // imports times classes, when each class read them all for one of `org.junit`
+        let run = |n: usize| {
+            let imports: String = (0..n).map(|i| format!("import a.b.C{i}\n")).collect();
+            let classes: String = (0..n).map(|i| format!("class D{i} {{ }}\n")).collect();
+            std::hint::black_box(lint(&(imports + &classes)).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("imports and classes", run, 1_000, 64_000, 4, 8);
         // 800 deep (3 KB) took 12 s: every name climbed to the root, a step at a time from
-        // the root down. Quadratic still, as each node asks for its parent; not cubic (64x).
+        // the root down. 1,600 is as deep as `MAX_DEPTH` lets the last one go.
         for (open, close) in [("x=(", ")"), ("a.b(", ")"), ("tasks.x { ", "}")] {
             let run = |n: usize| {
                 let src = format!("{}1{}\n", open.repeat(n), close.repeat(n));
                 let path = Path::new("build.gradle");
                 std::hint::black_box(lint_file(path, &src).expect("parses"));
             };
-            crate::scaling::assert_scales_up_to(open, run, 100, 3_200, 4, 32);
+            crate::scaling::assert_scales_up_to(open, run, 100, 1_600, 4, 8);
         }
+    }
+
+    #[test]
+    fn checks_that_look_around_a_node_stay_fast() {
+        // Each repeats a statement whose rule looks at the ones before it or the blocks around
+        // it. Asking tree-sitter for one node's parent walks down from the root, so 500 deep
+        // took 2 to 7 s, and 2,000 `a.size() < 0 &&` (31 KB) over 20 s.
+        for (what, head, unit, close, tail, max) in [
+            // StringLeftShiftDiscarded
+            ("s << 1", "def s = 'a'\n", "s << 1\n", "", "a()\n", 64_000),
+            ("x << 1", "", "x << 1\n", "", "a()\n", 64_000),
+            (
+                "s << 1 nested",
+                "def s = 'a'\n",
+                "if (a) { s << 1\n",
+                "}\n",
+                "a()\n",
+                1_600,
+            ),
+            // ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock
+            (
+                "return",
+                "try { a() } finally {\n",
+                "if (a) { return 1\n",
+                "}\n",
+                "}\n",
+                1_600,
+            ),
+            (
+                "throw",
+                "try { a() } finally {\n",
+                "if (a) { throw e\n",
+                "}\n",
+                "}\n",
+                1_600,
+            ),
+            // ComparisonWithSelf
+            ("b == b", "", "a { b == b\n", "}\n", "", 1_600),
+            // ComparisonOfSizeWithNegative
+            ("size", "x = ", "a.size() < 0 && ", "", "b ? 1 : 2\n", 4_000),
+            // JenkinsEnvBooleanComparison
+            ("env", "", "if (env.A == true) { a() }\n", "", "", 64_000),
+            // SpockUnassertedCondition, which recurses: a debug build's stack ends below 1,600
+            (
+                "spock",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
+                "if (a) { b == 1\n",
+                "}\n",
+                "} }\n",
+                800,
+            ),
+        ] {
+            let run = |n: usize| {
+                let src = format!("{head}{}{}{tail}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            // the climb itself is as long as the nesting: 16x, where a lookup from the root for
+            // each step of it made 64x
+            let bound = if max == 64_000 { 8 } else { 32 };
+            crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, bound);
+        }
+        // EqualsOverloaded, which reads the superclass
+        let run = |n: usize| {
+            let class =
+                |i| format!("class A{i} extends A {{ boolean equals(A{i} o) {{ true }} }}\n");
+            let src: String = (0..n).map(class).collect();
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("equals", run, 1_000, 32_000, 4, 8);
     }
 
     #[test]

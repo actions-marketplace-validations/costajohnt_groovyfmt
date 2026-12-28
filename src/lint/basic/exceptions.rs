@@ -1,6 +1,8 @@
 //! Rules on `throw`, `catch` and `finally`, and code a jump leaves unreachable.
 
-use super::super::ast::{is_comment, is_jump, next_statement, prev_statement, same_frame, unparen};
+use super::super::ast::{
+    Lazy, is_comment, is_jump, next_statement, prev_statement, same_frame, unparen,
+};
 use super::super::{Violation, at};
 use crate::text;
 use tree_sitter::Node;
@@ -53,7 +55,7 @@ pub(super) fn dead_code(jump: Node, v: &mut Vec<Violation>) {
 /// ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock, AssertWithinFinallyBlock. A
 /// `throw` inside a `try` with a `catch`, within the `finally`, may be caught there, so it
 /// is left alone.
-pub(super) fn finally(n: Node, v: &mut Vec<Violation>) {
+pub(super) fn finally(tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
     };
@@ -62,17 +64,17 @@ pub(super) fn finally(n: Node, v: &mut Vec<Violation>) {
             return false;
         }
         match x.kind() {
-            "return_statement" if same_frame(x, body) => v.push(at(
+            "return_statement" if same_frame(tree, x, body) => v.push(at(
                 x,
                 "ReturnFromFinallyBlock",
                 "Returning from a finally block discards the exception or return value of the try; move the return out of the finally".into(),
             )),
-            "throw_statement" if same_frame(x, body) && !maybe_caught(x, body) => v.push(at(
+            "throw_statement" if same_frame(tree, x, body) && !maybe_caught(tree, x, body) => v.push(at(
                 x,
                 "ThrowExceptionFromFinallyBlock",
                 "Throwing from a finally block hides the exception the try may have thrown; handle the error without throwing".into(),
             )),
-            "assert_statement" if same_frame(x, body) => v.push(at(
+            "assert_statement" if same_frame(tree, x, body) => v.push(at(
                 x,
                 "AssertWithinFinallyBlock",
                 "A failing assert in a finally block hides the exception the try may have thrown; check before the finally".into(),
@@ -84,10 +86,9 @@ pub(super) fn finally(n: Node, v: &mut Vec<Violation>) {
 }
 
 /// `x` is in the body of a `try` with a `catch`, below `top`.
-pub(super) fn maybe_caught(x: Node, top: Node) -> bool {
-    let mut p = x.parent();
+pub(super) fn maybe_caught(tree: &Lazy, x: Node, top: Node) -> bool {
     let mut child = x;
-    while let Some(a) = p {
+    for a in tree.above(x) {
         if a == top {
             return false;
         }
@@ -99,7 +100,6 @@ pub(super) fn maybe_caught(x: Node, top: Node) -> bool {
             return true;
         }
         child = a;
-        p = a.parent();
     }
     false
 }
@@ -143,7 +143,7 @@ pub(super) fn missing_new(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// ExceptionNotThrown: a catch block ending in `new SomeException(...)` that isn't thrown.
 /// Not when that value is what the method or closure returns (Groovy returns the last
 /// expression), unless the method is `void`.
-pub(super) fn exception_not_thrown(src: &str, n: Node, v: &mut Vec<Violation>) {
+pub(super) fn exception_not_thrown(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
     };
@@ -168,7 +168,9 @@ pub(super) fn exception_not_thrown(src: &str, n: Node, v: &mut Vec<Violation>) {
         .rsplit('.')
         .next()
         .unwrap_or("");
-    if !simple.ends_with("Exception") || e.child_by_field_name("body").is_some() || returned(src, n)
+    if !simple.ends_with("Exception")
+        || e.child_by_field_name("body").is_some()
+        || returned(src, tree, n)
     {
         return;
     }
@@ -181,10 +183,12 @@ pub(super) fn exception_not_thrown(src: &str, n: Node, v: &mut Vec<Violation>) {
 
 /// Whether the value of the catch clause `n` can be the value its method or closure returns:
 /// the `try` is the last statement there, possibly through more blocks and branches.
-pub(super) fn returned(src: &str, n: Node) -> bool {
-    let mut x = n.parent(); // the try
+pub(super) fn returned(src: &str, tree: &Lazy, n: Node) -> bool {
+    let mut x = tree.parent(n); // the try
     while let Some(s) = x {
-        let Some(p) = s.parent() else { return false };
+        let Some(p) = tree.parent(s) else {
+            return false;
+        };
         match p.kind() {
             "block" | "closure" => {
                 let mut c = p.walk();
@@ -192,7 +196,7 @@ pub(super) fn returned(src: &str, n: Node) -> bool {
                 if last != Some(s) {
                     return false;
                 }
-                let Some(owner) = p.parent().filter(|_| p.kind() == "block") else {
+                let Some(owner) = tree.parent(p).filter(|_| p.kind() == "block") else {
                     // a closure returns its last value
                     return true;
                 };

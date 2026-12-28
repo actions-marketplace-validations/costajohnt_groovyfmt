@@ -10,7 +10,7 @@ mod exceptions;
 mod numbers;
 mod values;
 
-use super::ast::is_method;
+use super::ast::{Lazy, is_method};
 use super::{Rule, Violation, at, is_empty_block};
 use crate::text;
 use conditions::{
@@ -466,7 +466,7 @@ fn fields(n: Node) -> &'static Fields {
 }
 
 /// `nodes`: the nodes of the kinds in `KINDS`, in preorder.
-pub(super) fn check(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
+pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut Vec<Violation>) {
     let Some(&first) = nodes.first() else { return };
     let f = fields(first);
     // the ifs of else-if chains already walked from their head (nodes come in preorder)
@@ -479,7 +479,7 @@ pub(super) fn check(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
                 dead_code(n, v);
                 missing_new(src, n, v);
             }
-            "finally_clause" => finally(n, v),
+            "finally_clause" => finally(tree, n, v),
             "switch_block" if n.named_child_count() == 0 => v.push(at(
                 n.parent().unwrap_or(n),
                 "EmptySwitchStatement",
@@ -553,18 +553,18 @@ pub(super) fn check(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
                     two_constants(src, n, v);
                     broken_oddness(src, n, v);
                     case_converted(src, n, v);
-                    env_boolean(src, n, v);
+                    env_boolean(src, tree, n, v);
                 }
                 "!=" => {
                     two_constants(src, n, v);
                     case_converted(src, n, v);
-                    env_boolean(src, n, v);
+                    env_boolean(src, tree, n, v);
                 }
                 "<" | "<=" | ">" | ">=" => {
                     two_constants(src, n, v);
-                    size_check(src, n, v);
+                    size_check(src, tree, n, v);
                 }
-                "<<" => string_left_shift(src, n, v),
+                "<<" => string_left_shift(src, tree, n, v),
                 "||" | "&&" => {
                     broken_null_check(src, n, v);
                     contradictory(src, n, v);
@@ -597,11 +597,11 @@ pub(super) fn check(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
             }
             "class_declaration" => equals_and_hash_code(src, n, v),
             "method_declaration" => {
-                method(src, n, v);
+                method(src, tree, n, v);
                 random_returned(src, n, v);
             }
-            "constructor_declaration" if is_method(src, n) => method(src, n, v),
-            "catch_clause" => exception_not_thrown(src, n, v),
+            "constructor_declaration" if is_method(src, n) => method(src, tree, n, v),
+            "catch_clause" => exception_not_thrown(src, tree, n, v),
             _ => {}
         }
     }

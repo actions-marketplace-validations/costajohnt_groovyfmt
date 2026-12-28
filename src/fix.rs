@@ -13,7 +13,7 @@
 //! dropped, its report left standing, and the others are made without it.
 
 use crate::equiv::{shape, tokens};
-use crate::lint::{Context, Edit, Violation, lint_opt_in};
+use crate::lint::{Context, Edit, Source, Violation, lint_opt_in};
 use std::ops::Range;
 use std::path::Path;
 use tree_sitter::Node;
@@ -242,12 +242,15 @@ fn check(
         return Err("the fixed file would not parse");
     }
     let (b, a) = (before.root_node(), after.root_node());
+    let calls_in = std::cell::LazyCell::new(|| (Source::new(src, b), Source::new(out, a)));
     for ((e, ins), rule) in edits.iter().zip(inserted).zip(calls) {
-        if CALL_REWRITES.contains(rule) && !crate::lint::same_call(src, b, &e.range, out, a, ins) {
+        if CALL_REWRITES.contains(rule)
+            && !crate::lint::same_call(&calls_in.0, b, &e.range, &calls_in.1, a, ins)
+        {
             return Err("a rewritten dependency would parse as a different call");
         }
         if *rule == ASSIGNMENT_REWRITE
-            && !crate::lint::same_assignment(src, b, &e.range, out, a, ins)
+            && !crate::lint::same_assignment(&calls_in.0, b, &e.range, out, a, ins)
         {
             return Err("a space assignment would not become the same assignment");
         }

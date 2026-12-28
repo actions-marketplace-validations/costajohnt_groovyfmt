@@ -6,7 +6,7 @@
 //! directory listing and a `stat` per file), so a change made by any tool is seen.
 //! Without `Projects` (`lint_file`), they are read once per linted file.
 
-use super::super::ast::{Call, call};
+use super::super::ast::{Call, Source, call};
 use super::{apply_argument, convention, declares, may_apply_java};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -134,9 +134,13 @@ impl Script {
             .root_node()
     }
 
+    fn source(&self) -> Source<'_> {
+        Source::new(&self.src, self.root())
+    }
+
     fn java(&self) -> bool {
         *self.java.get_or_init(|| {
-            let (src, mut java) = (self.src.as_str(), false);
+            let (src, mut java) = (&self.source(), false);
             crate::preorder(self.root(), |n| {
                 java |= may_apply_java(src, n);
                 !java
@@ -147,7 +151,7 @@ impl Script {
 
     fn ext(&self) -> &HashSet<String> {
         self.ext.get_or_init(|| {
-            let (src, mut names) = (self.src.as_str(), HashSet::new());
+            let (src, mut names) = (&self.source(), HashSet::new());
             crate::preorder(self.root(), |n| {
                 convention(src, n, &mut Vec::new(), &mut names);
                 true
@@ -158,7 +162,7 @@ impl Script {
 
     fn applies(&self) -> &[PathBuf] {
         self.applies.get_or_init(|| {
-            let (src, mut applies) = (self.src.as_str(), Vec::new());
+            let (src, mut applies) = (&self.source(), Vec::new());
             crate::preorder(self.root(), |n| {
                 applies.extend(apply_argument(src, n, "from").map(|t| self.dir.join(t)));
                 true
@@ -169,7 +173,7 @@ impl Script {
 
     fn declared(&self) -> &HashSet<String> {
         self.declared.get_or_init(|| {
-            let (src, mut declared) = (self.src.as_str(), HashSet::new());
+            let (src, mut declared) = (&self.source(), HashSet::new());
             crate::preorder(self.root(), |n| {
                 declares(src, n, &mut declared);
                 true
@@ -180,7 +184,7 @@ impl Script {
 
     fn for_projects(&self) -> &HashSet<String> {
         self.for_projects.get_or_init(|| {
-            let (src, mut declared) = (self.src.as_str(), HashSet::new());
+            let (src, mut declared) = (&self.source(), HashSet::new());
             crate::preorder(self.root(), |n| match call(n, src) {
                 Some(Call {
                     name: "allprojects" | "subprojects",

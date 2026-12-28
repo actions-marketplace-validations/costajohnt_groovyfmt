@@ -2,6 +2,7 @@
 //! conditions, duplicate keys and cases, GStrings and semicolons, and the helpers on
 //! imports and GStrings other modules and `--fix` share.
 
+use super::ast::Lazy;
 use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, unused};
 use crate::text;
 use std::collections::{HashMap, HashSet};
@@ -184,6 +185,7 @@ pub(super) fn looks_at(kind: &str) -> bool {
 /// `kept` is the `;`s found so far that must stay (`kept_semicolons`).
 pub(super) fn node(
     src: &str,
+    tree: &Lazy,
     kind: &str,
     n: Node,
     rest: &[Node],
@@ -232,7 +234,7 @@ pub(super) fn node(
         ),
         "map_literal" => duplicate_map_key(src, n, v),
         "switch_block" => duplicate_case(src, n, v),
-        "binary_expression" => comparison_with_self(src, n, v),
+        "binary_expression" => comparison_with_self(src, tree, n, v),
         _ => {}
     }
 }
@@ -936,7 +938,7 @@ fn duplicate_case(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-fn comparison_with_self(src: &str, n: Node, v: &mut Vec<Violation>) {
+fn comparison_with_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let op = n.child_by_field_name("operator").map_or("", |o| o.kind());
     if !matches!(
         op,
@@ -954,7 +956,7 @@ fn comparison_with_self(src: &str, n: Node, v: &mut Vec<Violation>) {
     if l.kind() == "identifier"
         && r.kind() == "identifier"
         && text(l, src) == text(r, src)
-        && !in_where_query(n, src)
+        && !in_where_query(tree, n, src)
     {
         v.push(at(
             n,
@@ -967,10 +969,9 @@ fn comparison_with_self(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// Inside a closure given to a GORM where query (`Book.where { title == title }`,
 /// `@Where({ ... })`), where the left side names the domain property and the right a
 /// variable of the same name.
-fn in_where_query(n: Node, src: &str) -> bool {
+fn in_where_query(tree: &Lazy, n: Node, src: &str) -> bool {
     let mut in_closure = false;
-    let mut p = n.parent();
-    while let Some(a) = p {
+    for a in tree.above(n) {
         match a.kind() {
             "closure" => in_closure = true,
             "method_invocation" | "command_chain" | "annotation" if in_closure => {
@@ -982,7 +983,6 @@ fn in_where_query(n: Node, src: &str) -> bool {
             }
             _ => {}
         }
-        p = a.parent();
     }
     false
 }

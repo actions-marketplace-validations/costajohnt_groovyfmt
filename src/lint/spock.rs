@@ -7,6 +7,7 @@
 //! `WhereBlockRewriter.splitRow` does it: on every `|` and `||`, through parentheses, since
 //! Groovy's AST has none.
 
+use super::ast::Lazy;
 use super::{Rule, Violation, at, has_interpolation};
 use crate::text;
 use std::borrow::Cow;
@@ -205,6 +206,7 @@ pub(super) fn spec_named(name: &str) -> bool {
 /// comments.
 pub(super) fn class(
     src: &str,
+    tree: &Lazy,
     class: Node,
     local: &std::cell::OnceCell<Classes>,
     base: &dyn Fn(&str) -> Option<bool>,
@@ -229,9 +231,8 @@ pub(super) fn class(
             .any(|m| m.kind() == "method_declaration" && labeled(m))
             && {
                 let local = local.get_or_init(|| {
-                    let root = std::iter::successors(Some(class), |n| n.parent()).last();
                     let mut c = Classes::new();
-                    classes(root.unwrap_or(class), src, &mut c);
+                    classes(tree.root(), src, &mut c);
                     c
                 });
                 // a JUnit `@Test` method makes it a JUnit class, whatever the file imports
@@ -259,7 +260,7 @@ pub(super) fn class(
             )
         });
         if let Some(b) = m.child_by_field_name("body").filter(|_| !fixture) {
-            feature(src, b, v);
+            feature(src, tree, b, v);
         }
     }
 }
@@ -276,7 +277,7 @@ fn imports_spock(src: &str) -> bool {
     })
 }
 
-fn feature(src: &str, body: Node, v: &mut Vec<Violation>) {
+fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
     let stmts: Vec<Node> = body
         .named_children(&mut body.walk())
         .filter(|s| !s.kind().contains("comment"))
@@ -334,7 +335,7 @@ fn feature(src: &str, body: Node, v: &mut Vec<Violation>) {
             table.row(src, stmt, v);
         }
         if matches!(last, B::Then | B::Expect) {
-            unasserted(src, stmt, None, false, v);
+            unasserted(src, tree, stmt, None, false, v);
         }
     }
     if !successors(last).contains(&B::End) {
@@ -423,6 +424,7 @@ pub(super) fn discarded(n: Node, src: &str) -> bool {
 /// `it.with { }` drops them too, unlike Spock's own `with(it) { }` (all checked with Spock 2.4).
 fn unasserted<'a>(
     src: &'a str,
+    tree: &Lazy,
     n: Node,
     inside: Option<&'a str>,
     with: bool,
@@ -455,7 +457,7 @@ fn unasserted<'a>(
     if let Some(ctx) = inside
         && (n.kind() == "expression_statement"
             && n.named_child(0)
-                .is_some_and(|e| is_condition(e, src, reads_check(n, src)))
+                .is_some_and(|e| is_condition(e, src, reads_check(tree, n, src)))
             || n.kind() == "command_chain" && is_predicate(n, src))
     {
         let ctx = if DISCARDING.contains(&ctx) {
@@ -471,7 +473,7 @@ fn unasserted<'a>(
         return;
     }
     for c in n.named_children(&mut n.walk()) {
-        unasserted(src, c, inside, with, v);
+        unasserted(src, tree, c, inside, with, v);
     }
 }
 
@@ -509,11 +511,10 @@ fn is_condition(e: Node, src: &str, reads: bool) -> bool {
 /// be waiting for the read to throw (`try { bean.missing; assert false } catch (...)`, a Geb
 /// `page.requiredDiv`), nor when more code follows on its line, which the grammar may have
 /// split off a command call (`operation.child applyPlugin(p)`).
-fn reads_check(n: Node, src: &str) -> bool {
+fn reads_check(tree: &Lazy, n: Node, src: &str) -> bool {
     let rest = src[n.end_byte()..].trim_start_matches([' ', '\t']);
     let line_ends = rest.is_empty() || rest.starts_with(['\n', '\r', ';', '}', '/']);
-    line_ends
-        && !std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.kind() == "try_statement")
+    line_ends && !tree.above(n).any(|p| p.kind() == "try_statement")
 }
 
 /// A property read on a plain path, `x.done`, `it?.ok`, `xs[0].terminal`, `this.valid`:

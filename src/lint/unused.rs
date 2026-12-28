@@ -7,7 +7,7 @@
 //! Every occurrence is indexed once, so the rules stay linear in the file's size: a local's
 //! uses are found by binary search over the positions of its name.
 
-use super::ast::{annotations, has_modifier, is_method};
+use super::ast::{Lazy, annotations, has_modifier, is_method};
 use super::{Rule, Violation, at, words};
 use crate::text;
 use std::collections::{HashMap, HashSet};
@@ -301,6 +301,7 @@ fn reads_fields(src: &str, class: Node) -> bool {
 /// in preorder.
 pub(super) fn check(
     src: &str,
+    tree: &Lazy,
     nodes: &[Node],
     leaves: &[Node],
     dynamic: &[Node],
@@ -406,7 +407,7 @@ pub(super) fn check(
                         && !maybe_dynamic(name)
                     {
                         v.push(Violation {
-                            owner: owner(src, d),
+                            owner: owner(src, tree, d),
                             ..at(
                                 at_node,
                                 "UnusedPrivateField",
@@ -441,7 +442,7 @@ pub(super) fn check(
                     && !maybe_dynamic(name)
                 {
                     v.push(Violation {
-                        owner: owner(src, d),
+                        owner: owner(src, tree, d),
                         ..at(
                             n,
                             "UnusedPrivateMethod",
@@ -462,9 +463,8 @@ pub(super) fn check(
 }
 
 /// The name of the class, trait, enum, interface or record declaring `d`.
-fn owner(src: &str, d: Node) -> Option<String> {
-    let mut p = d.parent();
-    while let Some(x) = p {
+fn owner(src: &str, tree: &Lazy, d: Node) -> Option<String> {
+    for x in tree.above(d) {
         if matches!(
             x.kind(),
             "class_declaration"
@@ -477,7 +477,6 @@ fn owner(src: &str, d: Node) -> Option<String> {
                 .child_by_field_name("name")
                 .map(|n| text(n, src).to_string());
         }
-        p = x.parent();
     }
     None
 }
