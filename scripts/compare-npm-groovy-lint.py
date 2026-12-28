@@ -14,13 +14,15 @@ STEP is one or more of:
 NODE_MODULES holds npm-groovy-lint (npm install --ignore-scripts npm-groovy-lint@19.0.3). It,
 JAVA and BIN have to be inside DIR.
 
-Nothing of a project may run. CodeNarc and npm-groovy-lint compile the files they read, so before
-each run `check` refuses a checkout with ASTTest in it (that annotation runs code while it
-compiles), one with a link that leaves it, and any configuration but a plain .groovylintrc.json
-that extends npm-groovy-lint's own. @Grab is switched off, and the run has no network, no home
-directory and can only write to DIR/out (Linux, `unshare`).
+Adding a project means running someone else's code through a compiler: CodeNarc and
+npm-groovy-lint compile the files they read. What follows are safeguards, not a guarantee.
+Before each run `check` refuses a checkout with ASTTest in it (that annotation runs code while it
+compiles), a source in another encoding, a link that leaves it, and any configuration but a plain
+.groovylintrc.json that extends npm-groovy-lint's own. @Grab is switched off. The run has no
+network, no home directory and no capabilities, and can only write to an empty directory of its
+own (Linux, `unshare` and `setpriv`).
 """
-import argparse, collections, json, os, re, shutil, subprocess, sys, time
+import argparse, collections, json, os, re, shutil, stat, subprocess, sys, time
 
 # repository, commit, the directory to lint ("." is the root), the configuration if it isn't in it
 PROJECTS = [l.split() for l in '''
@@ -71,6 +73,8 @@ def read(path):
 def check_source(name, data):
     """Refuse a file with ASTTest in it: Groovy runs the closure of @ASTTest while it compiles.
     The name can be written with \\uXXXX escapes, and after `@` and a space."""
+    if NGL_FILES.search(os.path.basename(name)) and (b'\0' in data or data.startswith((b'\xff\xfe', b'\xfe\xff'))):
+        raise Refused(f'{name} is not UTF-8, which is all that is searched')
     s = data.decode('utf-8', 'replace')
     if 'ASTTest' in s or 'ASTTest' in re.sub(r'\\u+([0-9a-fA-F]{4})', lambda m: chr(int(m[1], 16)), s):
         raise Refused(f'{name} has ASTTest, which runs code while it compiles')
@@ -164,10 +168,11 @@ def check(p):
         sys.exit(f'refused, and moved to {W}/refused: {e}')
 
 
-# DIR read only but for DIR/out, and no network, other home directory, other process or variable
+# DIR read only but for one directory, and no network, home directory, other process, variable or
+# capability, so that the mounts can't be undone
 SANDBOX = '''set -e
 mount --bind "$1" /mnt
-for d in /home /root /tmp; do mount -t tmpfs none $d; done
+for d in /home /root /tmp /run /var/tmp /dev/shm; do mount -t tmpfs none $d; done
 mkdir -p "$1" /tmp/home
 mount --bind /mnt "$1"
 mount -o remount,ro,bind "$1"
@@ -175,12 +180,21 @@ mount --bind "/mnt/$2" "$1/$2"
 umount -l /mnt
 cd "$3"
 shift 3
-exec env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 "$@"
+exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 "$@"
 '''
 
 
-def sandboxed(writable, cwd, command):
-    return ['unshare', '-rnmpf', '--kill-child', '--mount-proc', 'bash', '-c', SANDBOX, 'sandbox', W, writable, cwd, *command]
+def sandboxed(cwd, command, result):
+    """Run `command` in `cwd` with an empty directory W/run to write to, and copy the file it leaves
+    there under the name of `result` to `result`, if it is a regular one."""
+    run = f'{W}/run'
+    shutil.rmtree(run, ignore_errors=True)
+    os.mkdir(run)
+    r = subprocess.run(['unshare', '-rnmpf', '--kill-child', '--mount-proc', 'bash', '-c', SANDBOX, 'sandbox', W, 'run', cwd, *command], capture_output=True, text=True)
+    made = f'{run}/{os.path.basename(result)}'
+    if os.path.lexists(made) and stat.S_ISREG(os.lstat(made).st_mode):
+        shutil.copyfile(made, result, follow_symlinks=False)
+    return r
 
 
 def ngl_args(p):
@@ -217,7 +231,7 @@ def ngl(p):
         os.remove(o)
     check(p)
     t = time.monotonic()
-    r = subprocess.run(sandboxed('out', d, [*ngl_args(p), '--noserver', '--failon', 'none', '--output', o]), capture_output=True, text=True)
+    r = sandboxed(d, [*ngl_args(p), '--noserver', '--failon', 'none', '--output', f'{W}/run/{os.path.basename(o)}'], o)
     s = json.load(open(o))['summary'] if os.path.exists(o) else {}
     n = len(ngl_files(d))
     print(f'{p[0]}: ngl exit {r.returncode}, {time.monotonic() - t:.1f} s, {s.get("totalFilesLinted")} files (expected {n}), {s.get("totalFoundNumber")} reports', flush=True)

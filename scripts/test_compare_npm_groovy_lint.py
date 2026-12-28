@@ -35,6 +35,12 @@ class Checks(unittest.TestCase):
         self.write('A.nf', "import groovy.transform.ToString\n@ToString class A { String s = '\\u0041' }\n")
         M['check_tree'](self.root)
 
+    def test_encodings(self):
+        for data in ('class A { }'.encode('utf-16'), 'class A { }'.encode('utf-16-be'), b'\xfe\xffx', 'class A { }'.encode('utf-32'), b'x\0'):
+            self.refused(M['check_source'], 'a/Jenkinsfile', data)
+        M['check_source']('a/x.jar', b'x\0')
+        M['check_source']('a/A.groovy', 'def é = 1'.encode())
+
     def test_links(self):
         os.symlink('.', self.root + '/inside')
         M['check_tree'](self.root)
