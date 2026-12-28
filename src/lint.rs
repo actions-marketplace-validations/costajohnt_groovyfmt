@@ -942,6 +942,18 @@ mod tests {
             let bound = if max == 64_000 { 8 } else { 32 };
             crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, bound);
         }
+        // DeadCode climbs nothing, so 4 times the nesting is 4 times the work: jumps that are the
+        // last of their block, and jumps with code after them
+        for (what, unit, close) in [
+            ("last return", "if (a) {\nb()\n", "return 1\n}\n"),
+            ("dead return", "if (a) { return 1\n", "c()\n}\n"),
+        ] {
+            let run = |n: usize| {
+                let src = format!("{}{}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
         // EqualsOverloaded, which reads the superclass
         let run = |n: usize| {
             let class =
