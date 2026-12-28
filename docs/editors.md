@@ -32,7 +32,7 @@ In a repository with a `vars` directory, go to definition on a step's name opens
 
 Which file defines a step:
 
-- Only `.groovy` files directly in a `vars` directory do. The one in the nearest `vars` beside or above the calling file wins. If none of those has the step, every match in the project is an answer.
+- Only `.groovy` files directly in a `vars` directory do. The one in the nearest `vars` beside or above the calling file wins. If none of those has the step, every match in the project is an answer. If that file is a link out of the project, there is no answer.
 - The project is the nearest directory above the file with a `.git` or a groovyfmt config. Outside one there are no answers.
 - A file open in the editor counts as it is there, saved or not.
 
