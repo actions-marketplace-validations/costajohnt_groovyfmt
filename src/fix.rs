@@ -1451,8 +1451,18 @@ def d = ''
             ("ConfusingTernary", "y = !x ? 1 : f(", "2", ")"),
             ("TernaryCouldBeElvis", "x ? x : f(", "2", ")"),
             ("CouldBeElvis", "if (!x) { x = f {\n", "2", "} }\n"),
-            ("IfStatementCouldBeTernary", "f { if (x) { return 'a' } else { return 'b' }\n", "2", "}\n"),
-            ("IfStatementCouldBeTernary", "if (x) { return [f {\n", "2", "}] } else { return [] }\n"),
+            (
+                "IfStatementCouldBeTernary",
+                "f { if (x) { return 'a' } else { return 'b' }\n",
+                "2",
+                "}\n",
+            ),
+            (
+                "IfStatementCouldBeTernary",
+                "if (x) { return [f {\n",
+                "2",
+                "}] } else { return [] }\n",
+            ),
             ("UnnecessaryCast", "f([1, ", "2", "] as List)"),
         ];
         for (rule, open, inside, close) in shapes {
@@ -1461,7 +1471,9 @@ def d = ''
                 let src = format!("def f(x) {{\n{open}{inside}{close}\n}}\n");
                 let cx = Context::new(|_| None);
                 CHECKS.with(|c| c.set(0));
-                let fixed = fix(Path::new("A.groovy"), &src, None, &cx, |v, _| v.rule == rule);
+                let fixed = fix(Path::new("A.groovy"), &src, None, &cx, |v, _| {
+                    v.rule == rule
+                });
                 (fixed, CHECKS.with(|c| c.get()))
             };
             // so deep that the outer ones are longer than what a fix moves

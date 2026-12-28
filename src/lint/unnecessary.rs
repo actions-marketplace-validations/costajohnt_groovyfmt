@@ -417,15 +417,16 @@ fn def_in_variable(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if of_type.is_none() && !modified {
         return;
     }
-    // the grammar reads `String a` alone as two names, though Groovy does not
+    // the grammar reads `String a, b` as other than a declaration, though Groovy does not
     let mut c = n.walk();
-    let has_value = n.children_by_field_name("value", &mut c).next().is_some()
+    let one_or_value = !text(n, cx.src).contains(',')
+        || n.children_by_field_name("value", &mut c).next().is_some()
         || n.named_children(&mut c)
             .any(|d| d.child_by_field_name("value").is_some());
     let sure = modified
         || of_type.is_some_and(|t| {
             let plain = matches!(t.kind(), "type_identifier" | "qualified_type");
-            reads_as_type(cx.src, t) && (has_value || !plain)
+            reads_as_type(cx.src, t) && (one_or_value || !plain)
         });
     v.push(Violation {
         fix: sure.then(|| without(cx.src, w)),
@@ -1188,14 +1189,14 @@ pub(super) mod tests {
         fixes(
             "UnnecessaryDefInVariableDeclaration",
             &[(
-                "def final a = 1\nfinal def b = 2\ndef String c = 'x'\ndef List<String> d = []\ndef int[] e = f()\ndef java.util.Date g = { def h = 1 }()\ndef Map<A, B> i\ndef int j = 1, k\n",
-                "final a = 1\nfinal b = 2\nString c = 'x'\nList<String> d = []\nint[] e = f()\njava.util.Date g = { def h = 1 }()\nMap<A, B> i\nint j = 1, k\n",
+                "def final a = 1\nfinal def b = 2\ndef String c = 'x'\ndef List<String> d = []\ndef int[] e = f()\ndef java.util.Date g = { def h = 1 }()\ndef Map<A, B> i\ndef int j = 1, k\ndef String l\n",
+                "final a = 1\nfinal b = 2\nString c = 'x'\nList<String> d = []\nint[] e = f()\njava.util.Date g = { def h = 1 }()\nMap<A, B> i\nint j = 1, k\nString l\n",
             )],
         );
         // `foo x = 1` may be a call
         reports_only(
             "UnnecessaryDefInVariableDeclaration",
-            &["def foo x = 1\n", "def String x\n"],
+            &["def foo x = 1\n", "def String x, y\n"],
         );
         silent(
             "UnnecessaryDefInVariableDeclaration",

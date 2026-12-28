@@ -934,7 +934,11 @@ interface Post {
                 });
             };
             let time = crate::scaling::cost(&search, 0, 1);
-            assert!(time < parse * 20, "{}: {time:?}, a parse {parse:?}", re.text());
+            assert!(
+                time < parse * 20,
+                "{}: {time:?}, a parse {parse:?}",
+                re.text()
+            );
         }
     }
 
