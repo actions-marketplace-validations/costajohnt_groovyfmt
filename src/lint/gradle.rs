@@ -959,6 +959,14 @@ fn project_scope(src: &Source, n: Node) -> bool {
         })
 }
 
+/// Whether the call `n` is the name and block of a new task: `x { }` in `task x { }`.
+fn names_task(src: &Source, n: Node) -> bool {
+    src.parent(n)
+        .filter(|s| s.kind() == "command_chain")
+        .and_then(|s| s.child_by_field_name("receiver"))
+        .is_some_and(|t| text(t, src) == "task")
+}
+
 /// Whether the closure `cl` configures a task with no type (a `DefaultTask`): `task x { }`,
 /// `task x(dependsOn: y) { }`, `task('x') { }` or `tasks.register('x') { }`, not
 /// `task x(type: Jar) { }` or `tasks.register('x', Jar) { }`.
@@ -966,22 +974,7 @@ fn untyped_task(src: &Source, cl: Node) -> bool {
     let Some(p) = src.parent(cl) else {
         return false;
     };
-    let stmt = src
-        .parent(p)
-        .filter(|s| s.kind() == "expression_statement")
-        .unwrap_or(p);
-    // `task x { }` is two statements, `task` and `x { }`, on one line
-    let after_task = src.before(stmt).is_some_and(|t| {
-        text(t, src) == "task" && t.end_position().row == stmt.start_position().row
-    });
     match p.kind() {
-        "command_chain" => {
-            let mut c = p.walk();
-            after_task
-                && p.child_by_field_name("receiver")
-                    .is_some_and(|r| r.kind() == "identifier")
-                && p.children_by_field_name("argument", &mut c).eq([cl])
-        }
         "method_invocation" if p.child_by_field_name("closure") == Some(cl) => {
             let Some(f) = p.child_by_field_name("function") else {
                 return false;
@@ -1007,7 +1000,7 @@ fn untyped_task(src: &Source, cl: Node) -> bool {
             ) {
                 positional == 1
             } else {
-                after_task && positional == 0
+                positional == 0 && names_task(src, p)
             }
         }
         _ => false,
@@ -1406,8 +1399,7 @@ fn report_destination<'a>(src: &Source, n: Node<'a>) -> Option<(Node<'a>, String
     let p = src.parent(n)?;
     let mut owners = owners(n, src);
     let set = match n.kind() {
-        // `html.destination = f`, `xml.destination(f)`, and `xml.destination f`, which the
-        // grammar reads as two statements on one line
+        // `html.destination = f`, `xml.destination(f)` and `xml.destination f`
         "field_access" => {
             let o = text(n.child_by_field_name("object")?, src);
             let mut path = o.rsplit('.');
@@ -1415,12 +1407,12 @@ fn report_destination<'a>(src: &Source, n: Node<'a>) -> Option<(Node<'a>, String
                 && REPORTS.contains(&path.next()?)
                 && (path.next() == Some("reports")
                     || (!o.contains('.') && owners.next() == Some("reports")))
-                && (p.child_by_field_name("left") == Some(n)
-                    || p.child_by_field_name("function") == Some(n)
-                    || p.kind() == "expression_statement")
+                && ["left", "function", "receiver"]
+                    .iter()
+                    .any(|f| p.child_by_field_name(f) == Some(n))
         }
-        // `reports { html { destination = f } }`
-        "expression_statement" => {
+        // `reports { html { destination = f } }` or `destination f`
+        "expression_statement" | "command_chain" => {
             let name = match call(n, src) {
                 Some(c) if !c.args.is_empty() && c.body.is_none() => c.name,
                 _ => n
@@ -1734,9 +1726,9 @@ fn jcenter(src: &Source, n: Node, v: &mut Vec<Violation>) {
     });
 }
 
-/// `task hello << { ... }`. The grammar reads it as two statements, `task` and
-/// `hello << { ... }`, so this looks at the statement after a bare `task` on the same line;
-/// `task 'hello' << { }` is one command whose argument is the `<<`.
+/// `task hello << { ... }`, a command whose argument is the `<<`. With a comment after the
+/// name the grammar reads two statements, `task` and `hello/*x*/ << { ... }`, so this also
+/// looks at the statement after a bare `task` on the same line.
 fn left_shift(src: &Source, n: Node, v: &mut Vec<Violation>) {
     let e = if n.kind() == "command_chain" {
         n.child_by_field_name("argument")
@@ -1773,7 +1765,7 @@ fn left_shift(src: &Source, n: Node, v: &mut Vec<Violation>) {
         && src[op.end_byte()..body.start_byte()]
             .chars()
             .all(|ch| ch == ' ' || ch == '\t');
-    let fix = (n.kind() == "expression_statement" && named && plain).then(|| Edit {
+    let fix = (named && plain).then(|| Edit {
         range: n.start_byte()..body.end_byte(),
         with: format!(
             "{}{{ doLast {} }}",
@@ -1999,22 +1991,11 @@ fn property_scope(src: &Source, n: Node) -> Option<&'static [&'static str]> {
         return None;
     }
     let p = src.parent(n)?;
-    // `task x { }` reads as `task` and then `x { }`
-    let after_task = |stmt: Node| {
-        src.before(stmt).is_some_and(|t| {
-            t.kind() == "expression_statement"
-                && text(t, src) == "task"
-                && t.end_position().row == stmt.start_position().row
-        })
-    };
     let name = match p.kind() {
         "command_chain" => {
             let c = call(p, src)?;
             if c.body != Some(n) || !c.args.is_empty() {
                 return None;
-            }
-            if after_task(p) {
-                return Some(TASK_PROPERTIES);
             }
             c.name
         }
@@ -2028,7 +2009,7 @@ fn property_scope(src: &Source, n: Node) -> Option<&'static [&'static str]> {
                     && matches!(tail[0], "register" | "create" | "named"))
                 .then_some(TASK_PROPERTIES);
             }
-            if src.parent(p).is_some_and(after_task) || t == "task" {
+            if names_task(src, p) || t == "task" {
                 return Some(TASK_PROPERTIES);
             }
             if t == "project" {
@@ -2965,16 +2946,17 @@ idea {
 }
 idea.module.testSourceDirs += file('it')
 distributions { main { contents { from('bin') { fileMode = 0755 } } } }
+test { reports { junitXml { destination file('j') } } }
 ";
         wrapper("9.9.1");
         assert_eq!(
             lines(src),
             vec![
-                1, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15, 18, 19, 21, 22, 24, 25, 26, 29, 32, 33
+                1, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15, 18, 19, 21, 22, 24, 25, 26, 29, 32, 33, 34
             ]
         );
         wrapper("9.0.0");
-        assert_eq!(lines(src).len(), 21);
+        assert_eq!(lines(src).len(), 22);
         // under Gradle 8, or with no wrapper, quiet: they work there
         wrapper("8.14.4");
         assert_eq!(lines(src), Vec::<usize>::new());
@@ -2992,6 +2974,7 @@ tasks.named('compileJava') { targetCompatibility = 17 }
 compileJava { sourceCompatibility = 17 }
 jacocoTestReport { reports { html.outputLocation = file('h'); xml.required = true } }
 println jacocoTestReport.reports.xml.destination
+jacocoTestReport { reports { html.destination } }
 publication.destination = file('x')
 html.destination = file('x')
 ospackage { fileMode = 0644 }

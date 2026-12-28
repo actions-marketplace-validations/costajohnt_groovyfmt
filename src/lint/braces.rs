@@ -524,7 +524,7 @@ fn braces(lines: &Lines, before: Node, body: Node, otherwise: bool) -> Option<Ed
     let ends = |r: &str| r.is_empty() || r.starts_with('\n') || r.starts_with("//");
     let is_else = |r: &str| otherwise && r.starts_with("else");
     let mut end = body.end_byte();
-    // the grammar reads some commands, `println x`, as two statements
+    // the grammar reads some commands, `a b c d`, as several statements
     while !ends(rest(end)) && !is_else(rest(end)) && !rest(end).starts_with([';', '}']) {
         if rest(end).starts_with("/*") {
             return None;
