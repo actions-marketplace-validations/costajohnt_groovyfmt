@@ -31,7 +31,7 @@ groovyfmt [OPTIONS] [PATH]...
 | `--config <file>` | use this config for every file ([configuration](configuration.md)) |
 | `--indent <n>` | override the indent of whichever config applies |
 | `--stdin-filepath <path>` | with `--stdin`, find the config as if formatting this path ([editors](editors.md#formatting-through-stdin)) |
-| `--output-format text\|github\|json\|sarif` | see [output formats](output-formats.md) |
+| `--output-format text\|github\|json\|sarif\|checkstyle\|gitlab\|html` | see [output formats](output-formats.md) |
 | `--strict` | list skipped files and exit 1 if there are any or no Groovy file was found, with `--check`, `--lint` or in place |
 | `--force` | read every file named on the command line as Groovy, whatever its name |
 | `--diff` | with `--check` or `--lint --fix`, print a diff and write nothing ([below](#diffs)) |
