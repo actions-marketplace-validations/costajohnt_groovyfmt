@@ -611,13 +611,24 @@ fn explain(name: &str, cfg: &Config) -> i32 {
     } else {
         "Not fixed automatically."
     };
+    let own = lint::options::own(r.name);
+    let options = if own.is_empty() {
+        String::new()
+    } else {
+        let list = own.iter().map(|o| format!("    {}: {}\n", o.name, o.about));
+        format!("Options:\n{}\n", list.collect::<String>())
+    };
+    let set = match cfg.options.shown(r.name) {
+        Some(set) => format!("Its options here:\n    {} = {set}\n\n", r.name),
+        None => String::new(),
+    };
     let (other, setting) = if cfg.rule_enabled(r.name) {
         ("Turn it off", "false")
     } else {
         ("Turn it on", "true")
     };
     print_raw(&format!(
-        "{name}: {description}\n\nOn by default: {d}. Here: {here}. {fix}\n\nWhy: {why}\n\nFlagged:\n{bad}\n\nInstead:\n{good}\n\n{other} in .groovyfmt.toml:\n    [lint]\n    {name} = {setting}\n",
+        "{name}: {description}\n\nOn by default: {d}. Here: {here}. {fix}\n\nWhy: {why}\n\nFlagged:\n{bad}\n\nInstead:\n{good}\n\n{options}{set}{other} in .groovyfmt.toml:\n    [lint]\n    {name} = {setting}\n",
         name = r.name,
         description = r.description,
         d = if r.default { "yes" } else { "no" },
@@ -657,7 +668,12 @@ fn rules(cfg: &Config) -> i32 {
         } else {
             format!(" [{}]", notes.join(", "))
         };
-        say(&format!("{on}  {:<22} {}{notes}", r.name, r.description));
+        let options = cfg.options.shown(r.name);
+        let options = options.map_or(String::new(), |o| format!(" {o}"));
+        say(&format!(
+            "{on}  {:<22} {}{options}{notes}",
+            r.name, r.description
+        ));
     }
     0
 }
@@ -948,7 +964,8 @@ fn lint_files(
                 .iter()
                 .any(|v| v.fix.is_some() && wanted(v, &src));
             let fixed = if any {
-                fix::fix(p, &src, compile, &projects.gradle_context(), wanted)
+                let cx = projects.gradle_context().with_options(&cfg.options);
+                fix::fix(p, &src, compile, &cx, wanted)
             } else {
                 Fix::Nothing
             };

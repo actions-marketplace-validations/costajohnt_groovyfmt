@@ -3,6 +3,7 @@
 //! imports and GStrings other modules and `--fix` share.
 
 use super::ast::Lazy;
+use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, unused};
 use crate::text;
 use std::collections::{HashMap, HashSet};
@@ -158,6 +159,15 @@ pub(super) const RULES: &[Rule] = &[
     },
 ];
 
+pub(super) const OPTIONS: &[RuleOptions] = &[RuleOptions {
+    rule: "EmptyCatchBlock",
+    options: &[Opt {
+        name: "ignoreRegex",
+        default: Preset::Regex("ignore|ignored"),
+        about: "leave out a catch whose parameter's whole name matches",
+    }],
+}];
+
 /// The kinds `node` has something to do for, the ones `kept_semicolons` reads included, and
 /// `class_declaration`, for the Spock rules.
 pub(super) fn looks_at(kind: &str) -> bool {
@@ -183,6 +193,7 @@ pub(super) fn looks_at(kind: &str) -> bool {
 /// This module's rules on node `n`, whose kind is `kind`, in `lint_with`'s preorder walk:
 /// `rest` is the nodes after it.
 /// `kept` is the `;`s found so far that must stay (`kept_semicolons`).
+#[allow(clippy::too_many_arguments)] // the walk's state
 pub(super) fn node(
     src: &str,
     tree: &Lazy,
@@ -190,13 +201,14 @@ pub(super) fn node(
     n: Node,
     rest: &[Node],
     kept: &mut HashSet<usize>,
+    options: &Options,
     v: &mut Vec<Violation>,
 ) {
     kept_semicolons(src, kind, n, kept);
     match kind {
         "string_literal" => unnecessary_gstring(src, n, v),
         ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(n, rest, v),
-        "catch_clause" => empty_catch(src, n, v),
+        "catch_clause" => empty_catch(src, n, options, v),
         "if_statement" => if_statement(n, v),
         "while_statement" if !condition_works(n) => {
             empty_body(
@@ -697,18 +709,18 @@ fn calls_by_name(src: &str, b: Node) -> bool {
 }
 
 /// EmptyCatchBlock, with CodeNarc's default exemption for `ignore` / `ignored` parameter names.
-fn empty_catch(src: &str, n: Node, v: &mut Vec<Violation>) {
+fn empty_catch(src: &str, n: Node, options: &Options, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
     };
+    if body.named_child_count() > 0 {
+        return;
+    }
     let param = n
         .child_by_field_name("parameter")
-        .map_or("", |p| text(p, src));
-    let ignored = param
-        .split_whitespace()
-        .last()
-        .is_some_and(|w| w == "ignore" || w == "ignored");
-    if body.named_child_count() == 0 && !ignored {
+        .and_then(|p| text(p, src).split_whitespace().last());
+    let ignored = options.regex("EmptyCatchBlock", "ignoreRegex");
+    if !param.is_some_and(|p| ignored.is_some_and(|re| re.matches(p))) {
         v.push(at(n, "EmptyCatchBlock", "The catch block is empty".into()));
     }
 }

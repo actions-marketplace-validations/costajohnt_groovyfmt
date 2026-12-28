@@ -18,12 +18,14 @@
 //! UnnecessaryGString = true
 //! UnusedImport = false
 //! DeadCode = "error"          # on, with a severity: "error", "warning" (true) or "info"
+//! UnusedVariable = { ignoreVariableNames = "tmp*", severity = "info" } # with its options
 //! extends = ["recommended", "gradle"] # start from these presets instead of the defaults
 //! fail_on = "warning"         # exit 1 only from this severity up, or "none" (default: "info")
 //! gradle_compile_replacement = "implementation" # or "api": lets --fix replace `compile`
 //! ```
 
 use crate::format::Style;
+use crate::lint::options::Options;
 use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -67,6 +69,8 @@ pub struct Config {
     /// Explicit rule settings from the file; rules not listed are as `extends` says.
     /// `None` is off.
     pub rules: BTreeMap<String, Option<Severity>>,
+    /// What the file tells the rules besides that.
+    pub options: Options,
     /// The presets a rule not in `rules` is on in, if the file names any; without the key,
     /// `recommended`.
     pub extends: Option<Vec<String>>,
@@ -216,7 +220,7 @@ impl Config {
                             )?);
                             continue;
                         }
-                        if !RULES.iter().any(|r| r.name == rule) {
+                        let Some(known) = RULES.iter().find(|r| r.name == rule) else {
                             let names = RULES.iter().map(|r| r.name).chain([
                                 "gradle_compile_replacement",
                                 "fail_on",
@@ -236,15 +240,28 @@ impl Config {
                             }
                             ignored.push(rule.clone());
                             continue;
-                        }
+                        };
                         let state = match on {
+                            toml::Value::Table(options) => {
+                                let mut severity = Some(Severity::Warning);
+                                for (name, to) in options {
+                                    if name == "severity" {
+                                        severity = to.as_str().and_then(Severity::parse);
+                                    } else {
+                                        cfg.options.set(known, name, to)?;
+                                    }
+                                }
+                                Some(Some(severity.ok_or_else(|| {
+                                    format!("`lint.{rule}.severity` must be \"error\", \"warning\" or \"info\"")
+                                })?))
+                            }
                             toml::Value::Boolean(on) => Some(on.then_some(Severity::Warning)),
                             toml::Value::String(s) => Severity::parse(s).map(Some),
                             _ => None,
                         };
                         let Some(state) = state else {
                             return Err(format!(
-                                "`lint.{rule}` must be true, false, \"error\", \"warning\" or \"info\""
+                                "`lint.{rule}` must be true, false, \"error\", \"warning\", \"info\" or a table of options"
                             ));
                         };
                         cfg.rules.insert(rule.clone(), state);
@@ -717,6 +734,84 @@ mod tests {
                 .contains("did you mean `fail_on`?")
         );
         assert!(Severity::Info < Severity::Warning && Severity::Warning < Severity::Error);
+    }
+
+    #[test]
+    fn a_rule_can_have_options() {
+        let c = Config::parse(
+            r#"
+[lint]
+UnusedVariable = { ignoreVariableNames = "tmp*, x" }
+CatchException = { doNotApplyToClassNames = "*Spec", severity = "error" }
+DeadCode = {}
+[lint.EmptyCatchBlock]
+ignoreRegex = 'expected\w*'
+severity = "info"
+"#,
+        )
+        .unwrap();
+        for (rule, want) in [
+            ("UnusedVariable", Severity::Warning),
+            // off by default: a table turns it on, as a severity does
+            ("CatchException", Severity::Error),
+            ("DeadCode", Severity::Warning),
+            ("EmptyCatchBlock", Severity::Info),
+        ] {
+            assert_eq!(c.severity(rule), Some(want), "{rule}");
+        }
+        let o = &c.options;
+        assert!(o.names("UnusedVariable", "ignoreVariableNames", "tmpA"));
+        let re = o.regex("EmptyCatchBlock", "ignoreRegex").unwrap();
+        assert!(re.matches("expectedHere") && !re.matches("ignored"));
+        assert_eq!(
+            o.shown("EmptyCatchBlock").unwrap(),
+            r"{ ignoreRegex = 'expected\w*' }"
+        );
+        for (rule, table, why) in [
+            (
+                "DeadCode",
+                "{ maxLines = 1 }",
+                "`lint.DeadCode` has no option `maxLines` (known: severity, and for every rule applyToFileNames,",
+            ),
+            (
+                "UnusedVariable",
+                "{ ignoreRegex = \"a\" }",
+                "`lint.UnusedVariable` has no option `ignoreRegex` (known: severity, ignoreVariableNames, and",
+            ),
+            (
+                "UnusedVariable",
+                "{ ignoreVariableNames = 1 }",
+                "`lint.UnusedVariable.ignoreVariableNames` must be a string of names",
+            ),
+            (
+                "EmptyCatchBlock",
+                "{ ignoreRegex = true }",
+                "`lint.EmptyCatchBlock.ignoreRegex` must be a string that holds a regular expression",
+            ),
+            (
+                "EmptyCatchBlock",
+                "{ ignoreRegex = \"(a\" }",
+                "`lint.EmptyCatchBlock.ignoreRegex`: ",
+            ),
+            (
+                "EmptyCatchBlock",
+                "{ ignoreRegex = \"(?=a)\" }",
+                "`lint.EmptyCatchBlock.ignoreRegex`: lookahead and lookbehind",
+            ),
+            (
+                "DeadCode",
+                "{ severity = true }",
+                "`lint.DeadCode.severity` must be \"error\", \"warning\" or \"info\"",
+            ),
+            (
+                "DeadCode",
+                "{ violationMessage = [] }",
+                "`lint.DeadCode.violationMessage` must be a string",
+            ),
+        ] {
+            let e = Config::parse(&format!("[lint]\n{rule} = {table}")).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     #[test]

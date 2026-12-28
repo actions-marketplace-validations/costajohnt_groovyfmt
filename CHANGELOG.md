@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A lint rule can have options, with CodeNarc's names: `UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }`. Every rule takes `applyToFileNames`, `applyToFilesMatching`, `applyToClassNames`, the three `doNotApplyTo...` ones and `violationMessage`; EmptyCatchBlock, UnusedPrivateField, UnusedVariable, UnusedMethodParameter, UnusedPrivateMethodParameter and BuilderMethodWithSideEffects have some of their own. `--explain` and `--rules` show them, and `--import-codenarc` carries the properties over from every format it reads. Regular expressions are Java's, less what can't be matched in linear time; a config with one that isn't supported is an error that says why.
+
+### Fixed
+
+- `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
+
 ## 0.33.0 (2026-12-28)
 
 `--lint` has 188 rules, 96 of them new, and 17 of the new ones are on by default. A run that passed with 0.32.1 can fail with this version if one of them reports something. In 23,981 files of seven open source projects they make 15 reports, in 9 files. Turn a rule off with `RuleName = false` in `[lint]`, or accept what is there with `--write-baseline`. The 17 are DoubleCheckedLocking, EnumCustomSerializationIgnored, GroovyLangImmutable, InconsistentPropertyLocking, InconsistentPropertySynchronization, JUnitLostTest, ParameterAssignmentInFilterClosure, SerialPersistentFields, SerialVersionUID, StaticDateFormatField, StaticSimpleDateFormatField, SynchronizedOnBoxedPrimitive, SynchronizedOnReentrantLock, SynchronizedOnString, UnnecessaryCollectionCall, UnusedArray and WaitOutsideOfWhileLoop.
