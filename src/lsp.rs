@@ -2,10 +2,12 @@
 //! It formats, range-formats, publishes parse errors and lint violations, and offers the
 //! `--lint --fix` fixes as code actions, each exactly as the CLI would for the same text and
 //! file path (`--stdin --stdin-filepath`, `--lines`, `--lint`, `--syntax`, `--lint --fix`).
+//! It also finds the definition of a Jenkins shared library step (`nav`).
 //!
 //! JSON-RPC 2.0 with `Content-Length` framing, one message at a time; logs go to stderr. The
 //! document text comes only from the client; the file path in its `file:` URI is used only to
-//! find the config and to pick the Jenkins, Gradle and Spock rules. Nothing is written to
+//! find the config, to pick the Jenkins, Gradle and Spock rules, and to find the other files of
+//! its project, which are read for the rules and definitions that need them. Nothing is written to
 //! disk and nothing is run. The config is looked up afresh for every request and every
 //! diagnostics run, so an edited `.groovyfmt.toml` applies from the next one.
 
@@ -16,11 +18,12 @@ use crate::fix::{self, Fix};
 use crate::format::{Outcome, format};
 use crate::json::{self, Value};
 use crate::report::string as js;
-use crate::{MAX_FILE_BYTES, lint, syntax};
+use crate::{MAX_FILE_BYTES, lint, nav, syntax};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 
@@ -160,6 +163,25 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
             s.len() >= 3 && s.as_bytes()[2] == b':' && s.as_bytes()[1].is_ascii_alphabetic();
         Some(PathBuf::from(if drive { &s[1..] } else { &s[..] }))
     }
+}
+
+/// The `file:` URI of an absolute path, which `uri_path` reads back.
+fn path_uri(path: &Path) -> String {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    #[cfg(not(unix))]
+    let path = format!("/{}", path.to_string_lossy().replace('\\', "/"));
+    #[cfg(not(unix))]
+    let bytes = path.as_bytes();
+    let mut out = String::from("file://");
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Positions in one text, between byte offsets, groovyfmt's (line, column) (1-based, lines
@@ -705,6 +727,61 @@ impl Server {
         Ok(format!("{{{}}}", parts.join(",")))
     }
 
+    /// `textDocument/definition`: where the shared library step, or the method of one, under the
+    /// cursor is defined, as a list of Locations; `null` when it isn't one.
+    fn definition(&self, params: &Value) -> Reply {
+        let uri = params.get("textDocument").get("uri").str().unwrap_or("");
+        let doc = match self.docs.get(uri) {
+            Some(d) if d.text.len() as u64 <= MAX_FILE_BYTES => d,
+            _ => return Ok("null".into()),
+        };
+        let Some(at) = Lines::new(&doc.text, self.utf8).offset_of(params.get("position")) else {
+            return Err((INVALID_PARAMS, "bad position".into()));
+        };
+        let Some(target) = nav::target(&doc.path, &doc.text, at) else {
+            return Ok("null".into());
+        };
+        let open: Vec<&Path> = self.docs.values().map(|d| d.path.as_path()).collect();
+        let files = self
+            .projects
+            .step_files(&doc.path, &target.step, &open)
+            .unwrap_or_else(|e| {
+                log(&e);
+                Vec::new()
+            });
+        let mut out = Vec::new();
+        for f in &files {
+            let (uri, text) = self.text_of(f);
+            let mut spans = nav::methods(&text, target.method.as_deref().unwrap_or("call"));
+            if spans.is_empty() && target.method.is_none() {
+                spans.push(0..0);
+            }
+            let lines = Lines::new(&text, self.utf8);
+            out.extend(spans.iter().map(|s| {
+                format!(
+                    "{{\"uri\":{},\"range\":{}}}",
+                    js(&uri),
+                    lines.range(s.start, s.end)
+                )
+            }));
+        }
+        Ok(if out.is_empty() {
+            "null".into()
+        } else {
+            format!("[{}]", out.join(","))
+        })
+    }
+
+    /// The URI and text of a project's file, the client's if it has the file open; no text for
+    /// one that can't be read.
+    fn text_of(&self, path: &Path) -> (String, Cow<'_, str>) {
+        if let Some((uri, doc)) = self.docs.iter().find(|(_, d)| d.path == path) {
+            return (uri.clone(), Cow::Borrowed(&doc.text));
+        }
+        let text = crate::fileio::read(path).ok().and_then(Result::ok);
+        (path_uri(path), Cow::Owned(text.unwrap_or_default()))
+    }
+
     /// `quiet`: a newer change of the document is waiting, whose diagnostics replace this
     /// one's, so they aren't worked out.
     fn open(&mut self, uri: &str, text: String, version: &Value, quiet: bool) {
@@ -751,7 +828,7 @@ impl Server {
             ""
         };
         Ok(format!(
-            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
+            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"definitionProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
             if self.utf8 { "utf-8" } else { "utf-16" },
             env!("CARGO_PKG_VERSION")
         ))
@@ -778,6 +855,7 @@ impl Server {
             }
             "textDocument/formatting" => self.formatting(params, false),
             "textDocument/rangeFormatting" => self.formatting(params, true),
+            "textDocument/definition" => self.definition(params),
             "textDocument/codeAction" => self.code_actions(params),
             "codeAction/resolve" => self.resolve(params),
             // for the test of what a panic does, in builds with debug assertions only

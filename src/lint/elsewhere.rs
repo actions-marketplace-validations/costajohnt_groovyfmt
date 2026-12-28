@@ -51,9 +51,14 @@ pub struct Projects {
     /// Each project's files' own classes, with each file's `Stamp` when read. Kept by `clear`,
     /// so after a save only the files that changed are parsed again.
     parsed: Mutex<HashMap<PathBuf, Arc<Parsed>>>,
+    /// Each project's shared library steps (`jenkins::library_step`); `None` past the walk's
+    /// caps
+    steps: Mutex<HashMap<PathBuf, Arc<OnceLock<Steps>>>>,
     /// Each directory's Gradle wrapper version and `.gradle` scripts
     gradle: super::gradle::Cache,
 }
+
+type Steps = Option<Vec<PathBuf>>;
 
 type Parsed = HashMap<PathBuf, (Stamp, Arc<Classes>)>;
 
@@ -108,6 +113,7 @@ impl Projects {
             cache: Mutex::default(),
             classes: Mutex::default(),
             parsed: Mutex::default(),
+            steps: Mutex::default(),
             gradle: Default::default(),
         }
     }
@@ -119,7 +125,65 @@ impl Projects {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.gradle.clear();
+    }
+
+    /// The files that define the shared library step `name` for the file at `path`: the one in
+    /// the nearest `vars` directory beside or above it, else every one in the project. `open`
+    /// are files that count as there whether or not they are on disk. An error if the project
+    /// is too large to search.
+    pub fn step_files(
+        &self,
+        path: &Path,
+        name: &str,
+        open: &[&Path],
+    ) -> Result<Vec<PathBuf>, String> {
+        let file = config::normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        let Some(root) = root_of(&file) else {
+            return Ok(Vec::new());
+        };
+        let script = format!("{name}.groovy");
+        for d in file
+            .ancestors()
+            .skip(1)
+            .take_while(|d| d.starts_with(&root))
+        {
+            let f = d.join("vars").join(&script);
+            // by listing the directory, since `is_file` takes a name in another case on macOS
+            // and Windows
+            let listed = || {
+                let entries = std::fs::read_dir(d.join("vars")).into_iter().flatten();
+                entries.flatten().any(|e| e.file_name() == *script) && f.is_file()
+            };
+            if open.contains(&&*f) || listed() {
+                return Ok(vec![f]);
+            }
+        }
+        let cell = cell(&self.steps, &root);
+        let steps = cell.get_or_init(|| {
+            let mut res = Resolver::new(self.fixed.clone(), None);
+            let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
+            walk(&root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
+            files.retain(|f| super::jenkins::library_step(f));
+            (!capped).then_some(files)
+        });
+        let Some(steps) = steps else {
+            return Err(format!(
+                "{} is too large to search for steps",
+                root.display()
+            ));
+        };
+        let mut found: Vec<PathBuf> = open
+            .iter()
+            .filter(|f| f.starts_with(&root) && super::jenkins::library_step(f))
+            .map(|f| f.to_path_buf())
+            .chain(steps.iter().cloned())
+            .filter(|f| f.file_name().is_some_and(|n| n == &*script))
+            .collect();
+        found.sort();
+        found.dedup();
+        Ok(found)
     }
 
     /// For SpockUnassertedCondition and the other Spock rules (see `spock::class`): whether

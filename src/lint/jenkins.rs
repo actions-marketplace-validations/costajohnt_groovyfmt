@@ -324,7 +324,7 @@ fn step_pipelines(src: &str, n: Node, depth: usize, v: &mut Vec<Violation>) {
 
 /// A shared library's global step, `vars/<name>.groovy`, whose `call` method Jenkins runs
 /// when a Jenkinsfile names the step. Only files directly in `vars` are steps.
-fn library_step(path: &Path) -> bool {
+pub(super) fn library_step(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "groovy")
         && std::path::absolute(path).is_ok_and(|p| {
             p.parent()

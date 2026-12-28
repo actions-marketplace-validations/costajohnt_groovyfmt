@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `groovyfmt --lsp` goes to the definition of a Jenkins shared library step: from `deployApp(...)` to the `call` methods of `vars/deployApp.groovy`, and from `rollback` in `deployApp.rollback()` to that method. ([#346](https://github.com/costajohnt/groovyfmt/issues/346))
+
 ### Fixed
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
