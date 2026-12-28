@@ -158,7 +158,7 @@ mod tests {
         lint(src)
             .expect("parses")
             .into_iter()
-            .filter(|v| v.rule != "UnusedImport")
+            .filter(|v| v.rule != "UnusedImport" && !crate::lint::themes::themed(v.rule))
             .map(|v| (v.rule, v.line, v.fix.is_some()))
             .collect()
     }

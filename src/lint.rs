@@ -99,6 +99,11 @@ const PARTS: &[&[Rule]] = &[
     gradle::RULES,
     spock::RULES,
     basic::LATE_RULES,
+    exceptions::RULES,
+    concurrency::RULES,
+    security::RULES,
+    serialization::RULES,
+    logging::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -144,13 +149,19 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
 
 pub(crate) mod ast;
 mod basic;
+mod concurrency;
 mod elsewhere;
+mod exceptions;
 mod general;
 mod gradle;
 mod imports;
 mod jenkins;
+mod logging;
+mod security;
+mod serialization;
 mod spock;
 mod suppress;
+mod themes;
 mod unused;
 
 pub use elsewhere::{Context, Projects};
@@ -260,10 +271,14 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if tree.root_node().has_error() {
         return Err("parse error");
     }
-    let mut nodes = Vec::new();
+    // every node in preorder, and what `kinds` says of each
+    let (mut nodes, mut about) = (Vec::new(), Vec::new());
+    let table = kinds();
     let mut deepest = 0;
     crate::preorder_depth(tree.root_node(), |n, depth| {
         nodes.push(n);
+        let kind = table.get(usize::from(n.kind_id()));
+        about.push(kind.copied().unwrap_or(("", 0)));
         deepest = deepest.max(depth);
         true
     });
@@ -273,24 +288,23 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let mut v = Vec::new();
     // this file's classes, for the Spock rules, read the first time a class needs them
     let local = std::cell::OnceCell::new();
-    general::imports(src, &tree, &mut v);
+    general::imports(src, &nodes, &about, &mut v);
     jenkins::check(path, src, tree.root_node(), &mut v);
     gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
-    let table = kinds();
-    let mut by_module: [Vec<Node>; 6] = Default::default();
-    for (i, &n) in nodes.iter().enumerate() {
-        let (kind, m) = table
-            .get(usize::from(n.kind_id()))
-            .copied()
-            .unwrap_or(("", 0));
-        if m != 0 {
-            for (j, list) in by_module.iter_mut().enumerate() {
-                if m & (1 << j) != 0 {
-                    list.push(n);
-                }
+    let mut by_module: [Vec<Node>; 7] = Default::default();
+    for (i, (&n, &(kind, m))) in nodes.iter().zip(&about).enumerate() {
+        if m == 0 {
+            continue;
+        }
+        for (j, list) in by_module.iter_mut().enumerate() {
+            if m & (1 << j) != 0 {
+                list.push(n);
             }
+        }
+        if m & GENERAL == 0 {
+            continue;
         }
         general::node(
             src,
@@ -311,11 +325,13 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         name_leaves,
         dynamic,
         directives,
+        themed,
     ] = by_module;
     basic::check(src, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(src, &unused_nodes, &name_leaves, &dynamic, &mut v);
     imports::check(path, src, &import_nodes, &mut v);
+    themes::check(path, src, &themed, &mut v);
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
@@ -355,14 +371,22 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     Ok(v)
 }
 
+/// A kind's name, and its bits (`kinds`).
+type Kind = (&'static str, u16);
+
+/// The bit of the kinds `general::node` looks at, and of comments.
+const GENERAL: u16 = 1 << 7;
+const COMMENT: u16 = 1 << 8;
+
 /// By node kind id: the kind's name, and a bit for each list in [basic, unused, imports,
-/// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it. Looking the
-/// name up here costs one call into tree-sitter per node instead of two, and each module
-/// sees only its own nodes: a pass over every node per module cost 25% of `--lint`.
-fn kinds() -> &'static [(&'static str, u8)] {
+/// unused's name leaves, unused's dynamic member access, suppressions, the themed rules] whose
+/// kinds include it, then `GENERAL` and `COMMENT`. Looking the name up here costs one call into
+/// tree-sitter per node instead of two, and each module sees only its own nodes: a pass over
+/// every node per module cost 25% of `--lint`.
+fn kinds() -> &'static [Kind] {
     // the names borrow from the language, so it lives as long as the table
     static LANGUAGE: std::sync::OnceLock<tree_sitter::Language> = std::sync::OnceLock::new();
-    static TABLE: std::sync::OnceLock<Vec<(&'static str, u8)>> = std::sync::OnceLock::new();
+    static TABLE: std::sync::OnceLock<Vec<Kind>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let lang = LANGUAGE.get_or_init(|| crate::GROOVY.into());
         let modules = [
@@ -372,6 +396,7 @@ fn kinds() -> &'static [(&'static str, u8)] {
             unused::LEAVES,
             unused::DYNAMIC,
             suppress::KINDS,
+            themes::KINDS,
         ];
         (0..lang.node_kind_count())
             .map(|id| {
@@ -383,7 +408,9 @@ fn kinds() -> &'static [(&'static str, u8)] {
                     .enumerate()
                     .filter(|(_, ks)| named && ks.contains(&kind))
                     .fold(0, |m, (i, _)| m | 1 << i);
-                (kind, bits)
+                let general = if general::looks_at(kind) { GENERAL } else { 0 };
+                let comment = if kind.contains("comment") { COMMENT } else { 0 };
+                (kind, bits | general | comment)
             })
             .collect()
     })
@@ -433,6 +460,7 @@ mod tests {
         lint(src)
             .expect("parses")
             .into_iter()
+            .filter(|v| !themes::themed(v.rule))
             .map(|v| (v.rule, v.line))
             .collect()
     }
@@ -900,6 +928,10 @@ mod tests {
                     .map(|v| v.rule),
             );
         }
+        for r in themes::PARTS.iter().copied().flatten() {
+            let vs = lint_file(Path::new("Example.groovy"), r.bad).expect("parses");
+            emitted.extend(vs.iter().map(|v| v.rule));
+        }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
         assert_eq!(emitted, all);
     }
@@ -1123,6 +1155,7 @@ mod tests {
             let path = match &r.name[..r.name.len().min(6)] {
                 "Jenkin" => "Jenkinsfile",
                 "Gradle" => "build.gradle",
+                _ if themes::NOT_IN_TESTS.contains(&r.name) => "Example.groovy",
                 _ => "MathSpec.groovy",
             };
             let fired = |src: &str| {
