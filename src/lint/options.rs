@@ -655,6 +655,7 @@ impl Look<'_> {
             fix: None,
             span: from..from,
             owner: None,
+            method_line: None,
         });
     }
 }

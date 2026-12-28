@@ -1210,6 +1210,8 @@ mod tests {
 
     #[test]
     fn suppressed_violations_are_not_fixed() {
+        let src = "// groovylint-disable-next-line\nimport a.B\nx = 1; // groovylint-disable-line unnecessary.UnnecessarySemicolon\n";
+        assert_eq!(fixed(src), Fix::Nothing);
         let src = "// groovyfmt-ignore UnusedImport\nimport a.B\nx = 1; // groovyfmt-ignore\n@SuppressWarnings('UnnecessarySemicolon')\ndef f() { g(); \n}\nimport c.D\n";
         assert_eq!(
             text(src),
