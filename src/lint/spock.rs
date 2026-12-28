@@ -676,6 +676,7 @@ fn cells(e: Node, src: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use crate::lint::lint;
+    use crate::lint::themes::tests::unthemed;
 
     fn rules(body: &str) -> Vec<(&'static str, usize)> {
         let src = format!("class S extends Specification {{\n  def \"f\"() {{\n{body}\n  }}\n}}\n");
@@ -737,10 +738,10 @@ mod tests {
         // not a spec: Gradle's JUnit tests use labels as comments
         let src =
             "class T extends AbstractIntegrationTest {\n  void t() {\n    then:\n    x\n  }\n}\n";
-        assert_eq!(lint(src).unwrap(), vec![]);
+        assert_eq!(unthemed(src), vec![]);
         // fixture methods ignore labels; a base spec counts as a spec
         let src = "class T extends BaseSpec {\n  def setup() {\n    then:\n    x\n  }\n  def \"cleanup\"() {\n    when:\n    x\n  }\n  def f() {\n    when:\n    x\n  }\n}\n";
-        let v: Vec<_> = lint(src).unwrap().into_iter().map(|v| v.line).collect();
+        let v: Vec<_> = unthemed(src).into_iter().map(|v| v.line).collect();
         assert_eq!(v, vec![11]);
     }
 
@@ -810,7 +811,12 @@ mod tests {
                     verdict
                 }),
             );
-            let got: Vec<_> = vs.unwrap().into_iter().map(|v| v.line).collect();
+            let got: Vec<_> = vs
+                .unwrap()
+                .into_iter()
+                .filter(|v| v.rule.starts_with("Spock"))
+                .map(|v| v.line)
+                .collect();
             assert_eq!(got, want, "{verdict:?}");
         }
     }
@@ -1017,10 +1023,10 @@ mod tests {
     #[test]
     fn verify_helpers_are_not_reported() {
         let src = "class S extends Specification {\n  @Verify\n  void check(x) {\n    if (c) {\n      x == 2\n    }\n    [x].each { it == 2 }\n  }\n  @VerifyAll\n  void all(x) {\n    if (c) { x == 2 }\n  }\n}\n";
-        assert_eq!(lint(src).unwrap(), vec![]);
+        assert_eq!(unthemed(src), vec![]);
         // and a class that is not a spec
         let src = "class T {\n  void t() {\n    when:\n    f()\n    then:\n    if (c) {\n      x == 2\n    }\n  }\n}\n";
-        assert_eq!(lint(src).unwrap(), vec![]);
+        assert_eq!(unthemed(src), vec![]);
     }
 
     #[test]

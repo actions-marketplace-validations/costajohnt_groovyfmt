@@ -622,13 +622,18 @@ fn explain(name: &str, cfg: &Config) -> i32 {
         Some(set) => format!("Its options here:\n    {} = {set}\n\n", r.name),
         None => String::new(),
     };
+    let example = lint::options::example(r.name);
     let (other, setting) = if cfg.rule_enabled(r.name) {
         ("Turn it off", "false")
     } else {
-        ("Turn it on", "true")
+        ("Turn it on", example.unwrap_or("true"))
+    };
+    let with = match example {
+        Some(to) => format!(" with {} = {to}", r.name),
+        None => String::new(),
     };
     print_raw(&format!(
-        "{name}: {description}\n\nOn by default: {d}. Here: {here}. {fix}\n\nWhy: {why}\n\nFlagged:\n{bad}\n\nInstead:\n{good}\n\n{options}{set}{other} in .groovyfmt.toml:\n    [lint]\n    {name} = {setting}\n",
+        "{name}: {description}\n\nOn by default: {d}. Here: {here}. {fix}\n\nWhy: {why}\n\nFlagged{with}:\n{bad}\n\nInstead:\n{good}\n\n{options}{set}{other} in .groovyfmt.toml:\n    [lint]\n    {name} = {setting}\n",
         name = r.name,
         description = r.description,
         d = if r.default { "yes" } else { "no" },

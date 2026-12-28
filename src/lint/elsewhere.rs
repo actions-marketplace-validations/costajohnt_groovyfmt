@@ -184,6 +184,12 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// The same with options alone, all themed rules still on.
+    #[cfg(test)]
+    pub fn with_options(self, options: &'a Options) -> Context<'a> {
+        Context { options, ..self }
+    }
+
     /// Whether `rule` is one the config has off, and that is only worked out when it is on.
     pub(crate) fn is_off(&self, rule: &str) -> bool {
         self.themes.is_off(rule)
