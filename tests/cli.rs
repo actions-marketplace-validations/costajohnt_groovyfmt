@@ -5530,8 +5530,9 @@ fn rules_with_several_settings() {
     };
     assert!(line(" LineLength ").contains("{ length = 40, "), "{rules}");
     assert!(
-        line(" IllegalRegex ")
-            .ends_with(" [{ regex = '\\bprintln\\b' }, { regex = \"sleep\" }] [error, config]"),
+        line(" IllegalRegex ").ends_with(
+            " { regex = \"sleep\", applyToFileNames = \"*Test.groovy\" }] [error, config]"
+        ),
         "{}",
         line(" IllegalRegex ")
     );
