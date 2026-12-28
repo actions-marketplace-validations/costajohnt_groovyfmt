@@ -210,17 +210,26 @@ UnnecessarySafeNavigationOperator = true
 UnnecessarySetter = false
 UnnecessaryStringInstantiation = true
 UnnecessaryToString = true
+AddEmptyString = true
+ConfusingTernary = true
+ConsecutiveLiteralAppends = true
+ConsecutiveStringConcatenation = true
+CouldBeElvis = true
+IfStatementCouldBeTernary = true
+InvertedCondition = true
+InvertedIfElse = true
+TernaryCouldBeElvis = true
+UseCollectMany = true
+UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (139):
+# Enabled in the source, no groovyfmt equivalent yet (128):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
-#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
-#   ChainedTest, ClassSize, CloseWithoutCloseable, ClosureAsLastMethodParameter,
-#   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
-#   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
-#   DirectConnectionManagement, ElseBlockBraces, EmptyMethodInAbstractClass,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   AssignCollectionSort, AssignCollectionUnique, BracesForClass, BracesForForLoop,
+#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassSize,
+#   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConstantsOnlyInterface,
+#   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement, ElseBlockBraces,
+#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -234,9 +243,8 @@ UnnecessaryToString = true
 #   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
 #   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
 #   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, InvertedCondition, InvertedIfElse, JUnitAssertAlwaysFails,
+#   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
+#   IllegalString, IllegalSubclass, ImplementationAsType, JUnitAssertAlwaysFails,
 #   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
 #   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
@@ -254,10 +262,9 @@ UnnecessaryToString = true
 #   RequiredString, SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
 #   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
 #   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
-#   TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation,
 #   VariableTypeRequired, VolatileLongOrDoubleField, WhileStatementBraces
 
 # Formatting rules groovyfmt's formatter covers (18):

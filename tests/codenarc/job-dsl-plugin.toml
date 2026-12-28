@@ -210,14 +210,24 @@ UnnecessarySafeNavigationOperator = true
 UnnecessarySetter = true
 UnnecessaryStringInstantiation = true
 UnnecessaryToString = true
+AddEmptyString = true
+ConfusingTernary = true
+ConsecutiveLiteralAppends = true
+ConsecutiveStringConcatenation = true
+CouldBeElvis = true
+IfStatementCouldBeTernary = false
+InvertedCondition = true
+InvertedIfElse = true
+TernaryCouldBeElvis = true
+UseCollectMany = true
+UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (100):
-#   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis, CoupledTestCase,
+# Enabled in the source, no groovyfmt equivalent yet (90):
+#   AbstractClassWithPublicConstructor, AssignCollectionSort, AssignCollectionUnique,
+#   BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
+#   BracesForTryCatchFinally, ChainedTest, CloseWithoutCloseable,
+#   ClosureAsLastMethodParameter, ConstantsOnlyInterface, CoupledTestCase,
 #   ElseBlockBraces, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToDivMethod, ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod,
 #   ExplicitCallToMinusMethod, ExplicitCallToModMethod, ExplicitCallToMultiplyMethod,
@@ -228,22 +238,22 @@ UnnecessaryToString = true
 #   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldTypeRequired,
 #   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
 #   IfStatementBraces, IllegalClassMember, IllegalClassReference, IllegalPackageReference,
-#   IllegalRegex, IllegalString, IllegalSubclass, ImplementationAsType, InvertedCondition,
-#   InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
-#   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper,
-#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   LineLength, MisorderedStaticImports, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
+#   IllegalRegex, IllegalString, IllegalSubclass, ImplementationAsType,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
+#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
+#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, LineLength,
+#   MisorderedStaticImports, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
 #   NoWildcardImports, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
 #   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter,
 #   ParameterReassignment, Println, PrivateFieldCouldBeFinal,
 #   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
-#   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
+#   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VolatileLongOrDoubleField, WhileStatementBraces
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation,
+#   VolatileLongOrDoubleField, WhileStatementBraces
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

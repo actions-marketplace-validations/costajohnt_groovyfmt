@@ -6,7 +6,8 @@
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit, layout, logging, naming, security, serialization, shorter, simplify, unnecessary,
+    Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
+    layout, logging, naming, security, serialization, shorter, simplify, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};

@@ -7,7 +7,9 @@
 
 use super::pattern::{Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
-use super::{Rule, Violation, design, general, layout, naming, shorter, simplify, unnecessary, unused};
+use super::{
+    Rule, Violation, design, general, layout, naming, shorter, simplify, unnecessary, unused,
+};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
