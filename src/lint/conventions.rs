@@ -212,11 +212,14 @@ pub(super) fn check<'t>(
     let mut named = None;
     // where the calls and the statements around the node end that get a fix
     let (mut calls, mut last) = (Vec::new(), Vec::new());
+    // where the blocks and closures around the node end, and how many classes are around each
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
     let mut imports = Vec::new();
     // where the last Javadoc comment ends, if only comments have followed it
     let mut documented = None;
     for (&n, (kind, _)) in nodes.iter().zip(kinds) {
         while classes.pop_if(|(_, end)| *end <= n.start_byte()).is_some() {}
+        while blocks.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
         if *kind == "groovydoc_comment" {
             documented = Some(n.end_byte());
             continue;
@@ -226,6 +229,12 @@ pub(super) fn check<'t>(
             documented = None;
         }
         match *kind {
+            "block" | "closure" => blocks.push((n.end_byte(), classes.len())),
+            // `try (def a = b)`
+            "resource" if (n.child_by_field_name("type")).is_none_or(|t| p.text(t) == "def") => {
+                let rule = ("VariableTypeRequired", "ignoreVariableNames");
+                p.untyped(n, "variable", rule, true);
+            }
             "class_body" | "enum_body" => {
                 let name = named.take().filter(|(_, at)| *at == n.start_byte());
                 classes.push((name.map_or("", |(name, _)| name), n.end_byte()));
@@ -255,7 +264,12 @@ pub(super) fn check<'t>(
             "local_variable_declaration" | "multi_assignment_declaration" | "field_declaration" => {
                 p.variables(n, kind);
             }
-            "method_declaration" | "constructor_declaration" => {
+            // the grammar reads `a b(c) { }` in a method as one too, where it is a call
+            "method_declaration" | "constructor_declaration"
+                if blocks
+                    .last()
+                    .is_none_or(|(_, around)| *around < classes.len()) =>
+            {
                 let constructor = *kind == "constructor_declaration"
                     && classes.last().is_some_and(|(class, _)| {
                         !class.is_empty() && *class == super::themes::name_of(src, n)
@@ -334,18 +348,8 @@ impl<'t> Pass<'t, '_> {
         for k in n.children(&mut c) {
             if k.kind() == "variable_declarator" {
                 if !typed {
-                    let name = super::themes::name_of(self.src, k);
-                    if !self.options.names(rule, option, name) {
-                        self.report(k, rule, || {
-                            format!("The {what} `{}` has no type", quoted(name))
-                        });
-                    }
                     // `def (a, b) = c` is one declaration
-                    if !(several && seen) {
-                        let before = self.v.len();
-                        self.no_def(k, name, what);
-                        seen = self.v.len() > before;
-                    }
+                    seen |= self.untyped(k, what, (rule, option), !(several && seen));
                 }
                 // in `(int a, b)` the type is only of `a`
                 typed &= !several;
@@ -354,6 +358,28 @@ impl<'t> Pass<'t, '_> {
                     !matches!(k.kind(), "annotation" | "modifiers") && !kind::is(k, kind::COMMENT);
             }
         }
+    }
+
+    /// Reports `n`, which declares a `what` without a type; NoDef does too with `def`, and
+    /// then the answer is whether it did.
+    fn untyped(
+        &mut self,
+        n: Node,
+        what: &str,
+        (rule, option): (&'static str, &'static str),
+        def: bool,
+    ) -> bool {
+        let name = super::themes::name_of(self.src, n);
+        if !self.options.names(rule, option, name) {
+            self.report(n, rule, || {
+                format!("The {what} `{}` has no type", quoted(name))
+            });
+        }
+        let before = self.v.len();
+        if def {
+            self.no_def(n, name, what);
+        }
+        self.v.len() > before
     }
 
     fn method(&mut self, n: Node<'t>, constructor: bool, last: &mut Vec<usize>) {
@@ -378,14 +404,8 @@ impl<'t> Pass<'t, '_> {
                 if k.kind() != "formal_parameter" || k.child_by_field_name("type").is_some() {
                     continue;
                 }
-                let name = super::themes::name_of(self.src, k);
-                let (rule, option) = ("MethodParameterTypeRequired", "ignoreMethodParameterNames");
-                if !self.options.names(rule, option, name) {
-                    self.report(k, rule, || {
-                        format!("The parameter `{}` has no type", quoted(name))
-                    });
-                }
-                self.no_def(k, name, "parameter");
+                let rule = ("MethodParameterTypeRequired", "ignoreMethodParameterNames");
+                self.untyped(k, "parameter", rule, true);
             }
         }
         if let Some(t) = returns
@@ -731,6 +751,17 @@ for (ff in xs) { }
         ] {
             assert_eq!(with(to, rule, src), left, "{rule}");
         }
+    }
+
+    #[test]
+    fn resources_and_what_only_looks_like_a_method() {
+        let src = "try (def a = b; final c = d; E f = g) { }\n";
+        assert_eq!(lines(src, "VariableTypeRequired"), [1, 1]);
+        assert_eq!(lines(src, "NoDef"), [1, 1]);
+        // calls, for all the grammar says
+        let src = "def g(h) {\n  a b(true) { c() }\n  a b(d) { c() }\n}\nf {\n  a b(d) { c() }\n}\nx = { new A() {\n  def i(j) { } } }\n";
+        assert_eq!(lines(src, "NoDef"), [1, 1, 9, 9]);
+        assert!(lines(src, RETURN).is_empty());
     }
 
     #[test]

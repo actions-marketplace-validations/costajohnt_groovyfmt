@@ -573,6 +573,7 @@ ClosureAsLastMethodParameter has no fix where there is a comment between the par
 Where these differ from CodeNarc on purpose:
 
 - NoDef looks at what has no type, so it finds `final x = 1` and a parameter without `def`, and no `def` in a comment or string.
+- CompileStatic looks at declared classes, not at the script itself.
 - ClosureAsLastMethodParameter looks only at the arguments in the parentheses, not at how the line ends.
 
 ### Duplicates
