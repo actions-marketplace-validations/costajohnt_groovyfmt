@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Compare groovyfmt with npm-groovy-lint on public projects that configure npm-groovy-lint.
+
+docs/comparison.md holds the results. Run it with a newer groovyfmt to bring them up to date:
+
+    python3 -I scripts/compare-npm-groovy-lint.py --work DIR --groovyfmt BIN --ngl NODE_MODULES --java JAVA STEP...
+
+STEP is one or more of:
+  fetch    get each project at its commit into DIR/repos
+  ngl      lint each with npm-groovy-lint, into DIR/out
+  gf       lint each with groovyfmt, into DIR/out
+  compare  match the two by file, line and rule, and sort the differences into groups
+
+NODE_MODULES holds npm-groovy-lint (npm install --ignore-scripts npm-groovy-lint@19.0.3).
+Nothing of a project is run: only the .groovylintrc.json forms are used, a file with @ASTTest
+(which runs code while it compiles) is an error, and @Grab is switched off.
+"""
+import argparse, collections, json, os, re, subprocess, sys, time
+
+# repository, commit, the directory to lint ("." is the root), the configuration if it isn't in it
+PROJECTS = [l.split() for l in '''
+opensearch-project/opensearch-build-libraries 9f6449b854c1623d4538fdf4a43802798f6bb832 .
+folio-org/pipelines-shared-library 3bc50f40461088e7a364efed5f2439011b18cdb1 .
+DontShaveTheYak/jenkins-std-lib c9049318b8fafaee3db3151add11e42b5a0a7b21 .
+mschuchard/jenkins-devops-libs bb831d3f133c1858c382d686254f09ed1aad996a .
+aboe026/jenkins-shared-library a9f0b5f07598d9053d0e00cb37917f8cfe69d213 .
+Percona-Lab/jenkins-pipelines d9628d9969a8c97e9eede79af7b474090e1ca6e1 .
+opencord/ci-management 2888211b0385d4f336a4982a989e84146b24ff52 .
+adoptium/ci-jenkins-pipelines 975164479dd8b377d7a2f084d28fee77e3acc7fe . .github/linters/.groovylintrc.json
+csramanareddy/jenkins-pipeline-scripts 301e47f5ba3c1df3d8369e52c47b44e53fe80e5d .
+couchbase/sync_gateway 2a85702677f7017a4703daf41e8775d2ce66cee5 .
+nextflow-io/nf-schema c3986dfbf08ca076f1d27b20cd829f67edcce001 .
+quiltdata/nf-quilt f77d10e6ee2a683d0d7899522a2b1e1da289e41a .
+nf-neuro/nf-bids 57e4e3134e770075ab276cf2d4e356aaa44ac43c .
+bio-raum/gabi 5725f977e2356d279fd5593ede680a90a5575c7d .
+JPTeamIOR/nf-PCAProfiler f0db6b23cd2ad330a3d774c81ff1d1858bc494b8 .
+CodeNarc/CodeNarc 3798c50332d1cceb237462dec79d52f9dfdb6f5f .
+openlibraryenvironment/mod-rs 6547cfef2139e6b3de2b16b00f3376afeb965402 .
+MauroDataMapper/mauro-micronaut 3a67c631e9510851e1564ab1b170b65e0499c107 .
+crazyrokr/callis-java 745299bafa21241ae42b4c76f97a9b0239aa5dc8 .
+platiagro/tests 488b5ef16e48451792bd3ca7ef3f6c5f53a9fc45 cucumber-geb
+ljbotero/hubitat-flair-vents a2287cbf2c2bbf52e2b846f60d1679befdd6eed8 .
+syepes/Hubitat 72e8d3ef67e3920336bd4030bcec4dc0826f1b64 .
+Nomi-CEu/Nomi-CEu 6da8a432bb2c9a4186de94198d07b5b15c461d64 overrides/groovy
+TerryEbdon/WebDoxy 256dfd9c3d8fa437570a084c2dabf1f2341f1fe3 .
+chrisred/logicmonitor-zerto 11f0ebe3b62c53ef2f216e940e5ecf51735c1f54 .
+LFDT-Paladin/paladin 67b3c0cf35193a4baa56995d4d843f531d35beb9 .
+ericmaino/gradle-lifecycle 1b839ad5ceff894c78225ca81e4f4684294ac118 .
+'''.strip().splitlines()]
+
+# npm-groovy-lint's defaults: **/*.groovy, **/*.gvy, **/Jenkinsfile, **/*.gradle, **/*.nf
+NGL_FILES = re.compile(r'(?:\.(?:groovy|gvy|gradle|nf)|^Jenkinsfile)$')
+# directories and files Ant leaves out by default
+ANT_SKIPS = {'.git', '.svn', '.hg', '.bzr', 'CVS', 'SCCS'}
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--work', required=True)
+ap.add_argument('--groovyfmt')
+ap.add_argument('--ngl')
+ap.add_argument('--java')
+ap.add_argument('--only', default='', help='only projects whose name contains this')
+ap.add_argument('steps', nargs='+')
+A = ap.parse_args()
+W = os.path.abspath(A.work)
+P = [p for p in PROJECTS if A.only in p[0]]
+JAVA_OPTIONS = '-Xms256m,-Xmx2g,-Dgroovy.grape.enable=false'
+
+
+def name(p):
+    return p[0].replace('/', '__')
+
+
+def out(p, what):
+    return f'{W}/out/{name(p)}.{what}.json'
+
+
+def where(p, base='repos'):
+    return os.path.normpath(f'{W}/{base}/{name(p)}/{p[2]}')
+
+
+def ngl_args(p, d):
+    a = ['node', f'{A.ngl}/npm-groovy-lint/lib/index.js', '--javaexecutable', A.java, '--javaoptions=' + JAVA_OPTIONS]
+    return a + (['--config', f'{W}/repos/{name(p)}/{p[3]}'] if len(p) > 3 else [])
+
+
+def gf_args(p):
+    return [A.groovyfmt] + (['--config', f'{W}/repos/{name(p)}/{p[3]}'] if len(p) > 3 else [])
+
+
+def fetch(p):
+    d = f'{W}/repos/{name(p)}'
+    if not os.path.isdir(d + '/.git'):
+        env = dict(os.environ, GIT_LFS_SKIP_SMUDGE='1', GIT_TERMINAL_PROMPT='0')
+        g = lambda *a: subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-C', d, *a], check=True, env=env)
+        os.makedirs(d)
+        g('init', '-q')
+        g('fetch', '-q', '--depth', '1', 'https://github.com/' + p[0], p[1])
+        g('checkout', '-q', 'FETCH_HEAD')
+    for f in ngl_files(where(p)):
+        if '@ASTTest' in open(f'{where(p)}/{f}', errors='replace').read():
+            sys.exit(f'{name(p)}/{f} has @ASTTest, which runs code while it compiles')
+
+
+def ngl_files(d):
+    r = []
+    for b, ds, fs in os.walk(d):
+        ds[:] = [x for x in ds if x not in ANT_SKIPS]
+        r += [os.path.relpath(f'{b}/{f}', d) for f in fs if NGL_FILES.search(f) and os.path.isfile(f'{b}/{f}')]
+    return sorted(r)
+
+
+def ngl(p):
+    d, o = where(p), out(p, 'ngl')
+    if os.path.exists(o):
+        os.remove(o)
+    t = time.monotonic()
+    r = subprocess.run([*ngl_args(p, d), '--noserver', '--failon', 'none', '--output', o], cwd=d, capture_output=True, text=True)
+    s = json.load(open(o))['summary'] if os.path.exists(o) else {}
+    n = len(ngl_files(d))
+    print(f'{p[0]}: ngl exit {r.returncode}, {time.monotonic() - t:.1f} s, {s.get("totalFilesLinted")} files (expected {n}), {s.get("totalFoundNumber")} reports', flush=True)
+    if r.returncode or not s:
+        print(re.sub(r'\x1b\[[0-9;]*m', '', r.stdout + r.stderr)[-1500:])
+
+
+def gf(p):
+    d = where(p)
+    t = time.monotonic()
+    r = subprocess.run([*gf_args(p), '--lint', '--output-format', 'json'], cwd=d, capture_output=True, text=True)
+    open(out(p, 'gf'), 'w').write(r.stdout)
+    s = json.loads(r.stdout)['summary'] if r.stdout else {}
+    print(f'{p[0]}: groovyfmt exit {r.returncode}, {time.monotonic() - t:.2f} s, {s}\n   {r.stderr.strip()[:300]}', flush=True)
+    # the files only npm-groovy-lint picks, so that their reports can be compared too
+    have = {os.path.normpath(f['path']) for f in json.loads(r.stdout)['files']} if r.stdout else set()
+    extra = [f for f in ngl_files(d) if f not in have]
+    x = subprocess.run([*gf_args(p), '--lint', '--force', '--output-format', 'json', '--', *extra], cwd=d, capture_output=True, text=True).stdout if extra else ''
+    open(out(p, 'gfx'), 'w').write(x)
+    if extra:
+        print(f'   {len(extra)} files only npm-groovy-lint picks')
+
+
+# Rules of CodeNarc that groovyfmt's formatter covers: running it is the fix, so lint has no rule
+FORMATTER = set("""Indentation TrailingWhitespace ConsecutiveBlankLines FileEndsWithoutNewline SpaceAfterCatch
+SpaceAfterClosingBrace SpaceAfterComma SpaceAfterFor SpaceAfterIf SpaceAfterMethodCallName
+SpaceAfterMethodDeclarationName SpaceAfterNotOperator SpaceAfterOpeningBrace SpaceAfterSemicolon SpaceAfterSwitch
+SpaceAfterWhile SpaceAroundClosureArrow SpaceAroundMapEntryColon SpaceAroundOperator SpaceBeforeClosingBrace
+SpaceBeforeOpeningBrace SpaceInsideParentheses""".split())
+
+
+def gf_rules():
+    return set(re.findall(r'(?m)^(?:on|off)\s+(\w+)', subprocess.run([A.groovyfmt, '--rules', '--config', '/dev/null'], capture_output=True, text=True).stdout))
+
+
+def codenarc_rules():
+    j = json.load(open(f'{A.ngl}/npm-groovy-lint/lib/.groovylintrc-all.json'))['rules']
+    return {r.split('.')[-1] for r in j}
+
+
+def load(p):
+    """The reports of both, as file -> [(rule, line, message)], and what each did with each file."""
+    d = where(p)
+    n = collections.defaultdict(list)
+    for f, v in json.load(open(out(p, 'ngl')))['files'].items():
+        for e in v['errors']:
+            n[os.path.relpath(f, d)].append((e['rule'], int(e['line']), e['msg'].strip()))
+    g, state = collections.defaultdict(list), {}
+    for kind in 'gf', 'gfx':
+        s = open(out(p, kind)).read()
+        for f in json.loads(s)['files'] if s else []:
+            k = os.path.normpath(f['path'])
+            state[k] = 'not picked' if kind == 'gfx' else 'read'
+            if f['status'] in ('skipped', 'error'):
+                state[k] = f['skip_reason']
+            for e in f['diagnostics']:
+                g[k].append((e['rule'], e['line'], e['message']))
+    return n, g, state
+
+
+def literal(m):
+    """What a Duplicate...Literal report is about, so that only reports on the same one are paired."""
+    x = re.search(r'Literal:(.*)$|`(.*)`|^List \[(.*)\]', m)
+    return next(g for g in x.groups() if g is not None).replace('\\n', '\n').strip(' "\'\n') if x else ''
+
+
+def pairs(a, b, near):
+    """Take the reports of one rule in one file that both have, at most `near` lines apart."""
+    both = []
+    for x in list(a):
+        dup = x[0].startswith('Duplicate') and x[0].endswith('Literal')
+        fits = [y for y in b if y[0] == x[0] and (near and dup or abs(y[1] - x[1]) <= near)
+                and (not dup or x[0] in ('DuplicateListLiteral', 'DuplicateMapLiteral') or literal(x[2]) == literal(y[2]))]
+        if fits:
+            m = min(fits, key=lambda y: abs(y[1] - x[1]))
+            a.remove(x)
+            b.remove(m)
+            both.append((x, m))
+    return both
+
+
+# --- why the two differ --------------------------------------------------------------------
+
+LACKS, OURS, THEIRS, PURPOSE, LINE = 'groovyfmt lacks it', 'groovyfmt is wrong', 'CodeNarc or npm-groovy-lint is wrong', 'different on purpose', 'another line'
+
+# Reports only npm-groovy-lint makes: rule, what the line has to match, group, cause. The first that fits counts.
+# Each cause was found by reading reports; one that fits none is printed as not explained.
+MISSED = [
+    ('Empty(Catch|Else|Try|Finally)Block|Empty(If|While|For)Statement|EmptyMethod', '', PURPOSE, 'a block with only a comment is not empty'),
+    ('EmptyClass', '', PURPOSE, 'a class with a comment or a parent is left alone'),
+    ('UnnecessaryBooleanExpression', r'\|\|', PURPOSE, 'the columns of a Spock data table'),
+    ('BuilderMethodWithSideEffects', r'''void ['"]''', PURPOSE, 'a Spock feature named "create ..."'),
+    ('DeadCode', r'^\s*break', PURPOSE, 'a break after a return or throw in a switch'),
+    ('UnnecessaryGroovyImport', '', PURPOSE, 'an import in a file with a star import may be needed'),
+    ('CompileStatic', '', PURPOSE, 'a script is not a class to annotate'),
+    ('VariableName', '@.*Field', PURPOSE, "a script's @Field is a field, not a variable"),
+    ('UnusedVariable', r'\b_\s*$|\b_\b', PURPOSE, '`@Library(...) _`'),
+    ('UnusedVariable', r'def\s*\(', PURPOSE, 'a part of `def (a, b) = ...`'),
+    ('AssignmentInConditional', r'\(\(|&& *\(', PURPOSE, 'an assignment in parentheses of its own'),
+    ('GStringExpressionWithinString', '', PURPOSE, r'an escaped `\${x}` is meant'),
+    ('UnnecessaryGetter', r'isEmpty\(\)', PURPOSE, '`isEmpty()` is not a property of a list'),
+    ('UnnecessaryObjectReferences', '==|instanceof', PURPOSE, 'comparisons in a Spock spec are not calls'),
+    ('ReturnsNullInsteadOfEmptyCollection|ReturnNullFromCatchBlock', r'return\s*$', PURPOSE, 'a `return` without a value'),
+    ('UnnecessarySelfAssignment', r'^\s*(def|[A-Z]\w*)\s', PURPOSE, '`def x = x` copies a script variable'),
+    ('ParameterAssignmentInFilterClosure', '', PURPOSE, 'an assignment that is not the answer of the closure'),
+    ('CompareToWithoutComparable', '', PURPOSE, 'a class with an interface, which may be the Comparable'),
+    ('MultipleUnaryOperators', '!!', PURPOSE, '`!!` is for DoubleNegative'),
+    ('EqualsAndHashCode', '', PURPOSE, 'hashCode without equals, in a class with a parent'),
+    ('UnusedMethodParameter', '', PURPOSE, 'the name is in the method, as text'),
+    ('SerializableClassMustDefineSerialVersionUID', r'\btrait\b', THEIRS, 'a trait, which cannot hold a serialVersionUID'),
+    ('DuplicateNumberLiteral', '', THEIRS, 'numbers the configuration ignores as a JSON list ([0, 1])'),
+    ('DuplicateImport|UnusedImport', '@Grab', THEIRS, 'an import that @Grab stands for'),
+    ('UnusedObject', '->', THEIRS, 'the value of a lambda'),
+    ('ComparisonWithSelf', r'\.equals\(', OURS, '`x.equals(x)` is not reported'),
+    ('UnusedImport', '', OURS, 'an import whose class is only used by its full name'),
+    ('UnnecessaryObjectReferences', '', OURS, 'the statement after a label (`when:`) is not counted'),
+    ('DuplicateStringLiteral', "'(false|true)'", THEIRS, "'false' is taken for the same as false"),
+]
+EXTRA = [
+    ('UnusedImport', '', THEIRS, "the import's name is only a part of another word"),
+    ('AssignmentToStaticFieldFromInstanceMethod', '', THEIRS, "a script's static @Field is missed"),
+    ('DuplicateNumberLiteral', '', OURS, 'numbers the configuration ignores as a JSON list ([0, 1]) are reported'),
+    ('UnnecessarySetter', '', PURPOSE, 'a setter call in a closure is reported too'),
+    ('Block(Starts|Ends)WithBlankLine', '', PURPOSE, 'a block whose header takes several lines is reported too'),
+]
+NOT_GROOVY = re.compile(r'Unexpected (input|character)|token recognition error')
+UNRESOLVED = re.compile(r'Apparent variable|type parameters?\)|Static type checking|Unable to load class')
+
+
+def silenced(lines, line, rule):
+    """Whether a groovylint-disable comment covers the line, as npm-groovy-lint's lib/filter.js has it."""
+    def names(kind, s):
+        m = re.search(kind + r'(?![-\w])(.*)', s)
+        return m and (not re.search(r'\w', m[1]) or 'all' in m[1].split() or rule in m[1])
+    if names('groovylint-disable-line', lines[line - 1]) or line > 1 and names('groovylint-disable-next-line', lines[line - 2]):
+        return True
+    on = False
+    for s in lines[:line]:
+        on = True if names('groovylint-disable', s) else False if 'groovylint-enable' in s else on
+    return on
+
+
+def used_elsewhere(d, f, name, line, seen={}):
+    """Whether Groovy code of the project other than the member's own declaration calls or reads it."""
+    if d not in seen:
+        seen[d] = {x: open(f'{d}/{x}', errors='replace').read() for x in ngl_files(d)}
+    word = re.compile(r'\.\s*' + name + r'\b|\b' + name + r'\s*\(')
+    own = seen[d][f].split('\n')
+    own[line - 1] = ''
+    if re.search(r'(?<![\w.])' + name + r'\b(?!\()', re.sub(r"//.*|'[^']*'|\"[^\"$]*\"", '', '\n'.join(own))):
+        return True
+    return any(word.search(re.sub(r'(?m)^\s*(private|//|\*).*$', '', '\n'.join(own) if x == f else s)) for x, s in seen[d].items() if name in s)
+
+
+def missed(p, f, r, l, m, lines, st, broken):
+    s = lines[l - 1] if 0 < l <= len(lines) else ''
+    if r == 'NglParseError':
+        if UNRESOLVED.search(m):
+            return THEIRS, 'NglParseError: a class of another file or library is taken for an error'
+        if 'already contains' in m and f.endswith('.nf'):
+            return THEIRS, 'NglParseError: names that Nextflow accepts'
+        if 'returns void' in m:
+            return LACKS, 'NglParseError: a void method that returns a value'
+        if '#include' in m:
+            return THEIRS, "NglParseError: Hubitat's #include"
+        if NOT_GROOVY.search(m):
+            return OURS, 'a syntax error that groovyfmt reads as code'
+        return None
+    if r in FORMATTER:
+        return LACKS, 'covered by formatting, not reported by lint'
+    if r not in RULES[0]:
+        return LACKS, 'no such rule'
+    if st != 'read':
+        return OURS, 'a rule on lines, in a file that is not Groovy'
+    if r in ('UnusedPrivateMethod', 'UnusedPrivateField'):
+        if re.search(r'^\s*@(?!SuppressWarnings|Deprecated)', lines[l - 2]):
+            return PURPOSE, 'an annotated private member may be used by what reads the annotation'
+        n = re.search(r'The (?:method|field) (\w+)', m)[1]
+        if used_elsewhere(where(p), f, n, l):
+            return THEIRS, 'a private member that other code of the project uses'
+        return OURS, 'an unused private member is missed for its name in a string, or for a computed name'
+    if r == 'UnusedVariable' and not re.search(r'\b_\b|def\s*\(', s):
+        n = re.search(r'variable \[(\w+)\]', m)[1]
+        after = re.sub(r'(?m)(^|\s)//.*$', '', '\n'.join(lines[l:]))
+        if re.match(r'\S', s):
+            return PURPOSE, "a script's top-level variable"
+        if re.search(r'(?<![\w.$])' + n + r'\s*(=(?!=)|\+=|<<|\+\+)', after):
+            return PURPOSE, 'a variable that is only set counts as used'
+        if not re.search(r'\b' + n + r'\b', after) and len(re.findall(r'\b' + n + r'\b', s)) == 1:
+            return PURPOSE, 'the last statement of a closure or method, whose value is returned'
+        return OURS, 'an unused variable is missed for its name in a string, a key, a property or its own value'
+    if r == 'DuplicateImport' and '\n'.join(lines[:l - 1]).count('"""') % 2:
+        return THEIRS, 'imports in a string'
+    if r == 'DuplicateImport':
+        return OURS, 'the same import as one under @Grab'
+    if r == 'UnusedImport' and s in lines[:l - 1]:
+        return PURPOSE, 'an unused import that is there twice has one report as unused'
+    return next((x[2:] for x in MISSED if re.fullmatch(x[0], r) and re.search(x[1], s)), None)
+
+
+def extra(p, f, r, l, m, lines, st, broken):
+    if broken:
+        return THEIRS, 'CodeNarc cannot read the file and runs only its rules on lines'
+    # CodeNarc reports a parameter where its method starts, so a comment there covers it
+    if any(silenced(lines, k, r) for k in range(max(1, l - 6) if r.endswith('MethodParameter') else l, l + 1)):
+        return OURS, 'groovylint-disable comments are not followed'
+    return next((x[2:] for x in EXTRA if re.fullmatch(x[0], r) and re.search(x[1], lines[l - 1])), None)
+
+
+RULES = []
+
+
+def compare(ps):
+    RULES[:] = [gf_rules(), codenarc_rules()]
+    rows, picked = [], collections.Counter()
+    for p in ps:
+        n, g, state = load(p)
+        theirs_all = set(ngl_files(where(p)))
+        for f in sorted(theirs_all | set(g) | set(state)):
+            a, b, st = list(n[f]), list(g[f]), state.get(f, 'read')
+            lines = open(f'{where(p)}/{f}', errors='replace').read().split('\n')
+            def add(r, l, group, cause, m, at=''):
+                rows.append((p[0], f, r, l, group, cause, at, m))
+            # files only one of the two reads
+            kind = 'both' if st != 'not picked' and f in theirs_all else 'only groovyfmt' if f not in theirs_all else 'only npm-groovy-lint'
+            picked[kind] += 1
+            if kind == 'only groovyfmt':
+                for r, l, m in b:
+                    add(r, l, 'only in a file that groovyfmt alone reads', '', m)
+                continue
+            skipped = kind != 'both'
+            why = '.nf files are not searched for' if f.endswith('.nf') else 'a source directory named build is taken for output' if '/build/' in '/' + f else 'the file is not searched for'
+            broken = any(r == 'NglParseError' and NOT_GROOVY.search(m) for r, l, m in a)
+            # npm-groovy-lint's parse error and ours are the same report, on whatever lines
+            for x in [x for x in a if x[0] == 'NglParseError' and NOT_GROOVY.search(x[2])]:
+                if any(y[0] in ('ParseError', 'Groovy24EmptyElement') for y in b):
+                    a.remove(x)
+                    b = [y for y in b if y[0] not in ('ParseError', 'Groovy24EmptyElement')]
+                    add(*x[:2], 'same', '', x[2])
+            hit = pairs(a, b, 0)
+            for (r, l, m), y in hit:
+                add(r, l, OURS if skipped else 'same', why + ' (the report is the same when it is named)' if skipped else '', m)
+            done = {(x[0], x[1], x[2]) for x, y in hit}
+            for x in [x for x in a if x in done]:
+                a.remove(x)
+                add(*x[:2], THEIRS, 'the same report twice', x[2])
+            for (r, l, m), y in pairs(a, b, 25):
+                add(r, l, LINE, 'the first line of what is meant, or of its annotations' if not r.startswith('Duplicate') else 'which of the equal literals is the duplicate', m, y[1])
+            for r, l, m in a:
+                add(r, l, *(missed(p, f, r, l, m, lines, 'read' if skipped else st, broken) or ('NOT EXPLAINED', 'only npm-groovy-lint')), m)
+            for r, l, m in b:
+                if r not in RULES[1]:
+                    add(r, l, "a rule of groovyfmt's own", '', m)
+                elif not skipped:
+                    add(r, l, *(extra(p, f, r, l, m, lines, st, broken) or ('NOT EXPLAINED', 'only groovyfmt')), m)
+    with open(f'{W}/out/rows.tsv', 'w') as o:
+        for r in rows:
+            o.write('\t'.join(re.sub(r'\s+', ' ', str(x)) for x in r) + '\n')
+    print('files:', dict(picked))
+    groups = collections.Counter(r[4] for r in rows)
+    for k, v in groups.most_common():
+        print(f'\n{v:6} {k}')
+        for c, w in collections.Counter(r[5] for r in rows if r[4] == k and r[5]).most_common():
+            rules = collections.Counter(r[2] for r in rows if r[4] == k and r[5] == c)
+            print(f'       {w:5} {c}; {len({r[0] for r in rows if r[4] == k and r[5] == c})} projects: ' + ', '.join(f'{x} {y}' for x, y in rules.most_common(7)))
+
+
+for step in A.steps:
+    os.makedirs(W + '/out', exist_ok=True)
+    if step == 'compare':
+        compare(P)
+        continue
+    for p in P:
+        {'fetch': fetch, 'ngl': ngl, 'gf': gf}[step](p)
