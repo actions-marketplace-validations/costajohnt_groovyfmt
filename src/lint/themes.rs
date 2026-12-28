@@ -1521,10 +1521,19 @@ pub(super) mod tests {
             // the code that it reports, and its own example, which may need an option
             for (src, all) in sources.iter().zip(&among_all) {
                 let own = *src == rule.bad;
-                let all = if own { of(&run(src, On::ALL, rule.name), rule.name) } else { of(all, rule.name) };
+                let all = if own {
+                    of(&run(src, On::ALL, rule.name), rule.name)
+                } else {
+                    of(all, rule.name)
+                };
                 if own || !all.is_empty() {
                     let with = if own { rule.name } else { "" };
-                    assert_eq!(of(&run(src, alone, with), rule.name), all, "{} in {src}", rule.name);
+                    assert_eq!(
+                        of(&run(src, alone, with), rule.name),
+                        all,
+                        "{} in {src}",
+                        rule.name
+                    );
                 }
             }
         }
