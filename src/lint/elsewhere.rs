@@ -17,7 +17,8 @@
 use super::unused::{lcfirst, property_names};
 use super::{Stamp, Violation, stamp};
 use crate::config::{self, Config, Resolver};
-use crate::walk::par_map;
+use crate::walk::{entries, governing, par_fold, par_map};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,9 +26,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// The most files and bytes scanned per project; past either (or a file over
 /// `MAX_FILE_BYTES`), its reports are dropped.
 const CAPS: (usize, u64) = (20_000, 256 * 1024 * 1024);
-
-/// Files scanned at a time (`Index::build`).
-const CHUNK: usize = 512;
 
 const RULES: [&str; 2] = ["UnusedPrivateMethod", "UnusedPrivateField"];
 
@@ -45,21 +43,104 @@ const DECL: u8 = 16;
 pub struct Projects {
     /// `--config`: its `exclude` decides for every file, as in a directory walk
     fixed: Option<Config>,
-    cache: Mutex<HashMap<PathBuf, Arc<OnceLock<Index>>>>,
-    /// Each project's classes, by simple name, with each declaration's superclass
-    classes: Mutex<HashMap<PathBuf, Arc<OnceLock<Classes>>>>,
-    /// Each project's files' own classes, with each file's `Stamp` when read. Kept by `clear`,
-    /// so after a save only the files that changed are parsed again.
-    parsed: Mutex<HashMap<PathBuf, Arc<Parsed>>>,
+    cache: PerRoot<Index>,
     /// Each project's files, and whether the walk hit a cap
-    files: Mutex<HashMap<PathBuf, Arc<OnceLock<Files>>>>,
+    files: PerRoot<(Vec<PathBuf>, bool)>,
+    /// Which files of each project may declare a class
+    classes: PerRoot<ProjectClasses>,
+    /// Each project's files' own classes, with each file's `Stamp` when read. Kept by `clear`,
+    /// so after a save only the files that changed are read again.
+    known: Mutex<HashMap<PathBuf, Arc<Known>>>,
     /// Each directory's Gradle wrapper version and `.gradle` scripts
     gradle: super::gradle::Cache,
 }
 
-type Files = (Vec<PathBuf>, bool);
+/// A value for each project, by its root, made the first time it is asked for.
+type PerRoot<T> = Mutex<HashMap<PathBuf, Arc<OnceLock<T>>>>;
 
-type Parsed = HashMap<PathBuf, (Stamp, Arc<Classes>)>;
+type Known = HashMap<PathBuf, (Stamp, Arc<FileClasses>)>;
+
+/// What a file may declare, by its text, and what it does, by its tree. Parsing every file of
+/// a project to know the superclass of the few classes a lint asks about took longer than
+/// linting it, so a file is parsed only when a class it may declare is asked about.
+#[derive(Default)]
+struct FileClasses {
+    /// The names after a `class` in the text, comments and strings included
+    names: Vec<Box<str>>,
+    /// A `class` is followed by a comment, so the file may declare any name
+    any: bool,
+    parsed: OnceLock<Classes>,
+}
+
+impl FileClasses {
+    fn new(src: &str) -> FileClasses {
+        let mut found = FileClasses::default();
+        // what the grammar allows between two tokens, but for comments
+        let blank = |c: char| c.is_whitespace() || matches!(c, '\\' | '\u{feff}');
+        for (i, class) in src.match_indices("class") {
+            let after = &src[i + class.len()..];
+            let name = after.trim_start_matches(blank);
+            if name.starts_with(['/', '#']) {
+                found.any = true;
+            } else if name.len() < after.len() {
+                let end = name
+                    .find(|c: char| {
+                        blank(c)
+                            || (c.is_ascii() && !c.is_ascii_alphanumeric() && !"_$".contains(c))
+                    })
+                    .unwrap_or(name.len());
+                if end > 0 {
+                    found.names.push(name[..end].into());
+                }
+            }
+        }
+        found.names.sort_unstable();
+        found.names.dedup();
+        found
+    }
+
+    /// The classes the file at `path` declares; none when it doesn't parse.
+    fn classes(&self, path: &Path) -> &Classes {
+        self.parsed.get_or_init(|| {
+            let mut classes = Classes::new();
+            if let Ok(src) = std::fs::read_to_string(path) {
+                let tree = crate::parse(&src);
+                if !tree.root_node().has_error() {
+                    super::spock::classes(tree.root_node(), &src, &mut classes);
+                }
+            }
+            classes
+        })
+    }
+}
+
+/// The classes of a project's files, each file parsed when a name it may declare is looked up.
+#[derive(Default)]
+struct ProjectClasses {
+    files: Vec<(PathBuf, Arc<FileClasses>)>,
+    /// For each name after a `class`, the files it is in (indexes into `files`, ascending)
+    named: HashMap<Box<str>, Vec<usize>>,
+    /// The files that may declare any name
+    any: Vec<usize>,
+}
+
+impl ProjectClasses {
+    /// The superclass of each declaration of the class `name`, if there are any.
+    fn decls(&self, name: &str) -> Option<Cow<'_, [Option<Box<str>>]>> {
+        let mut at = self.named.get(name).cloned().unwrap_or_default();
+        at.extend(&self.any);
+        at.sort_unstable();
+        at.dedup();
+        let sups: Vec<_> = at
+            .into_iter()
+            .filter_map(|i| self.files.get(i))
+            .filter_map(|(path, file)| file.classes(path).get(name))
+            .flatten()
+            .cloned()
+            .collect();
+        (!sups.is_empty()).then_some(Cow::Owned(sups))
+    }
+}
 
 /// Whether the class of a name is a Spock spec (`Projects::spec_base`).
 type SpecBase<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
@@ -86,7 +167,7 @@ impl<'a> Context<'a> {
 use super::spock::Classes;
 
 /// The project's cell for `root` in `cache`, made the first time.
-fn cell<T>(cache: &Mutex<HashMap<PathBuf, Arc<OnceLock<T>>>>, root: &Path) -> Arc<OnceLock<T>> {
+fn cell<T>(cache: &PerRoot<T>, root: &Path) -> Arc<OnceLock<T>> {
     cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -95,12 +176,23 @@ fn cell<T>(cache: &Mutex<HashMap<PathBuf, Arc<OnceLock<T>>>>, root: &Path) -> Ar
         .clone()
 }
 
+type Words = HashMap<Box<str>, Vec<(u32, u8)>>;
+
+/// The maps an index's words are split over, so that they can be merged on every core.
+const SHARDS: usize = 64;
+
+/// The map of `SHARDS` that holds `word`: any spread will do.
+fn shard(word: &[u8]) -> usize {
+    let sum = |h: usize, &b: &u8| h.wrapping_mul(31).wrapping_add(usize::from(b));
+    word.iter().fold(word.len(), sum) % SHARDS
+}
+
 #[derive(Default)]
 struct Index {
     files: Vec<PathBuf>,
     /// For each word, the files it appears in (indexes into `files`, ascending) and the ways
-    /// it appears there (`MEMBER`, `STRING`, ...).
-    words: HashMap<Box<str>, Vec<(u32, u8)>>,
+    /// it appears there (`MEMBER`, `STRING`, ...). Each word is in the map `shard` gives.
+    words: Vec<Words>,
     /// A cap was hit, so a name may be used in a file that wasn't scanned.
     capped: bool,
 }
@@ -110,9 +202,9 @@ impl Projects {
         Projects {
             fixed,
             cache: Mutex::default(),
-            classes: Mutex::default(),
-            parsed: Mutex::default(),
             files: Mutex::default(),
+            classes: Mutex::default(),
+            known: Mutex::default(),
             gradle: Default::default(),
         }
     }
@@ -120,11 +212,11 @@ impl Projects {
     /// Forget every index, for when files may have changed (the LSP, on save).
     pub fn clear(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.classes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        self.files.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.gradle.clear();
     }
 
@@ -147,7 +239,8 @@ impl Projects {
                 cell.get_or_init(|| self.classes_of(&root));
                 Some(cell)
             });
-            super::spock::spec(classes.as_ref()?.get()?, name, &|_| None)
+            let classes = classes.as_ref()?.get()?;
+            super::spock::spec(&|name| classes.decls(name), name, &|_| None)
         });
         cx.gradle = Some(&self.gradle);
         cx
@@ -162,69 +255,77 @@ impl Projects {
     }
 
     /// The files of the project at `root` that a lint looks at, and whether there are too many.
-    fn files_of(&self, root: &Path) -> Arc<OnceLock<Files>> {
+    fn files_of(&self, root: &Path) -> Arc<OnceLock<(Vec<PathBuf>, bool)>> {
         let cell = cell(&self.files, root);
         cell.get_or_init(|| {
             let mut res = Resolver::new(self.fixed.clone(), None);
             let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
-            walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
+            if let Ok(cfg) = res.inside(root) {
+                walk(
+                    root,
+                    &cfg,
+                    &mut res,
+                    &mut files,
+                    &mut bytes,
+                    &mut capped,
+                    CAPS,
+                );
+            }
             (files, capped)
         });
         cell
     }
 
-    /// Every class of the project at `root` (as `Index::build` walks it), with its superclass.
-    /// A file that doesn't parse adds nothing; past the walk's caps there are none.
-    fn classes_of(&self, root: &Path) -> Classes {
-        let mut res = Resolver::new(self.fixed.clone(), None);
-        let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
-        walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
-        let mut classes = Classes::new();
-        if capped {
-            return classes;
-        }
-        let parsed = || self.parsed.lock().unwrap_or_else(|e| e.into_inner());
-        let known = parsed().get(root).cloned().unwrap_or_default();
+    /// The classes of the project at `root`. A file that doesn't parse has none; past the
+    /// walk's caps there are none at all.
+    fn classes_of(&self, root: &Path) -> ProjectClasses {
+        let cell = self.files_of(root);
+        let mut all = ProjectClasses::default();
+        let Some((files, false)) = cell.get() else {
+            return all;
+        };
+        let known = || self.known.lock().unwrap_or_else(|e| e.into_inner());
+        let before = known().get(root).cloned().unwrap_or_default();
         // the lint workers all wait for this, so it has every core
-        let found = par_map(&files, |f| {
+        let found = par_map(files, |f| {
             // before the read, so a change after it is seen the next time
             let mut now = stamp(f);
-            if let Some((then, classes)) = known.get(f)
+            if let Some((then, classes)) = before.get(f)
                 && now.as_ref() == Some(then)
             {
                 return Ok((now, classes.clone()));
             }
-            let mut classes = Classes::new();
-            match std::fs::read(f).map(String::from_utf8) {
-                Ok(Ok(src)) if src.contains("class") => {
-                    let tree = crate::parse(&src);
-                    if !tree.root_node().has_error() {
-                        super::spock::classes(tree.root_node(), &src, &mut classes);
-                    }
-                }
-                Ok(_) => {}
+            let classes = match std::fs::read(f).map(String::from_utf8) {
+                Ok(Ok(src)) => FileClasses::new(&src),
+                Ok(Err(_)) => FileClasses::default(),
                 // not kept, so it is tried again the next time
-                Err(_) => now = None,
-            }
+                Err(_) => {
+                    now = None;
+                    FileClasses::default()
+                }
+            };
             Ok((now, Arc::new(classes)))
         });
         // a file that made the scan panic: no classes, rather than an answer from some of them
         let Ok(found) = found.into_iter().collect::<Result<Vec<_>, _>>() else {
-            return classes;
+            return all;
         };
         // anew, without the files that are gone or that a config now excludes
-        let mut kept = Parsed::new();
-        for (f, (stamp, its)) in files.into_iter().zip(found) {
-            for (name, sups) in its.iter() {
-                let all: &mut Vec<_> = classes.entry(name.clone()).or_default();
-                all.extend(sups.iter().cloned());
+        let mut kept = Known::new();
+        for (i, (f, (stamp, its))) in files.iter().zip(found).enumerate() {
+            for name in &its.names {
+                all.named.entry(name.clone()).or_default().push(i);
+            }
+            if its.any {
+                all.any.push(i);
             }
             if let Some(stamp) = stamp {
-                kept.insert(f, (stamp, its));
+                kept.insert(f.clone(), (stamp, its.clone()));
             }
+            all.files.push((f.clone(), its));
         }
-        parsed().insert(root.to_path_buf(), Arc::new(kept));
-        classes
+        known().insert(root.to_path_buf(), Arc::new(kept));
+        all
     }
 
     /// Drop the UnusedPrivateMethod and UnusedPrivateField reports in `vs` (of `src`, the
@@ -248,7 +349,10 @@ impl Projects {
             return;
         };
         let cell = cell(&self.cache, &root);
-        let idx = cell.get_or_init(|| Index::build(&root, self.fixed.clone()));
+        let idx = cell.get_or_init(|| {
+            let files = self.files_of(&root);
+            files.get().map(Index::build).unwrap_or_default()
+        });
         let me = idx.position(&root, &file);
         vs.retain(|v| {
             let Some(name) = RULES
@@ -351,49 +455,80 @@ fn root_of(file: &Path) -> Option<PathBuf> {
 }
 
 impl Index {
-    fn build(root: &Path, fixed: Option<Config>) -> Index {
-        let mut res = Resolver::new(fixed, None);
-        let mut files = Vec::new();
-        let mut bytes = 0;
-        let mut capped = false;
-        walk(root, &mut res, &mut files, &mut bytes, &mut capped, CAPS);
+    fn build((files, capped): &(Vec<PathBuf>, bool)) -> Index {
         let mut idx = Index {
-            capped,
+            capped: *capped,
             ..Index::default()
         };
-        if capped {
+        if idx.capped {
             return idx;
         }
-        // in chunks, so only one chunk's words are held twice
-        for (c, chunk) in files.chunks(CHUNK).enumerate() {
-            let found = par_map(chunk, |f| {
-                let mut words: HashMap<Box<str>, u8> = HashMap::new();
-                // a file that went away or can't be read uses nothing
-                let src = std::fs::read(f).unwrap_or_default();
-                scan(&src, |w, kind| {
-                    let Ok(w) = std::str::from_utf8(w) else {
-                        return;
-                    };
-                    match words.get_mut(w) {
-                        Some(k) => *k |= kind,
-                        None => {
-                            words.insert(w.into(), kind);
-                        }
+        let shards = || -> Vec<Words> { (0..SHARDS).map(|_| Words::new()).collect() };
+        // Each worker's words, over all the files it took: it takes them in order, so a word's
+        // files are ascending, and the last one is the file at hand or an earlier one.
+        let parts = par_fold(files.len(), shards, |words, i| {
+            let at = u32::try_from(i).unwrap_or(u32::MAX - 1);
+            // a file that went away or can't be read uses nothing
+            let src = std::fs::read(&files[i]).unwrap_or_default();
+            scan(&src, |w, kind| {
+                let map = &mut words[shard(w)];
+                let Ok(w) = std::str::from_utf8(w) else {
+                    return;
+                };
+                match map.get_mut(w) {
+                    Some(files) => match files.last_mut() {
+                        Some((f, k)) if *f == at => *k |= kind,
+                        _ => files.push((at, kind)),
+                    },
+                    None => {
+                        map.insert(w.into(), vec![(at, kind)]);
                     }
-                });
-                Ok(words)
-            });
-            for (i, words) in found.into_iter().enumerate() {
-                let i = u32::try_from(c * CHUNK + i).unwrap_or(u32::MAX - 1);
-                // a file that made the scan panic may use any name, as past a cap
-                idx.capped |= words.is_err();
-                for (w, kind) in words.into_iter().flatten() {
-                    idx.words.entry(w).or_default().push((i, kind));
                 }
+            });
+        });
+        // a file that made the scan panic may use any name, as past a cap
+        let Some(parts) = parts.into_iter().collect::<Option<Vec<_>>>() else {
+            idx.capped = true;
+            return idx;
+        };
+        // the workers' maps of one shard, merged by whichever worker takes it
+        let mut by_shard: Vec<Vec<Words>> = (0..SHARDS).map(|_| Vec::new()).collect();
+        for part in parts {
+            for (all, words) in by_shard.iter_mut().zip(part) {
+                all.push(words);
             }
         }
-        idx.files = files;
+        let by_shard: Vec<_> = by_shard.into_iter().map(Mutex::new).collect();
+        let merged = par_fold(SHARDS, Vec::new, |done, i| {
+            let mut maps =
+                std::mem::take(&mut *by_shard[i].lock().unwrap_or_else(|e| e.into_inner()));
+            maps.sort_unstable_by_key(HashMap::len);
+            let mut all = maps.pop().unwrap_or_default();
+            for (w, files) in maps.into_iter().flatten() {
+                all.entry(w).or_default().extend(files);
+            }
+            for files in all.values_mut() {
+                files.sort_unstable();
+            }
+            done.push((i, all));
+        });
+        idx.words = shards();
+        for part in merged {
+            idx.capped |= part.is_none();
+            for (i, words) in part.into_iter().flatten() {
+                idx.words[i] = words;
+            }
+        }
+        idx.files = files.clone();
         idx
+    }
+
+    /// The files `word` appears in, and how.
+    fn uses(&self, word: &str) -> &[(u32, u8)] {
+        self.words
+            .get(shard(word.as_bytes()))
+            .and_then(|words| words.get(word))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// `file`'s index in `files`, also when it was named through a symlink.
@@ -411,16 +546,14 @@ impl Index {
     /// `FooService`). Not in a file that declares a type of that name itself: a copy of the
     /// class, or one of the same name in another package.
     fn used_elsewhere(&self, name: &str, kinds: u8, owner: &str, me: Option<u32>) -> bool {
-        let none = Vec::new();
-        let named = |w: &str| self.words.get(w).unwrap_or(&none);
-        let (a, b) = (named(owner), named(&lcfirst(owner)));
+        let (a, b) = (self.uses(owner), self.uses(&lcfirst(owner)));
         let names_owner = |f: u32| {
             [a, b].iter().any(|ps| {
                 ps.binary_search_by_key(&f, |x| x.0)
                     .is_ok_and(|i| ps[i].1 & DECL == 0)
             })
         };
-        named(name)
+        self.uses(name)
             .iter()
             .any(|&(f, k)| k & kinds != 0 && Some(f) != me && names_owner(f))
     }
@@ -428,54 +561,51 @@ impl Index {
     /// Whether `name` appears in one of the ways in `kinds` in a `.gradle` script other
     /// than `me`, whatever it names.
     fn used_in_build_script(&self, name: &str, kinds: u8, me: Option<u32>) -> bool {
-        self.words.get(name).is_some_and(|ps| {
-            ps.iter().any(|&(f, k)| {
-                k & kinds != 0
-                    && Some(f) != me
-                    && self
-                        .files
-                        .get(f as usize)
-                        .is_some_and(|p| p.extension().is_some_and(|e| e == "gradle"))
-            })
+        self.uses(name).iter().any(|&(f, k)| {
+            k & kinds != 0
+                && Some(f) != me
+                && self
+                    .files
+                    .get(f as usize)
+                    .is_some_and(|p| p.extension().is_some_and(|e| e == "gradle"))
         })
     }
 }
 
 /// The Groovy files under `dir` as a directory walk takes them: never through a symlink,
-/// not in skipped or excluded directories, and only regular files.
+/// not in skipped or excluded directories, and only regular files. `cfg` governs `dir`,
+/// unless it has a config of its own.
 fn walk(
     dir: &Path,
+    cfg: &Arc<Config>,
     res: &mut Resolver,
     out: &mut Vec<PathBuf>,
     bytes: &mut u64,
     capped: &mut bool,
     (max_files, max_bytes): (usize, u64),
 ) {
-    let Ok(cfg) = res.inside(dir) else {
+    let Ok(entries) = entries(dir) else {
+        return;
+    };
+    let Ok(cfg) = governing(&entries, dir, cfg, res) else {
         // a config that can't be read: nothing below it is linted either
         return;
     };
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
+    for (p, kind) in entries {
         if *capped {
             return;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if meta.is_dir() {
+        if kind.is_dir() {
             if !crate::is_skipped_dir(&p) && !cfg.excluded(&p) {
-                walk(&p, res, out, bytes, capped, (max_files, max_bytes));
+                walk(&p, &cfg, res, out, bytes, capped, (max_files, max_bytes));
             }
-        } else if meta.is_file() && crate::is_walked_file(&p) && !cfg.excluded(&p) {
-            *bytes += meta.len();
+        } else if kind.is_file() && crate::is_walked_file(&p) && !cfg.excluded(&p) {
+            let Ok(len) = std::fs::symlink_metadata(&p).map(|m| m.len()) else {
+                continue;
+            };
+            *bytes += len;
             out.push(p);
-            *capped =
-                out.len() > max_files || *bytes > max_bytes || meta.len() > crate::MAX_FILE_BYTES;
+            *capped = out.len() > max_files || *bytes > max_bytes || len > crate::MAX_FILE_BYTES;
         }
     }
 }
@@ -589,7 +719,15 @@ mod tests {
         let walked = |caps| {
             let (mut files, mut bytes, mut capped) = (Vec::new(), 0, false);
             let mut res = Resolver::new(None, None);
-            walk(&root, &mut res, &mut files, &mut bytes, &mut capped, caps);
+            walk(
+                &root,
+                &Arc::default(),
+                &mut res,
+                &mut files,
+                &mut bytes,
+                &mut capped,
+                caps,
+            );
             (files.len(), capped)
         };
         // 3 files of 6 bytes: at a cap is within it
@@ -597,6 +735,68 @@ mod tests {
         assert_eq!(walked((2, 18)), (3, true));
         assert_eq!(walked((3, 17)), (3, true));
         assert_eq!(walked((1, 18)), (2, true));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_files_class_names_are_found_without_parsing_it() {
+        let names = |src: &str| {
+            let found = FileClasses::new(src);
+            (found.names.join(" "), found.any)
+        };
+        let is = |n: &str| (n.to_string(), false);
+        assert_eq!(
+            names("class A { }\nabstract class B<T> extends A { }"),
+            is("A B")
+        );
+        assert_eq!(
+            names("class\n  A{}\nclass \\\n B {}\nclass\u{feff} C\u{a0}{}"),
+            is("A B C")
+        );
+        assert_eq!(names("class Caf\u{e9}$1_x{}"), is("Caf\u{e9}$1_x"));
+        // not a declaration, but no harm: the tree decides
+        assert_eq!(names("// a class of its own"), is("of"));
+        assert_eq!(
+            names("x.class\n(y)\nclasses = 1\nsubclass()\nclass"),
+            is("")
+        );
+        assert_eq!(names("class /* c */ A { }"), (String::new(), true));
+        assert_eq!(names("class// c\nA { }"), (String::new(), true));
+    }
+
+    #[test]
+    fn only_files_that_may_declare_the_class_are_parsed() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-lazy-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, src) in [
+            ("A.groovy", "class A extends B { }\n"),
+            ("B.groovy", "class /* c */ B extends Specification { }\n"),
+            ("C.groovy", "class C extends A { }\n"),
+            // two of one name that disagree, and one that doesn't parse
+            ("D.groovy", "class D extends A { }\n"),
+            ("D2.groovy", "class D { }\n"),
+            ("E.groovy", "class D extends A { \n"),
+        ] {
+            std::fs::write(root.join(name), src).unwrap();
+        }
+        let projects = Projects::new(None);
+        let classes = projects.classes_of(&root);
+        let spec = |name: &str| super::super::spock::spec(&|n| classes.decls(n), name, &|_| None);
+        let parsed = || -> Vec<_> {
+            let done = classes
+                .files
+                .iter()
+                .filter(|(_, c)| c.parsed.get().is_some());
+            done.map(|(f, _)| f.file_stem().unwrap().to_str().unwrap())
+                .collect()
+        };
+        assert_eq!(parsed(), Vec::<&str>::new());
+        assert_eq!(spec("A"), Some(true));
+        assert_eq!(parsed(), ["A", "B"]);
+        assert_eq!(spec("D"), None);
+        assert_eq!(classes.decls("D").unwrap().len(), 2);
+        assert_eq!(spec("Gone"), None);
+        assert_eq!(parsed(), ["A", "B", "D", "D2", "E"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -609,10 +809,12 @@ mod tests {
         write("B.groovy", "class B extends Specification { }\n");
         write("C.groovy", "class C { }\n");
         let projects = Projects::new(None);
-        let spec =
-            |name: &str| super::super::spock::spec(&projects.classes_of(&root), name, &|_| None);
+        let spec = |name: &str| {
+            let classes = projects.classes_of(&root);
+            super::super::spock::spec(&|name| classes.decls(name), name, &|_| None)
+        };
         let kept = |name: &str| {
-            projects.parsed.lock().unwrap()[&root][&root.join(name)]
+            projects.known.lock().unwrap()[&root][&root.join(name)]
                 .1
                 .clone()
         };
@@ -628,7 +830,7 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &kept("A.groovy")), "A was not parsed again");
         assert!(!Arc::ptr_eq(&b, &kept("B.groovy")));
         assert_eq!(
-            projects.parsed.lock().unwrap()[&root].len(),
+            projects.known.lock().unwrap()[&root].len(),
             2,
             "C is forgotten"
         );
