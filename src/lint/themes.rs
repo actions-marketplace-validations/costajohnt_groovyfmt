@@ -301,6 +301,8 @@ struct File<'t> {
     script: OnceCell<Type<'t>>,
     /// What the file calls `lock()` or the like on.
     locks: OnceCell<HashSet<&'t str>>,
+    /// The methods the file calls, by name.
+    called: OnceCell<HashSet<&'t str>>,
     /// The parameters and variables of each method or other member asked about, by its node
     /// id.
     locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
@@ -707,6 +709,32 @@ impl<'t> Cx<'t, '_> {
                 .filter(|(_, f)| f.to_ascii_lowercase().contains("lock"))
                 .filter_map(|(o, _)| o.map(|o| text(o, self.src).trim_start_matches("this.")))
                 .collect()
+        });
+        all.contains(name)
+    }
+
+    /// Whether the file calls a method `name` on anything, or refers to one (`x.&name`).
+    pub fn is_called(&self, name: &str) -> bool {
+        let all = self.file.called.get_or_init(|| {
+            let mut all: HashSet<&str> = self.calls().map(|(_, name)| name).collect();
+            // `'a name'()`
+            for n in self
+                .nodes
+                .iter()
+                .filter(|n| n.kind() == "method_invocation")
+            {
+                let f = n.child(0).map_or("", |f| text(f, self.src));
+                if let Some(q) = f.chars().next_back().filter(|c| matches!(c, '\'' | '"')) {
+                    all.extend(f[..f.len() - 1].rsplit(q).next());
+                }
+            }
+            for mark in [".&", "::"] {
+                all.extend(self.src.split(mark).skip(1).filter_map(|s| {
+                    let s = s.trim_start();
+                    s.split(|c: char| !c.is_alphanumeric() && c != '_').next()
+                }));
+            }
+            all
         });
         all.contains(name)
     }
@@ -1212,6 +1240,16 @@ pub(super) mod tests {
             ))
         };
         crate::scaling::assert_scales_up_to("fields", fields, 250, 8_000, 4, 8);
+        // tests that nothing calls
+        let tests = |n: usize| {
+            let methods: String = (0..n)
+                .map(|i| format!("  void testA{i}() {{ f{i}() }}\n"))
+                .collect();
+            lint(format!(
+                "import org.junit.Test\nclass ATest {{\n{methods}}}\n"
+            ))
+        };
+        crate::scaling::assert_scales_up_to("lost tests", tests, 250, 8_000, 4, 8);
         // classes in classes, none of which has the field
         let nested = |n: usize| {
             let (open, close) = ("class A {\n".repeat(n), "}\n".repeat(n));

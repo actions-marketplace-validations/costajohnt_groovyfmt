@@ -360,7 +360,7 @@ Where these differ from CodeNarc on purpose:
 
 | Rule | Default | Flags |
 |---|---|---|
-| JUnitLostTest | on | a public `void test...()` without an annotation, in a class that extends nothing and has none either, in a file that imports from `org.junit` |
+| JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
 
 JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
 
