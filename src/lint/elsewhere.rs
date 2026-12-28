@@ -426,7 +426,7 @@ impl Projects {
             }
             if listed() {
                 // no answer, rather than another file of that name
-                return Ok(Vec::from_iter(in_project(&f).then_some(f)));
+                return Ok(Vec::from_iter(under(&root, &f).then_some(f)));
             }
         }
         let cell = self.files_of(&root);
@@ -469,13 +469,14 @@ impl Projects {
     }
 }
 
-/// Whether `file` is in its project once links are followed, its directories' included: a pull
+/// Whether `file` is under `root` once links are followed, its directories' included: a pull
 /// request can commit a link, and an editor must not show text from outside the repository.
-/// The walk needs no such check, as it follows no links.
-pub(crate) fn in_project(file: &Path) -> bool {
+/// `root` is that of the calling file: a linked directory may hold a `.git` or a config, which
+/// would make it the root of the files in it. The walk needs no such check, as it follows no
+/// links.
+fn under(root: &Path, file: &Path) -> bool {
     let real = |p: &Path| std::fs::canonicalize(p).ok();
-    let root = root_of(file).and_then(|r| real(&r));
-    root.is_some_and(|root| real(file).is_some_and(|f| f.starts_with(root)))
+    real(root).is_some_and(|root| real(file).is_some_and(|f| f.starts_with(root)))
 }
 
 /// The nearest directory above `file` holding `.git` or a config file.
