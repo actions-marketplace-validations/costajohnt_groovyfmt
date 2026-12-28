@@ -8,7 +8,7 @@ use super::ast::{is_path, operator, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::shorter::number_type;
 use super::themes::{Cx, arguments, block_statements, called, name_of};
-use super::unnecessary::{IMPLICIT_ELSE, last_statement, next_statement};
+use super::unnecessary::{IMPLICIT_ELSE, is_answer, last_statement, next_statement};
 use super::{Edit, Rule, Violation, at, has_interpolation};
 use crate::text;
 use tree_sitter::Node;
@@ -158,7 +158,7 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
 }
 
 /// A fix that puts `with` in the place of `range`, unless that is long or has a comment.
-fn moved(cx: &Cx, range: std::ops::Range<usize>, with: impl FnOnce() -> String) -> Option<Edit> {
+pub(super) fn moved(cx: &Cx, range: std::ops::Range<usize>, with: impl FnOnce() -> String) -> Option<Edit> {
     (range.len() <= MOST_CODE && !cx.has_comment(range.clone())).then(|| Edit {
         with: with(),
         range,
@@ -217,7 +217,7 @@ fn run(all: &[Node]) -> usize {
 
 /// AddEmptyString and ConsecutiveStringConcatenation, once for a whole chain of `+`.
 fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
-    if cx.is_marked(n) {
+    if cx.shorter().chained(n) {
         return;
     }
     let is_sum = |x: Node| x.kind() == "binary_expression" && operator(x) == "+";
@@ -232,7 +232,7 @@ fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
             all.push(left);
             break;
         }
-        cx.mark(left);
+        cx.shorter().chain(left);
         sum = left;
     }
     all.reverse();
@@ -249,6 +249,7 @@ fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     }
     // only at the start: in `xs + 'a' + 'b'` each may be added to a list
     let count = run(&all);
+    // a chain of `+` is looked at once, from its outermost one
     if count >= 2 {
         let range = first.start_byte()..all[count - 1].end_byte();
         let with = joined(cx.src, &all[..count]);
@@ -267,7 +268,7 @@ fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
 
 /// ConsecutiveLiteralAppends, once for a whole chain of calls.
 fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
-    if cx.is_marked(n) {
+    if cx.shorter().chained(n) {
         return;
     }
     // the only argument of each call, the last first
@@ -281,7 +282,7 @@ fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
         };
         match called(cx.src, on) {
             Some((Some(_), "append")) if on.kind() == "method_invocation" => {
-                cx.mark(on);
+                cx.shorter().chain(on);
                 link = on;
             }
             _ => break on,
@@ -479,8 +480,9 @@ fn inverted_condition(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     });
 }
 
-/// The constant that a statement returns, or a block of only that statement.
-fn returned(s: Node) -> Option<Node> {
+/// The constant that a statement returns, or a block of only that statement. `answer`: the
+/// statement's value is returned without the word too.
+fn returned(s: Node, answer: bool) -> Option<Node> {
     let s = match s.kind() {
         "block" => match block_statements(s)[..] {
             [s] => s,
@@ -489,7 +491,7 @@ fn returned(s: Node) -> Option<Node> {
         _ => s,
     };
     s.named_child(0).filter(|x| {
-        s.kind() == "return_statement"
+        (s.kind() == "return_statement" || (answer && s.kind() == "expression_statement"))
             && matches!(
                 x.kind(),
                 "string_literal"
@@ -505,22 +507,21 @@ fn returned(s: Node) -> Option<Node> {
 /// IfStatementCouldBeTernary.
 fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let part = |f| n.child_by_field_name(f);
-    let (Some(condition), Some(a)) = (part("condition"), part("consequence").and_then(returned))
+    let (Some(condition), Some(a)) = (part("condition"), part("consequence").and_then(|s| returned(s, false)))
     else {
         return;
     };
     let (end, b) = match part("alternative") {
-        Some(other) => (n, returned(other)),
+        Some(other) => (n, returned(other, false)),
         None => {
             let next = next_statement(cx, n).filter(|s| {
                 let last = cx.parent(*s).and_then(last_statement) == Some(*s);
-                last && s.kind() == "return_statement"
-                    && cx
+                last && cx
                         .options
                         .bool("IfStatementCouldBeTernary", "checkLastStatementImplicitElse")
             });
             let Some(next) = next else { return };
-            (next, returned(next))
+            (next, returned(next, is_answer(cx, next)))
         }
     };
     let Some(b) = b else { return };
@@ -694,5 +695,348 @@ fn nested_collect(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                 "collectNested { } goes into nested lists itself".into(),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::Config;
+    use crate::lint::themes::tests::{lines, walk};
+    use crate::lint::unnecessary::tests::{fixed, fixes, reports_only, silent};
+    use std::path::Path;
+
+    #[test]
+    fn concatenation() {
+        let rule = "ConsecutiveStringConcatenation";
+        fixes(
+            rule,
+            &[
+                ("x = 'a' + 'b' + 'c' + d\n", "x = 'abc' + d\n"),
+                ("x = \"a\" + \"b\"\n", "x = \"ab\"\n"),
+                ("f('a' + 'b', 'c' + '$d')\n", "f('ab', 'c$d')\n"),
+                ("assert x == 'a' + 'b'\n", "assert x == 'ab'\n"),
+            ],
+        );
+        reports_only(
+            rule,
+            &[
+                // joined, `$b` would be a variable
+                "x = \"a$b\" + \"c\"\n",
+                "x = \"a\\$\" + \"b\"\n",
+                "x = 'a' + \"b\"\n",
+                "x = 'a\\n' + 'b'\n",
+                "x = 'a' + 1\n",
+                "x = '''a''' + '''b'''\n",
+                "x = 'a' + /* why */ 'b'\n",
+            ],
+        );
+        silent(
+            rule,
+            &[
+                // `x` may be a list
+                "y = x + 'a' + 'b'\n",
+                "x = 'a' +\n    'b'\n",
+                "x = 1 + 2\n",
+                "x = 'a' + b + 'c'\n",
+                "x = 'a' - 'b'\n",
+                "x = 'a' + ('b' + c)\n",
+            ],
+        );
+        let rule = "AddEmptyString";
+        reports_only(rule, &["x = '' + a\n", "x = \"\" + a + b\n"]);
+        silent(rule, &["x = a + ''\n", "x = ' ' + a\n", "x = '' - a\n", "x = \"$a\" + b\n"]);
+    }
+
+    #[test]
+    fn appends() {
+        let rule = "ConsecutiveLiteralAppends";
+        fixes(
+            rule,
+            &[
+                (
+                    "def f(StringBuilder b) { b.append('a').append('b').append('c').append(d) }\n",
+                    "def f(StringBuilder b) { b.append('abc').append(d) }\n",
+                ),
+                (
+                    "x = new StringBuilder().append(a).append('b').append('c')\n",
+                    "x = new StringBuilder().append(a).append('bc')\n",
+                ),
+            ],
+        );
+        reports_only(
+            rule,
+            &[
+                // any class can have an append
+                "x.append('a').append('b')\n",
+                "def f(StringBuilder b) { b.append('a').append(1) }\n",
+                "def f(StringBuilder b) { b.append(\"$a\").append('b') }\n",
+            ],
+        );
+        assert_eq!(
+            lines("x.append('a').append('b').append(c).append('d').append('e')\n", rule),
+            [1, 1]
+        );
+        silent(
+            rule,
+            &[
+                "x.append('a')\nx.append('b')\n",
+                "x.append('a').append(b)\n",
+                "x.append(1).append(2)\n",
+                "x.append('a')\n    .append('b')\n",
+                "x.append('a', 1).append('b')\n",
+                "x.append('a').add('b')\n",
+            ],
+        );
+    }
+
+    #[test]
+    fn ternaries() {
+        let rule = "ConfusingTernary";
+        fixes(
+            rule,
+            &[
+                ("x = a != b ? c : d\n", "x = a == b ? d : c\n"),
+                ("x = !a ? 1 : f(2)\n", "x = a ? f(2) : 1\n"),
+                ("x = (!a.b()) ? c + 1 : d\n", "x = (a.b()) ? d : c + 1\n"),
+                ("x = !(a && b)\n    ? c\n    : d\n", "x = (a && b)\n    ? d\n    : c\n"),
+            ],
+        );
+        reports_only(
+            rule,
+            &["x = !a ? b : c ? d : e\n", "x = !a /* why */ ? b : c\n"],
+        );
+        silent(
+            rule,
+            &[
+                "x = a != null ? b : c\n",
+                "x = a != true ? b : c\n",
+                "x = a == b ? c : d\n",
+                "x = !!a ? b : c\n",
+                "x = !a ?: b\n",
+                "x = !a && b ? c : d\n",
+            ],
+        );
+        let rule = "TernaryCouldBeElvis";
+        fixes(
+            rule,
+            &[
+                ("x = a ? a : b\n", "x = a ?: b\n"),
+                ("x = (a) ? a : b + 1\n", "x = (a) ?: b + 1\n"),
+            ],
+        );
+        reports_only(rule, &["x = a() ? a() : b\n", "x = a ? a : b ? c : d\n"]);
+        silent(rule, &["x = a ? b : a\n", "x = a.b ? a.b : c\n", "x = !a ? a : b\n"]);
+    }
+
+    #[test]
+    fn inverted() {
+        let rule = "InvertedCondition";
+        fixes(
+            rule,
+            &[
+                ("if (null == a.b()) { c() }\n", "if (a.b() == null) { c() }\n"),
+                (
+                    "def f(String a) { 'b' == a }\n",
+                    "def f(String a) { a == 'b' }\n",
+                ),
+            ],
+        );
+        reports_only(
+            rule,
+            &["x = 1 == a\n", "def f(a) { 'b' == a }\n", "x = null == a + b\n"],
+        );
+        silent(
+            rule,
+            &["x = a == null\n", "x = null != a\n", "x = \"$a\" == b\n", "x = 1 < a\n"],
+        );
+        let rule = "InvertedIfElse";
+        fixes(
+            rule,
+            &[(
+                "if (!a) {\n  b() // one\n} else {\n  c()\n}\n",
+                "if (a) {\n  c()\n} else {\n  b() // one\n}\n",
+            )],
+        );
+        reports_only(
+            rule,
+            &["if (!a) b()\nelse { c() }\n", "if (!a) { b() } /* c */ else { d() }\n"],
+        );
+        silent(
+            rule,
+            &[
+                "if (!a) { b() }\n",
+                "if (!a) { b() } else if (c) { d() }\n",
+                "if (a) { b() } else if (!c) { d() } else { e() }\n",
+                "if (a) { b() } else { c() }\n",
+                "if (!a && b) { c() } else { d() }\n",
+                "if (!a) { b() } else c()\n",
+            ],
+        );
+    }
+
+    #[test]
+    fn if_to_ternary() {
+        let rule = "IfStatementCouldBeTernary";
+        fixes(
+            rule,
+            &[
+                (
+                    "def f() {\n  if (a && b) { return 1 }\n  else { return 2 }\n}\n",
+                    "def f() {\n  return a && b ? 1 : 2\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a) return 'b'\n  return null\n}\n",
+                    "def f() {\n  return a ? 'b' : null\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a) return []\n  [1]\n}\n",
+                    "def f() {\n  return a ? [] : [1]\n}\n",
+                ),
+            ],
+        );
+        reports_only(
+            rule,
+            &[
+                // the 1 would become a BigDecimal
+                "def f() { if (a) { return 1 } else { return 2.5 } }\n",
+                "def f() { if (a) { return 1 } else { return 'b' } }\n",
+                "def f() { if (a) { return true } else { return false } }\n",
+                "def f() { if (a) { return 1 } else { /* why */ return 2 } }\n",
+                "def f() { if (a) { return \"$b\" } else { return 'c' } }\n",
+            ],
+        );
+        silent(
+            rule,
+            &[
+                "def f() { if (a) { return b } else { return 1 } }\n",
+                "def f() { if (a) { return 1 }\n  b()\n  return 2 }\n",
+                "def f() { if (a) { b(); return 1 } else { return 2 } }\n",
+                "def f() { if (a) { 1 } else { 2 } }\n",
+                "def f() { if (b) { if (a) { return 1 }\n  2 }\n  c() }\n",
+            ],
+        );
+        let cfg = Config::parse(&format!(
+            "[lint]\n{rule} = {{ checkLastStatementImplicitElse = false }}\n"
+        ))
+        .unwrap();
+        let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
+        let src = "def f() { if (a) { return 1 }\n return 2 }\n";
+        let vs = crate::lint::lint_with(Path::new("A.groovy"), src, &cx).unwrap();
+        assert!(vs.iter().all(|v| v.rule != rule));
+    }
+
+    #[test]
+    fn elvis() {
+        let rule = "CouldBeElvis";
+        fixes(
+            rule,
+            &[
+                (
+                    "def f(a) {\n  if (!a) {\n    a = b()\n  }\n  a\n}\n",
+                    "def f(a) {\n  a = a ?: b()\n  a\n}\n",
+                ),
+                (
+                    "def a = b()\nif (!a) a = c ? d : e\nf(a)\n",
+                    "def a = b()\na = a ?: (c ? d : e)\nf(a)\n",
+                ),
+            ],
+        );
+        reports_only(
+            rule,
+            &[
+                // the value of the method would be another
+                "def f(a) { if (!a) { a = 1 } }\n",
+                // `b = b` may call a setter
+                "class A { def b; def f() { if (!b) { b = 1 }\n  c() } }\n",
+                "def f(a) { if (!a.b) { a.b = 1 }\n  c() }\n",
+                "def f(a) { if (!a) { a = 1 /* why */ }\n  c() }\n",
+                "@CompileStatic class A { def f(a) { if (!a) { a = 1 }\n  c() } }\n",
+            ],
+        );
+        silent(
+            rule,
+            &[
+                "def f(a) { if (!a) { b = 1 }\n  c() }\n",
+                "def f(a) { if (!a) { a += 1 }\n  c() }\n",
+                "def f(a) { if (!a) { a = 1 } else { d() }\n  c() }\n",
+                "def f(a) { if (!a) { a = 1; d() }\n  c() }\n",
+                "def f(a) { if (a) { a = 1 }\n  c() }\n",
+                "def f(a) { if (a == null) { a = 1 }\n  c() }\n",
+            ],
+        );
+    }
+
+    #[test]
+    fn collects() {
+        let rule = "UseCollectMany";
+        reports_only(
+            rule,
+            &["x = a.collect { it.b }.flatten()\n", "x = a.collect(b).flatten()\n"],
+        );
+        silent(
+            rule,
+            &[
+                "x = a.collect { it.b }.flatten(1)\n",
+                "x = a.collect([]) { it.b }.flatten()\n",
+                "x = a.flatten()\n",
+                "x = a.collect().flatten()\n",
+            ],
+        );
+        let rule = "UseCollectNested";
+        reports_only(
+            rule,
+            &[
+                "x = a.collect { it.collect { it + 1 } }\n",
+                "x = a.collect { b -> b.collect { it + 1 } }\n",
+                "x = a.collect([]) { b -> b.collect([]) { it + 1 } }\n",
+            ],
+        );
+        silent(
+            rule,
+            &[
+                "x = a.collect { b.collect { it + 1 } }\n",
+                "x = a.collect { b -> it.collect { it + 1 } }\n",
+                "x = a.collect { it.b.collect { it + 1 } }\n",
+                "x = a.each { it.collect { it + 1 } }\n",
+                "x = a.collect { f(it.collect { it + 1 }) }\n",
+            ],
+        );
+    }
+
+    #[test]
+    fn long_code_is_only_reported() {
+        let long = "b()\n".repeat(2000);
+        let src = format!("if (!a) {{\n{long}}} else {{\nc()\n}}\n");
+        assert_eq!(fixed(&src, "InvertedIfElse"), (src, vec![1]));
+    }
+
+    #[test]
+    fn these_rules_are_linear() {
+        for (what, open, close) in [
+            ("if in if", "if (!a) { b = null == c\n", "} else { d() }\n"),
+            ("else in else", "if (a) { return 1 } else {\n", "}\n"),
+            ("closures", "a.collect { it.collect { !a ? b : (\n", "1) } }.flatten()\n"),
+        ] {
+            let run = |n: usize| {
+                let src = format!("def f() {{\n{}{}}}\n", open.repeat(n), close.repeat(n));
+                std::hint::black_box(walk(&src));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 25, 400, 4, 8);
+        }
+        for (what, start, one) in [
+            ("a chain of +", "'a'", " + 'a'"),
+            ("a chain of calls", "x", ".append('a').append(b)"),
+            ("ternaries", "1", " == a ? a : a"),
+        ] {
+            let run = |n: usize| {
+                std::hint::black_box(walk(&format!("x = {start}{}\n", one.repeat(n))));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 50, 800, 4, 8);
+        }
+        let line = |n: usize| {
+            let one = "if (!a) { a = 'b' + 'c' }; ";
+            std::hint::black_box(walk(&format!("def f(a) {{ {} }}\n", one.repeat(n))));
+        };
+        crate::scaling::assert_scales_up_to("a line of ifs", line, 250, 8_000, 4, 8);
     }
 }

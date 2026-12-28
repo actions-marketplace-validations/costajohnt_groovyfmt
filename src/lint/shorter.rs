@@ -11,7 +11,7 @@ use super::themes::{Cx, arguments, block_statements, called, name_of, type_name}
 use super::unnecessary::short;
 use super::{Edit, Rule, Violation, at, has_interpolation};
 use crate::text;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -267,10 +267,11 @@ pub(super) struct Facts<'t> {
     by_identity: OnceCell<bool>,
     /// The end of the last closure that sets up a Spock mock, in bytes.
     mock_end: Cell<usize>,
+    chains: RefCell<HashSet<usize>>,
 }
 
 impl<'t> Facts<'t> {
-    fn is_static(&self, cx: &Cx) -> bool {
+    pub fn is_static(&self, cx: &Cx) -> bool {
         *self.is_static.get_or_init(|| {
             ["CompileStatic", "TypeChecked"]
                 .iter()
@@ -319,8 +320,23 @@ impl<'t> Facts<'t> {
         })
     }
 
+    /// The binary expressions and calls that are part of a chain already looked at.
+    pub fn chained(&self, n: Node) -> bool {
+        self.chains.borrow().contains(&n.id())
+    }
+
+    pub fn chain(&self, n: Node) {
+        self.chains.borrow_mut().insert(n.id());
+    }
+
+    /// Whether every declaration of `name` in the file makes a new object of a type that
+    /// `wanted` takes, or gives the variable that type.
+    pub fn is_made_as(&self, cx: &Cx<'t, '_>, name: &str, wanted: impl Fn(&str) -> bool) -> bool {
+        self.type_of(cx, name).is_some_and(wanted)
+    }
+
     /// The type that every declaration of `name` in the file gives it.
-    fn type_of(&self, cx: &Cx<'t, '_>, name: &str) -> Option<&str> {
+    pub fn type_of(&self, cx: &Cx<'t, '_>, name: &str) -> Option<&str> {
         let all = self.types.get_or_init(|| {
             let mut all: HashMap<&'t str, Option<String>> = HashMap::new();
             let mut add = |name: &'t str, t: Option<Node>| {
@@ -417,7 +433,7 @@ fn delete(range: std::ops::Range<usize>) -> Edit {
 }
 
 /// Whether any expression can take the place of `n`, as nothing binds tighter around it.
-fn is_whole(cx: &Cx, n: Node) -> bool {
+pub(super) fn is_whole(cx: &Cx, n: Node) -> bool {
     cx.parent(n).is_some_and(|p| {
         matches!(
             p.kind(),
@@ -444,7 +460,7 @@ fn is_receiver(cx: &Cx, n: Node) -> bool {
 }
 
 /// The class a number literal makes, by its suffix or its size.
-fn number_type(t: &str) -> Option<&'static str> {
+pub(super) fn number_type(t: &str) -> Option<&'static str> {
     let t = t.replace('_', "");
     let hex = t.starts_with("0x") || t.starts_with("0X");
     Some(match t.chars().last()? {

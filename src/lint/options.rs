@@ -6,7 +6,7 @@
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
 use super::pattern::{Names, Pattern};
-use super::{Rule, Violation, design, general, shorter, unnecessary, unused};
+use super::{Rule, Violation, design, general, shorter, simplify, unnecessary, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -53,6 +53,7 @@ const PARTS: &[&[RuleOptions]] = &[
     design::OPTIONS,
     unnecessary::OPTIONS,
     shorter::OPTIONS,
+    simplify::OPTIONS,
 ];
 
 /// The options of every rule.
