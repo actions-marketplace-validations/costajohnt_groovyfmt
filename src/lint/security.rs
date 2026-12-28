@@ -1,7 +1,7 @@
 //! CodeNarc's `security` rules. JavaIoPackageAccess isn't here: it reports every
 //! `new File(...)`, for a rule of Enterprise JavaBeans that few programs follow. Nor is
 //! NonFinalSubclassOfSensitiveInterface: it guards against code that a SecurityManager
-//! confines, which Java 24 dropped.
+//! confines, which Java 24 disabled.
 
 use super::ast::{has_modifier, params};
 use super::themes::{Cx, arguments, name_of, type_name};
