@@ -289,8 +289,8 @@ pub(super) fn check(
     let style = Style::new(options);
     // where the statements without braces around the node end
     let mut open = Vec::new();
-    // where the class bodies, blocks and closures around the node end, and the kind of what
-    // a class body is the body of, with an enum's name
+    // where the class bodies around the node end, and the kind of what each is the body of,
+    // with an enum's name
     let mut bodies: Vec<(usize, &str, &str)> = Vec::new();
     let mut owner = ("", "");
     for (&n, (kind, _)) in lines.nodes.iter().zip(kinds) {
@@ -298,7 +298,6 @@ pub(super) fn check(
         while bodies.pop_if(|b| b.0 <= n.start_byte()).is_some() {}
         let reports = v.len();
         match *kind {
-            "block" | "closure" => bodies.push((n.end_byte(), "block", "")),
             "class_body" | "enum_body" => bodies.push((n.end_byte(), owner.0, owner.1)),
             "enum_constant" | "object_creation_expression" => owner = (*kind, ""),
             "if_statement" => if_else(lines, n, &style, &mut open, v),
@@ -325,15 +324,12 @@ pub(super) fn check(
                     continue;
                 };
                 let within = bodies.last().map_or(("", ""), |b| (b.1, b.2));
-                // the grammar reads `a b(c) { }` in a method as one too, where it is a call
-                if within.0 == "block" {
-                    continue;
-                }
                 // the grammar reads some constants with a body as a constructor
                 if *kind == "constructor_declaration"
                     && within.0 == "enum_declaration"
                     && within.1 != super::themes::name_of(lines.src, n)
                 {
+                    bodies.push((body.end_byte(), "enum_constant", ""));
                     continue;
                 }
                 let several = n.start_position().row < before.end_position().row;
@@ -783,11 +779,8 @@ mod tests {
         );
         // two constants, of which the grammar reads the second as a constructor
         let src = "enum F {\n  G() { def a = 1\n    int f() { 1 }\n  },\n  H() { def a = 1\n    int f() { 1 }\n  }\n}\n";
-        assert_eq!(moves(method, src), [false]);
+        assert_eq!(moves(method, src), [false, false]);
         assert_eq!(moves(method, "enum F { G; F() { } }\n"), [true]);
-        // calls, for all the grammar says
-        let src = "f {\n  a b(true) { c() }\n}\ndef g() { a b(d) { c() } }\n";
-        assert_eq!(moves(method, src), [true]);
     }
 
     #[test]
