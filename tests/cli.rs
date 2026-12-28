@@ -4969,9 +4969,12 @@ fn severities_reach_every_output() {
     let o = stdout(&run(&d.0, &["--rules"], None));
     let line = |rule: &str| o.lines().find(|l| l.contains(rule)).unwrap().to_string();
     assert!(line(" UnusedImport ").starts_with("on   UnusedImport "));
-    assert!(line(" UnusedImport ").ends_with(" [error]"), "{o}");
-    assert!(line(" UnnecessarySemicolon ").ends_with(" [info]"), "{o}");
-    assert_eq!(o.matches(" [").count(), 2, "warnings are unmarked: {o}");
+    assert!(line(" UnusedImport ").ends_with(" [error, config]"), "{o}");
+    assert!(
+        line(" UnnecessarySemicolon ").ends_with(" [info, config]"),
+        "{o}"
+    );
+    assert_eq!(o.matches(" [").count(), 2, "the defaults are unmarked: {o}");
     let o = stdout(&run(&d.0, &["--explain", "UnusedImport"], None));
     assert!(o.contains("Here: on (error)."), "{o}");
 }
@@ -5073,4 +5076,58 @@ fn fail_on_with_fix_strict_and_baseline() {
     d.write(".groovyfmt.toml", &format!("[lint]\n{MIXED}\n"));
     assert_eq!(code(&["--fix", "--fail-on", "error"]), Some(0));
     assert_eq!(d.read("B.groovy"), "def a = 1\n");
+}
+
+#[test]
+fn presets_choose_the_rules_and_rules_says_so() {
+    let d = Dir::new("presets");
+    d.write("A.groovy", LINTED);
+    d.write(
+        "build.gradle",
+        "dependencies {\n    implementation 'a:b:+'\n}\ndef a = 1;\n",
+    );
+    let lint = || {
+        let o = run(&d.0, &["--lint"], None);
+        let rules: Vec<String> = stdout(&o)
+            .lines()
+            .map(|l| l.split(": ").nth(1).unwrap().to_string())
+            .collect();
+        rules
+    };
+    let defaults = [
+        "UnusedImport",
+        "UnnecessarySemicolon",
+        "UnnecessarySemicolon",
+    ];
+    assert_eq!(lint(), defaults);
+    d.write(".groovyfmt.toml", "[lint]\nextends = [\"recommended\"]\n");
+    assert_eq!(lint(), defaults);
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nextends = [\"gradle\"]\nUnusedImport = \"error\"\nGradleJcenter = false\nGradleRemovedApi = true\n",
+    );
+    assert_eq!(lint(), ["UnusedImport", "GradleDynamicVersion"]);
+
+    let o = stdout(&run(&d.0, &["--rules"], None));
+    assert_eq!(o.lines().count(), groovyfmt::lint::RULES.len());
+    for (rule, on, note) in [
+        ("UnusedImport", "on ", " [error, config]"),
+        ("GradleRemovedApi", "on ", " [config]"),
+        ("GradleJcenter", "off", " [config]"),
+        ("GradleDynamicVersion", "on ", " [preset gradle]"),
+        ("DeadCode", "off", " [in no preset used]"),
+    ] {
+        let l = o.lines().find(|l| l[5..].starts_with(&format!("{rule} ")));
+        let l = l.unwrap_or_else(|| panic!("{rule}: {o}"));
+        assert!(l.starts_with(on) && l.ends_with(note), "{l}");
+    }
+
+    d.write(".groovyfmt.toml", "[lint]\nextends = [\"nope\"]\n");
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains("unknown preset `nope` in `lint.extends` (known: recommended, all, gradle, jenkins, spock)"),
+        "{}",
+        stderr(&o)
+    );
 }

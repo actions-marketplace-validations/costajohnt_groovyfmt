@@ -101,6 +101,24 @@ const PARTS: &[&[Rule]] = &[
     basic::LATE_RULES,
 ];
 
+/// The presets `[lint] extends` takes. What each holds is worked out from the rule table
+/// (`in_preset`), never listed, so a new rule is in the right ones by its `default` and name.
+pub const PRESETS: &[&str] = &["recommended", "all", "gradle", "jenkins", "spock"];
+
+/// Whether `preset` turns `rule` on: `recommended` the rules on by default, `all` every
+/// rule, and the others every rule, on by default or not, whose name starts with theirs
+/// (`GradleJcenter`), as each rule about one of those tools does.
+pub fn in_preset(preset: &str, rule: &Rule) -> bool {
+    match preset {
+        "recommended" => rule.default,
+        "all" => true,
+        "gradle" => rule.name.starts_with("Gradle"),
+        "jenkins" => rule.name.starts_with("Jenkins"),
+        "spock" => rule.name.starts_with("Spock"),
+        _ => false,
+    }
+}
+
 const fn count(parts: &[&[Rule]]) -> usize {
     let (mut n, mut i) = (0, 0);
     while i < parts.len() {
@@ -1123,6 +1141,24 @@ mod tests {
         for name in PARTLY_FIXABLE {
             let r = RULES.iter().find(|r| r.name == *name).expect(name);
             assert!(!r.fixable, "{name}");
+        }
+    }
+
+    #[test]
+    fn presets_follow_the_rules() {
+        let of = |p: &str| RULES.iter().filter(|r| in_preset(p, r)).count();
+        assert!(PRESETS.iter().all(|p| of(p) > 0), "each has an arm");
+        assert_eq!(of("all"), RULES.len());
+        assert_eq!(of("nope"), 0);
+        // the names the domain presets go by: each module's rules follow them
+        for (preset, module) in [
+            ("gradle", gradle::RULES),
+            ("jenkins", jenkins::RULES),
+            ("spock", spock::RULES),
+        ] {
+            for r in module {
+                assert!(in_preset(preset, r), "{} isn't in {preset}", r.name);
+            }
         }
     }
 
