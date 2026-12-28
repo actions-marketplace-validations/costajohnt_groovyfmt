@@ -798,7 +798,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 
 A Gradle fix is made only where its report fires, so the wrapper version still decides: a build pinned to a Gradle that still has `testCompile` is left alone, as is a configuration the build declares itself (`configurations { runtime }`, `create('runtime')`, `register('runtime')` and the like in that block).
 
-A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes.
+A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes. A file that needs more keeps the fixes of those 64, and what is left is still reported; run it again to go on.
 
 An import from the file's own package is removed only when the file declares no class of the same name. An `UnnecessaryGroovyImport` is never removed, since it can be what beats a same-named class in the package, which one file can't show.
 

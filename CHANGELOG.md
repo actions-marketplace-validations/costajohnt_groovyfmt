@@ -21,6 +21,9 @@
 
 ### Fixed
 
+- `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
+- `--fix` keeps the fixes of its 64 passes in a file that needs more. It threw them away.
+- `--fix` is faster on a file with thousands of fixes.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 
 ## 0.33.0 (2026-12-28)

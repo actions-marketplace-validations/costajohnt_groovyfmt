@@ -8,12 +8,13 @@
 //! statement another's body, and a rewritten statement can't take in its neighbor); and
 //! linting it must find the input's other violations and nothing new, of the rules that are
 //! on. Otherwise the file is left as it was. A rewritten dependency must also parse as the same call. One fix can
-//! expose another (`a();;`), and of two overlapping edits only the first is made in a round,
+//! expose another, and of two overlapping edits only the first is made in a round,
 //! so this runs rounds until one finds nothing to fix. A fix failing the checks on its own is
 //! dropped, its report left standing, and the others are made without it.
 
-use crate::equiv::{Shape, non_whitespace, shape, tokens};
+use crate::equiv::{Shape, non_whitespace, shape, tokens, within};
 use crate::lint::{Context, Edit, Source, Violation, lint_opt_in};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 use tree_sitter::Node;
@@ -28,12 +29,14 @@ pub enum Fix {
     Refused(&'static str),
 }
 
-/// Rounds before giving up on a file whose fixes keep exposing more: one per level of
-/// nesting (`task a << { task b << { } }`), and real files need a few.
+/// Rounds before leaving a file whose fixes keep exposing more, with the fixes made so far:
+/// one per level of nesting (`task a << { task b << { } }`), and real files need a few.
 const MAX_ROUNDS: usize = 64;
 
 /// Rules whose fix rewrites a dependency statement, which must parse as the same call.
 const CALL_REWRITES: &[&str] = &["GradleDependencyParentheses", "GradleDependencyTuple"];
+/// The rule whose fixes come in runs (`a();;;`), each edit a `;`.
+const SEMICOLON: &str = "UnnecessarySemicolon";
 /// The rule whose fix turns a call into an assignment of the same value to its property.
 const ASSIGNMENT_REWRITE: &str = "GradleSpaceAssignment";
 /// Rules whose fix takes a word away, which gives the same code around it another kind in the
@@ -79,7 +82,7 @@ pub fn fix(
     let mut fixed = Vec::new();
     // why a fix was dropped, reported when no other fix is made
     let mut dropped = None;
-    for n in 0..=MAX_ROUNDS {
+    for _ in 0..MAX_ROUNDS {
         let vs = match judged(path, &text, compile, cx) {
             Ok(vs) => vs,
             Err(why) => return Fix::Refused(why),
@@ -89,9 +92,6 @@ pub fn fix(
             .partition(|v| v.fix.is_some() && wanted(v, &text));
         if todo.is_empty() {
             break;
-        }
-        if n == MAX_ROUNDS {
-            return Fix::Refused("fixes still exposed more fixes after 64 rounds; nothing written");
         }
         match round(path, &text, todo, &keep, compile, cx, &wanted, &mut dropped) {
             Err(why) => return Fix::Refused(why),
@@ -124,8 +124,9 @@ fn judged(
 
 /// One round: the text with `todo`'s edits made, and the violations that fixes. An edit that
 /// fails the checks on its own is dropped (`dropped` gets why, the first time; found by
-/// `bisect`), and the rest are tried again; `None` when all are dropped. An error when the
-/// edits fail together but none alone.
+/// `bisect`), and the rest are tried again; `None` when all are dropped. Of a run of `;`s
+/// that can't all go (`case 1: ;;`), those in the first half wait for the next round. An
+/// error when other edits fail together but none alone.
 #[allow(clippy::too_many_arguments)] // `fix`'s state, passed down
 fn round(
     path: &Path,
@@ -160,13 +161,25 @@ fn round(
                 return Ok(Some((out, done)));
             }
             Err(why) => {
-                let mut bad = Vec::new();
-                bisect(&attempt, &es, &calls, 0, &mut bad);
-                let bad: Vec<usize> = bad.into_iter().map(|k| made[k]).collect();
+                let (mut bad, mut split) = (Vec::new(), Vec::new());
+                bisect(&attempt, &es, &calls, 0, &mut bad, &mut split);
                 if bad.is_empty() {
-                    return Err(why);
+                    // the edits just before `mid` that are in one run with the one at it
+                    let one_run = |k: &usize| {
+                        calls[*k] == SEMICOLON
+                            && calls[k + 1] == SEMICOLON
+                            && !text[es[*k].range.end..es[k + 1].range.start].contains('\n')
+                    };
+                    for mid in split {
+                        bad.extend((0..mid).rev().take_while(one_run));
+                    }
+                    if bad.is_empty() {
+                        return Err(why);
+                    }
+                } else {
+                    dropped.get_or_insert(why);
                 }
-                dropped.get_or_insert(why);
+                let bad: HashSet<usize> = bad.into_iter().map(|k| made[k]).collect();
                 let mut i = 0;
                 todo.retain(|_| {
                     i += 1;
@@ -181,7 +194,7 @@ fn round(
 /// Given edits that fail the checks together, add to `bad` (offset by `at`) each that fails
 /// them alone: halves are checked and only failing ones split again, so k bad edits of n
 /// take O(k log n) checks, not n. A set failing while both its halves pass fails only in
-/// combination, and its edits are not dropped.
+/// combination: its edits are not dropped, and `split` gets where its second half starts.
 // ponytail: an edit failing alone inside a passing half is kept; the round's final check
 // covers the whole set anyway, and a set left failing with none found refuses the file
 fn bisect<T>(
@@ -190,16 +203,22 @@ fn bisect<T>(
     calls: &[&str],
     at: usize,
     bad: &mut Vec<usize>,
+    split: &mut Vec<usize>,
 ) {
     if es.len() == 1 {
         bad.push(at);
         return;
     }
     let mid = es.len() / 2;
+    let mut whole = true;
     for (lo, hi) in [(0, mid), (mid, es.len())] {
         if attempt(&es[lo..hi], &calls[lo..hi]).is_err() {
-            bisect(attempt, &es[lo..hi], &calls[lo..hi], at + lo, bad);
+            whole = false;
+            bisect(attempt, &es[lo..hi], &calls[lo..hi], at + lo, bad, split);
         }
+    }
+    if whole {
+        split.push(at + mid);
     }
 }
 
@@ -397,15 +416,12 @@ fn check(
     // shorter, and also removes a missing blank line after it.
     let compared =
         |v: &Violation| !crate::lint::is_measure(v.rule) && !crate::lint::is_layout(v.rule);
-    let within = |rs: &[Range<usize>], x: &Range<usize>| {
-        rs.iter().any(|r| r.start <= x.start && x.end <= r.end)
-    };
     let key = |v: &Violation, replaced: &[Range<usize>]| {
         // an insertion where the span starts or ends isn't in it
-        let quotes = replaced.iter().any(|r| {
-            within(std::slice::from_ref(&v.span), r)
-                && (!r.is_empty() || v.span.start < r.start && r.end < v.span.end)
-        });
+        let from = replaced.partition_point(|r| r.start < v.span.start);
+        let quotes = (replaced[from..].iter())
+            .take_while(|r| r.end <= v.span.end)
+            .any(|r| !r.is_empty() || v.span.start < r.start && r.end < v.span.end);
         (v.rule, (!quotes).then(|| v.message.clone()))
     };
     let replaced: Vec<Range<usize>> = edits
@@ -963,6 +979,69 @@ def d = ''
         for src in ["if (c);\nf()\n", "for (x in xs);\nf()\n"] {
             assert_eq!(fixed(src), Fix::Refused("parse error"), "{src:?}");
         }
+    }
+
+    #[test]
+    fn a_run_of_semicolons_goes_in_one_round() {
+        let checks = |src: &str| {
+            CHECKS.with(|c| c.set(0));
+            let Fix::Fixed(t, f) = fixed(src) else {
+                panic!("{src:?}")
+            };
+            (t, f.len(), CHECKS.with(|c| c.get()))
+        };
+        // each round checks once when nothing fails
+        let line = |n| format!("a(){}\nb()\n", ";".repeat(n));
+        assert_eq!(checks(&line(200)), (line(0), 200, 1));
+        assert_eq!(
+            checks("a() ; /* c */ ;;\nb();\n"),
+            ("a()  /* c */ \nb()\n".into(), 4, 1)
+        );
+        // the body of the loop stays
+        assert_eq!(
+            checks("while (x());;;\nf()\n"),
+            ("while (x());\nf()\n".into(), 2, 1)
+        );
+        // the last statement of a `case`: one of the run has to stay, which takes a round for
+        // each halving of it, not for each `;`
+        let case = |n| format!("switch (x) {{\ncase 1:\n/*\n*/ {}\n}}\n", ";".repeat(n));
+        let (t, f, n) = checks(&case(64));
+        assert_eq!((t, f), (case(1), 63));
+        assert!(n <= 40, "{n} checks");
+        for src in [
+            "FOO;;;\nbar()\n",
+            "for (;;) { }\n",
+            "a();;;\n{ -> x }.call()\n",
+        ] {
+            assert_eq!(fixed(src), Fix::Nothing, "{src:?}");
+        }
+        // a report is still for the last of a run only
+        let lines = lint("a();;;\n").unwrap();
+        assert_eq!(lines.iter().map(|v| v.col).collect::<Vec<_>>(), [6]);
+    }
+
+    #[test]
+    fn the_rounds_limit_keeps_the_fixes_made() {
+        // nested statements take a round for each level
+        let src = format!("{}f()\n", "if (x)\n".repeat(MAX_ROUNDS + 6));
+        let braces = |src: &str| {
+            fix(
+                Path::new("A.groovy"),
+                src,
+                None,
+                &Context::new(|_| None),
+                |v, _| v.rule == "IfStatementBraces",
+            )
+        };
+        let Fix::Fixed(t, f) = braces(&src) else {
+            panic!()
+        };
+        assert_eq!((t.matches('{').count(), f.len()), (MAX_ROUNDS, MAX_ROUNDS));
+        let Fix::Fixed(t, f) = braces(&t) else {
+            panic!()
+        };
+        assert_eq!((t.matches('{').count(), f.len()), (MAX_ROUNDS + 6, 6));
+        assert_eq!(braces(&t), Fix::Nothing);
     }
 
     #[test]
