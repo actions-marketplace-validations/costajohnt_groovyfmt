@@ -553,15 +553,12 @@ fn under(root: &Path, file: &Path) -> bool {
     real(root).is_some_and(|root| real(file).is_some_and(|f| f.starts_with(root)))
 }
 
-/// The nearest directory above `file` holding `.git` or a config file; without one, the
-/// nearest holding a configuration for npm-groovy-lint.
+/// The nearest directory above `file` holding `.git` or a config file.
 fn root_of(file: &Path) -> Option<PathBuf> {
-    let nearest = |is: &dyn Fn(&Path) -> bool| {
-        let mut above = file.ancestors().skip(1);
-        above.find(|d| is(d)).map(Path::to_path_buf)
-    };
-    nearest(&|d| d.join(".git").exists() || config::FILE_NAMES.iter().any(|n| d.join(n).is_file()))
-        .or_else(|| nearest(&|d| crate::codenarc::npm_file(d).is_some()))
+    file.ancestors().skip(1).find_map(|d| {
+        (d.join(".git").exists() || config::FILE_NAMES.iter().any(|n| d.join(n).is_file()))
+            .then(|| d.to_path_buf())
+    })
 }
 
 impl Index {
