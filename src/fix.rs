@@ -546,6 +546,23 @@ mod tests {
     }
 
     #[test]
+    fn no_fix_undoes_another() {
+        // with every rule on, two that undo each other would still find work after MAX_ROUNDS
+        for r in crate::lint::RULES.iter().filter(|r| r.fixable) {
+            for src in [r.bad, r.good] {
+                let path = match &r.name[..r.name.len().min(6)] {
+                    "Jenkin" => "Jenkinsfile",
+                    "Gradle" => "build.gradle",
+                    _ => "MathSpec.groovy",
+                };
+                let cx = Context::new(|_| None);
+                let out = fix(Path::new(path), src, None, &cx, |_, _| true);
+                assert!(!matches!(out, Fix::Refused(_)), "{}: {out:?}", r.name);
+            }
+        }
+    }
+
+    #[test]
     fn removes_unused_and_duplicate_import_lines_and_semicolons() {
         let src = "import a.Used\nimport a.Unused\nimport a.Used\nimport b.X;\n\nUsed u = new Used();\nprintln u;\n";
         assert_eq!(
