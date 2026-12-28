@@ -39,11 +39,11 @@ Find references works from the same places, and from the name of a `call` or oth
 - A use counts when go to definition from it leads to the same file. Files that don't parse are left out, and the server's log says how many.
 - If over 2,000 files hold the step's name, the request fails and the log says so.
 
-Hover shows the signatures that go to definition leads to. For a step it adds the text of `vars/deployApp.txt`, the help Jenkins shows, as plain text and up to 16 KB.
+Hover shows the signatures that go to definition leads to. For a step it adds the text of `vars/deployApp.txt`, the help Jenkins shows, as plain text and up to 16 KB, unless that file is a link out of the project.
 
 Which file defines a step:
 
-- Only `.groovy` files directly in a `vars` directory do. The one in the nearest `vars` beside or above the calling file wins. If none of those has the step, every match in the project is an answer.
+- Only `.groovy` files directly in a `vars` directory do. The one in the nearest `vars` beside or above the calling file wins. If none of those has the step, every match in the project is an answer. If that file is a link out of the project, there is no answer.
 - The project is the nearest directory above the file with a `.git` or a groovyfmt config. Outside one there are no answers.
 - A file open in the editor counts as it is there, saved or not.
 

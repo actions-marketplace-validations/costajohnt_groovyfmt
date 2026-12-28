@@ -164,6 +164,7 @@ mod suppress;
 mod themes;
 mod unused;
 
+pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
 use general::{
     constant_value, has_interpolation, import_has, is_empty_block, is_literal, rebound, words,

@@ -1410,6 +1410,62 @@ fn the_nearest_vars_directory_defines_a_step() {
     srv.finish();
 }
 
+/// Links in a repository `repo` in `d`: `inside` to a step elsewhere in it, `outside` to one
+/// beside it, and the `vars` of `linked` to a directory beside it.
+#[cfg(unix)]
+fn linked_steps(d: &Dir) -> PathBuf {
+    use std::os::unix::fs::symlink;
+    d.write("out/vars/secret.groovy", "def call() { }\ndef roll() { }\n");
+    d.write("out/vars/secret.txt", "secret\n");
+    d.write("repo/src/real.groovy", "def call() { }\ndef roll() { }\n");
+    d.write("repo/src/real.txt", "Real.\n");
+    d.write("repo/lib/vars/outside.groovy", "def call(other) { }\n");
+    let repo = d.0.join("repo");
+    for dir in [".git", "vars", "linked"] {
+        std::fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    for (to, link) in [
+        ("../src/real.groovy", "vars/inside.groovy"),
+        ("../src/real.txt", "vars/inside.txt"),
+        ("../../out/vars/secret.groovy", "vars/outside.groovy"),
+        ("../../out/vars/secret.txt", "vars/outside.txt"),
+        ("../../out/vars", "linked/vars"),
+    ] {
+        symlink(to, repo.join(link)).unwrap();
+    }
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_repository_defines_no_step() {
+    let d = Dir::new("definition-links");
+    let repo = linked_steps(&d);
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        (
+            "Jenkinsfile",
+            "^inside()\n",
+            &["repo/vars/inside.groovy:0:4"][..],
+        ),
+        (
+            "Jenkinsfile",
+            "inside.^roll()\n",
+            &["repo/vars/inside.groovy:1:4"],
+        ),
+        ("Jenkinsfile", "^outside()\n", &[]),
+        ("Jenkinsfile", "outside.^roll()\n", &[]),
+        ("linked/Jenkinsfile", "^secret()\n", &[]),
+        ("linked/Jenkinsfile", "secret.^roll()\n", &[]),
+    ] {
+        let file = repo.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(definitions(&mut srv, &d, &file, text), want, "{text}");
+    }
+    srv.finish();
+}
+
 #[test]
 fn an_open_document_defines_a_step_as_it_is_in_the_editor() {
     let d = Dir::new("definition-open");
@@ -1564,6 +1620,71 @@ fn too_many_files_to_search_is_an_error_not_a_partial_list() {
     assert!(log.contains("over 2000 files mention build"), "{log}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_repository_has_no_references() {
+    let d = Dir::new("references-links");
+    let repo = linked_steps(&d);
+    d.write("repo/Jenkinsfile", "inside()\noutside()\n");
+    d.write("repo/linked/Jenkinsfile", "secret()\n");
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        (
+            "Jenkinsfile",
+            "^inside()\noutside()\n",
+            Some(vec![
+                "repo/vars/inside.groovy:0:4".to_string(),
+                "repo/Jenkinsfile:0:0".to_string(),
+            ]),
+        ),
+        ("Jenkinsfile", "inside()\n^outside()\n", None),
+        ("linked/Jenkinsfile", "^secret()\n", None),
+    ] {
+        let file = repo.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(references(&mut srv, &d, &file, text, true), want, "{text}");
+    }
+    srv.finish();
+}
+
+/// The text of a hover at the `^` in `text`.
+fn hover(srv: &mut Server, file: &Path, text: &str) -> Option<String> {
+    open_at(srv, file, text);
+    let v = srv.result("textDocument/hover", &position(file, text));
+    let c = v.get("contents");
+    assert!(v.is_null() || c.get("kind").str() == Some("plaintext"));
+    c.get("value").str().map(str::to_string)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_steps_help_is_a_file_in_the_repository() {
+    use std::os::unix::fs::symlink;
+    let d = Dir::new("hover-links");
+    let repo = linked_steps(&d);
+    d.write("repo/vars/half.groovy", "def call() { }\n");
+    symlink("../../out/vars/secret.txt", repo.join("vars/half.txt")).unwrap();
+    d.write("repo/vars/pipe.groovy", "def call() { }\n");
+    let pipe = repo.join("vars/pipe.txt");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        ("Jenkinsfile", "^inside()\n", Some("def call()\n\nReal.")),
+        ("Jenkinsfile", "^half()\n", Some("def call()")),
+        ("Jenkinsfile", "^pipe()\n", Some("def call()")),
+        ("Jenkinsfile", "^outside()\n", None),
+        ("Jenkinsfile", "outside.^roll()\n", None),
+        ("linked/Jenkinsfile", "^secret()\n", None),
+    ] {
+        let got = hover(&mut srv, &repo.join(file), text);
+        assert_eq!(got.as_deref(), want, "{text}");
+    }
+    srv.finish();
+}
+
 #[test]
 fn a_steps_help() {
     let d = Dir::new("hover");
@@ -1583,13 +1704,7 @@ fn a_steps_help() {
         &Value::Bool(true)
     );
     let file = d.0.join("Jenkinsfile");
-    let mut hover = |text: &str| {
-        open_at(&mut srv, &file, text);
-        let v = srv.result("textDocument/hover", &position(&file, text));
-        let c = v.get("contents");
-        assert!(v.is_null() || c.get("kind").str() == Some("plaintext"));
-        c.get("value").str().map(str::to_string)
-    };
+    let mut hover = |text: &str| hover(&mut srv, &file, text);
     let both = "def call(Map a = [:])\nvoid call(String s)\n\nDeploys <b>it</b>. é😀";
     assert_eq!(hover("^deploy a: 1\n").as_deref(), Some(both));
     assert_eq!(hover("^deploy.roll()\n").as_deref(), Some(both));

@@ -367,14 +367,21 @@ fn read_text(path: &Path) -> String {
     text.unwrap_or_default()
 }
 
-/// The text of a step's help file, up to `MAX_HELP` bytes; `None` if there is none.
+/// The text of a step's help file, up to `MAX_HELP` bytes; `None` if there is none in the
+/// project.
 /// `fileio::read` takes only Groovy files.
 fn help(path: &Path) -> Option<String> {
-    if !std::fs::metadata(path).ok()?.is_file() {
+    let regular = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.is_file());
+    // before the open, which waits for a writer if this is a named pipe, and again on the
+    // file that was opened
+    if !regular(std::fs::metadata(path)) || !lint::in_project(path) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !regular(file.metadata()) {
         return None;
     }
     let mut bytes = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
     file.take(MAX_HELP as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
