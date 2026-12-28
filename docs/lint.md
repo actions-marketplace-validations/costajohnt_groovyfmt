@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 257 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 255 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -544,8 +544,6 @@ Where these differ from CodeNarc on purpose:
 | InvertedCondition | off | `==` with a constant on the left. Fixable |
 | InvertedIfElse | off | `if (!x) { } else { }`; not an `if` after an `else`, nor one before an `else if`. Fixable |
 | TernaryCouldBeElvis | off | `x ? x : y`, or `f() ? f() : y`. Fixable |
-| UseCollectMany | off | `xs.collect { }.flatten()` |
-| UseCollectNested | off | a `collect` on each element in the closure of a `collect` |
 
 Where these differ from CodeNarc on purpose:
 

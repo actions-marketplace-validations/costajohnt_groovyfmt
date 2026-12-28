@@ -1,4 +1,4 @@
-//! The rules on conditions, concatenations and `collect` calls that Groovy has a shorter or
+//! The rules on conditions and concatenations that Groovy has a shorter or
 //! clearer way to write.
 //!
 //! A fix moves or repeats code, so none is offered for a long statement, or where a comment
@@ -7,7 +7,7 @@
 use super::ast::{is_path, operator, unparen};
 use super::options::RuleOptions;
 use super::shorter::{MOST_CODE, in_place, number_type};
-use super::themes::{Cx, arguments, block_statements, called, closure_parameters};
+use super::themes::{Cx, arguments, block_statements, called};
 use super::unnecessary::{IMPLICIT_ELSE, is_answer, last_statement, next_statement};
 use super::{Edit, Rule, Violation, at, has_interpolation};
 use crate::text;
@@ -96,24 +96,6 @@ pub(super) const RULES: &[Rule] = &[
         good: "def label = name ?: 'none'",
         fixable: true,
     },
-    Rule {
-        name: "UseCollectMany",
-        default: false,
-        description: "`xs.collect { }.flatten()`",
-        why: "`xs.collectMany { }` joins the lists as it goes. `flatten` also opens lists inside those lists, so the two can differ.",
-        bad: "def lines = orders.collect { it.lines }.flatten()",
-        good: "def lines = orders.collectMany { it.lines }",
-        fixable: false,
-    },
-    Rule {
-        name: "UseCollectNested",
-        default: false,
-        description: "a `collect` on each element in the closure of a `collect`",
-        why: "`collectNested` goes into nested lists itself, however deep they are, so the two can differ.",
-        bad: "def doubled = rows.collect { row -> row.collect { it * 2 } }",
-        good: "def doubled = rows.collectNested { it * 2 }",
-        fixable: false,
-    },
 ];
 
 pub(super) const OPTIONS: &[RuleOptions] = &[RuleOptions {
@@ -136,17 +118,8 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
             could_be_elvis(cx, n, v);
         }
         "method_invocation" => {
-            if let Some((Some(on), name)) = called(cx.src, n) {
-                match name {
-                    "append" => appends(cx, n, v),
-                    "flatten" if arguments(n).is_empty() && is_collect(cx, on, 1) => v.push(at(
-                        n,
-                        "UseCollectMany",
-                        "collectMany { } does what collect { } and flatten() do".into(),
-                    )),
-                    "collect" => nested_collect(cx, n, v),
-                    _ => {}
-                }
+            if matches!(called(cx.src, n), Some((Some(_), "append"))) {
+                appends(cx, n, v);
             }
         }
         _ => {}
@@ -682,40 +655,6 @@ fn could_be_elvis(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     });
 }
 
-/// Whether `x` is a call of `collect` with a receiver and up to `most` arguments.
-fn is_collect(cx: &Cx, x: Node, most: usize) -> bool {
-    x.kind() == "method_invocation"
-        && called(cx.src, x).is_some_and(|(on, name)| on.is_some() && name == "collect")
-        && (1..=most).contains(&arguments(x).len())
-}
-
-/// UseCollectNested: the calls in the closure of the `collect` that `n` is.
-fn nested_collect(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    let args = arguments(n);
-    let Some(closure) = args
-        .last()
-        .filter(|c| args.len() <= 2 && c.kind() == "closure")
-    else {
-        return;
-    };
-    let parameters = closure_parameters(cx.src, *closure);
-    let name = parameters.first().copied().unwrap_or("it");
-    for s in block_statements(*closure) {
-        let inner = s
-            .named_child(0)
-            .filter(|x| s.kind() == "expression_statement" && is_collect(cx, *x, 2));
-        let Some(inner) = inner else { continue };
-        let on = called(cx.src, inner).and_then(|(on, _)| on);
-        if on.is_some_and(|o| o.kind() == "identifier" && text(o, cx.src) == name) {
-            v.push(at(
-                inner,
-                "UseCollectNested",
-                "collectNested { } goes into nested lists itself".into(),
-            ));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
@@ -1012,46 +951,6 @@ mod tests {
                 "def f(a) { if (!a) { a = 1; d() }\n  c() }\n",
                 "def f(a) { if (a) { a = 1 }\n  c() }\n",
                 "def f(a) { if (a == null) { a = 1 }\n  c() }\n",
-            ],
-        );
-    }
-
-    #[test]
-    fn collects() {
-        let rule = "UseCollectMany";
-        reports_only(
-            rule,
-            &[
-                "x = a.collect { it.b }.flatten()\n",
-                "x = a.collect(b).flatten()\n",
-            ],
-        );
-        silent(
-            rule,
-            &[
-                "x = a.collect { it.b }.flatten(1)\n",
-                "x = a.collect([]) { it.b }.flatten()\n",
-                "x = a.flatten()\n",
-                "x = a.collect().flatten()\n",
-            ],
-        );
-        let rule = "UseCollectNested";
-        reports_only(
-            rule,
-            &[
-                "x = a.collect { it.collect { it + 1 } }\n",
-                "x = a.collect { b -> b.collect { it + 1 } }\n",
-                "x = a.collect([]) { b -> b.collect([]) { it + 1 } }\n",
-            ],
-        );
-        silent(
-            rule,
-            &[
-                "x = a.collect { b.collect { it + 1 } }\n",
-                "x = a.collect { b -> it.collect { it + 1 } }\n",
-                "x = a.collect { it.b.collect { it + 1 } }\n",
-                "x = a.each { it.collect { it + 1 } }\n",
-                "x = a.collect { f(it.collect { it + 1 }) }\n",
             ],
         );
     }

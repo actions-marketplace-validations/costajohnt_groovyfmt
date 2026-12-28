@@ -10,7 +10,7 @@
 - Rules on names, off by default, with CodeNarc's options: ClassName, AbstractClassName, InterfaceName, MethodName, FieldName, PropertyName, VariableName, ParameterName, PackageName and PackageNameMatchesFilePath.
 - 15 more CodeNarc rules, on words and statements that can go: `UnnecessaryReturnKeyword`, `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryConstructor` and others. All are off by default. `--fix` fixes 12 of them, where the code does the same afterwards on Groovy 2.4 to 5.
 - 22 more CodeNarc rules, on calls, casts and literals with a shorter form: `UnnecessaryGetter`, `UnnecessarySetter`, `UnnecessaryDotClass`, `UnnecessaryCast`, `UnnecessaryToString`, `UnnecessaryIntegerInstantiation` and its siblings, and others. All are off by default. `--fix` fixes 16 of them, only where the types in the file show that the short form means the same.
-- 11 more CodeNarc rules, on code that can be written more simply: `CouldBeElvis`, `TernaryCouldBeElvis`, `InvertedIfElse`, `ConfusingTernary`, `UseCollectMany` and others. All are off by default. `--fix` fixes 8 of them where the result is the same on Groovy 2.4 to 5.
+- 9 more CodeNarc rules, on code that can be written more simply: `CouldBeElvis`, `TernaryCouldBeElvis`, `InvertedIfElse`, `ConfusingTernary` and others. All are off by default. `--fix` fixes 8 of them where the result is the same on Groovy 2.4 to 5.
 
 ### Changed
 
