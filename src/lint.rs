@@ -38,6 +38,9 @@ const PARTS: &[&[Rule]] = &[
     basic::LATE_RULES,
     exceptions::RULES,
     concurrency::RULES,
+    security::RULES,
+    serialization::RULES,
+    logging::RULES,
 ];
 
 const fn count(parts: &[&[Rule]]) -> usize {
@@ -72,6 +75,9 @@ mod general;
 mod gradle;
 mod imports;
 mod jenkins;
+mod logging;
+mod security;
+mod serialization;
 mod spock;
 mod suppress;
 mod themes;
