@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 188 rules, 91 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 188 rules, 90 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -326,7 +326,7 @@ Where these differ from CodeNarc on purpose:
 |---|---|---|
 | BooleanGetBoolean | off | `Boolean.getBoolean(x)` |
 | ClassForName | off | `Class.forName(...)` |
-| CollectAllIsDeprecated | on | `xs.collectAll { }` |
+| CollectAllIsDeprecated | off | `xs.collectAll { }`, in a file with no `collectAll` of its own |
 | ConfusingMultipleReturns | off | `def a, b = 1`, which sets only `b` |
 | ExplicitGarbageCollection | off | `System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()` |
 | GStringAsMapKey | off | a map key with something interpolated (`["$name": 1]`) |

@@ -32,9 +32,9 @@ pub(super) const RULES: &[Rule] = &[
     },
     Rule {
         name: "CollectAllIsDeprecated",
-        default: true,
-        description: "`xs.collectAll { }`",
-        why: "Groovy 1.8.1 renamed it to `collectNested`, and Groovy 4 no longer has it.",
+        default: false,
+        description: "`xs.collectAll { }`, in a file with no `collectAll` of its own",
+        why: "Groovy 1.8.1 renamed it to `collectNested`, and Groovy 4 no longer has it. `xs` may also be of a class with a `collectAll` of its own, so the rule is off by default.",
         bad: "def lengths = [['a'], ['bc']].collectAll { it.size() }",
         good: "def lengths = [['a'], ['bc']].collectNested { it.size() }",
         fixable: false,
@@ -242,10 +242,16 @@ pub(super) fn call<'t>(
             "ClassForName",
             "Class.forName looks only in the caller's class loader; use ClassLoader.loadClass",
         ),
-        "collectAll" if object.is_some() && matches!(arguments(n).len(), 1 | 2) => push(
-            "CollectAllIsDeprecated",
-            "Groovy 4 has no collectAll; use collectNested",
-        ),
+        "collectAll"
+            if object.is_some()
+                && matches!(arguments(n)[..], [c] | [_, c] if c.kind() == "closure")
+                && !cx.has_method(name) =>
+        {
+            push(
+                "CollectAllIsDeprecated",
+                "Groovy 4 has no collectAll; use collectNested",
+            )
+        }
         "gc" | "runFinalization" if arguments(n).is_empty() => {
             let runtime = object.is_some_and(|o| {
                 matches!(text(o, cx.src), "Runtime.runtime" | "Runtime.getRuntime()")
@@ -717,6 +723,14 @@ mod tests {
         ] {
             assert_eq!(lines(src, rule), at, "{rule}");
         }
+    }
+
+    #[test]
+    fn collect_all_of_the_file_itself() {
+        let found = |src: &str| lines(src, "CollectAllIsDeprecated");
+        assert_eq!(found("xs.collectAll(names)\n"), []);
+        let class = "class A { int collectAll(Closure c) { 1 } }\n";
+        assert_eq!(found(&format!("{class}new A().collectAll {{ it }}\n")), []);
     }
 
     #[test]

@@ -301,7 +301,8 @@ struct File<'t> {
     script: OnceCell<Type<'t>>,
     /// What the file calls `lock()` or the like on.
     locks: OnceCell<HashSet<&'t str>>,
-    /// The methods the file calls, by name.
+    /// The methods the file declares, and those it calls, by name.
+    methods: OnceCell<HashSet<&'t str>>,
     called: OnceCell<HashSet<&'t str>>,
     /// The parameters and variables of each method or other member asked about, by its node
     /// id.
@@ -735,6 +736,15 @@ impl<'t> Cx<'t, '_> {
                 }));
             }
             all
+        });
+        all.contains(name)
+    }
+
+    /// Whether the file declares a method `name`.
+    pub fn has_method(&self, name: &str) -> bool {
+        let all = self.file.methods.get_or_init(|| {
+            let methods = self.nodes.iter().filter(|n| is_function(n.kind()));
+            methods.map(|n| name_of(self.src, *n)).collect()
         });
         all.contains(name)
     }
