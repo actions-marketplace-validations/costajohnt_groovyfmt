@@ -5,7 +5,11 @@
 
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
-use super::{Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions, generic, import_has, import_name, junit, layout, logging, naming, security, serialization, shorter, sizes, unnecessary};
+use super::{
+    Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
+    generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
+    shorter, sizes, unnecessary,
+};
 use crate::text;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};

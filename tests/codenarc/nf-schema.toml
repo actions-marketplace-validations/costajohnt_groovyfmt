@@ -225,6 +225,28 @@ DuplicateListLiteral = false
 DuplicateMapLiteral = false
 DuplicateNumberLiteral = false
 DuplicateStringLiteral = false
+UnnecessaryBigDecimalInstantiation = false
+UnnecessaryBigIntegerInstantiation = false
+UnnecessaryBooleanInstantiation = false
+UnnecessaryCallForLastElement = false
+UnnecessaryCallToSubstring = false
+UnnecessaryCast = false
+UnnecessaryCollectCall = false
+UnnecessaryDotClass = false
+UnnecessaryDoubleInstantiation = false
+UnnecessaryFail = false
+UnnecessaryFloatInstantiation = false
+UnnecessaryGetter = false
+UnnecessaryInstantiationToGetClass = false
+UnnecessaryIntegerInstantiation = false
+UnnecessaryLongInstantiation = false
+UnnecessaryObjectReferences = false
+UnnecessaryPackageReference = false
+UnnecessaryParenthesesForMethodCallWithClosure = false
+UnnecessarySafeNavigationOperator = false
+UnnecessarySetter = false
+UnnecessaryStringInstantiation = false
+UnnecessaryToString = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (5):

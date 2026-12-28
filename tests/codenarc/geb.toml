@@ -228,9 +228,31 @@ DuplicateListLiteral = { doNotApplyToFileNames = "*Spec.groovy, Page.groovy" }
 DuplicateMapLiteral = { doNotApplyToFileNames = "*Spec.groovy" }
 DuplicateNumberLiteral = { doNotApplyToFileNames = "*Spec.groovy, Crawler.groovy, DefaultNavigator.groovy" }
 DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDriverWithExpectations.groovy, Configuration.groovy, Page.groovy, BindingUpdater.groovy, TextMatchingSupport.groovy, DefaultNavigator.groovy" }
+UnnecessaryBigDecimalInstantiation = true
+UnnecessaryBigIntegerInstantiation = true
+UnnecessaryBooleanInstantiation = true
+UnnecessaryCallForLastElement = true
+UnnecessaryCallToSubstring = true
+UnnecessaryCast = true
+UnnecessaryCollectCall = true
+UnnecessaryDotClass = true
+UnnecessaryDoubleInstantiation = true
+UnnecessaryFail = false
+UnnecessaryFloatInstantiation = true
+UnnecessaryGetter = false
+UnnecessaryInstantiationToGetClass = true
+UnnecessaryIntegerInstantiation = true
+UnnecessaryLongInstantiation = true
+UnnecessaryObjectReferences = false
+UnnecessaryPackageReference = false
+UnnecessaryParenthesesForMethodCallWithClosure = true
+UnnecessarySafeNavigationOperator = true
+UnnecessarySetter = true
+UnnecessaryStringInstantiation = true
+UnnecessaryToString = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (74):
+# Enabled in the source, no groovyfmt equivalent yet (56):
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
 #   CouldBeSwitchStatement, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
@@ -249,15 +271,8 @@ DuplicateStringLiteral = { doNotApplyToFileNames = "*Spec.groovy, RemoteWebDrive
 #   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
 #   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
 #   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFloatInstantiation,
-#   UnnecessaryInstantiationToGetClass, UnnecessaryIntegerInstantiation,
-#   UnnecessaryLongInstantiation, UnnecessaryParenthesesForMethodCallWithClosure,
-#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
-#   UnnecessaryToString, UseCollectMany, UseCollectNested
+#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis, UseCollectMany,
+#   UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
