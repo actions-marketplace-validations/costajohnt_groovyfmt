@@ -96,9 +96,10 @@ Options:
       --write-baseline[=FILE]
                            With --lint: record the current violations in FILE (default:
                            --baseline, the config's `baseline`, .groovyfmt-baseline.json)
-      --fix                With --lint: fix in place what docs/lint.md marks fixable
+      --fix[=RULE,...]     With --lint: fix in place what docs/lint.md marks fixable
                            (imports, semicolons, removed Gradle syntax and more; violations
-                           marked \"(fixable)\"), then report what remains
+                           marked \"(fixable)\"), then report what remains. With rules, fix
+                           only theirs; with a - before each (--fix=-A,-B), all but theirs
   -v, --verbose            Also report skipped files and directories, where each file
                            failed to parse, and timing
   -h, --help               Print help
@@ -121,6 +122,8 @@ struct Args {
     format: OutputFormat,
     /// `--lint --fix`
     fix: bool,
+    /// `--fix=A,B` (true: only these rules' fixes) or `--fix=-A,-B` (false: all but these)
+    fix_rules: Option<(bool, Vec<&'static str>)>,
     /// `--diff`: print patches instead of names (with `--check`) or writing (`--lint --fix`)
     diff: bool,
     /// `--lines`: only these lines (1-based, inclusive) change
@@ -257,7 +260,13 @@ fn parse_args() -> Args {
                 a.strict = true;
                 config::STRICT.store(true, Ordering::Relaxed);
             }
-            "--fix" => a.fix = true,
+            // only `--fix=RULES`: a separate word is a path to fix
+            "--fix" => {
+                a.fix = true;
+                if let Some(v) = inline.take() {
+                    fix_rules(&text("--fix", v), &mut a.fix_rules);
+                }
+            }
             "--force" => FORCE.store(true, Ordering::Relaxed),
             "--diff" => a.diff = true,
             "--lines" => {
@@ -382,6 +391,34 @@ fn parse_args() -> Args {
         a.paths.push(PathBuf::from("."));
     }
     a
+}
+
+/// Adds the rules of one `--fix=RULES` to `to`. A name that isn't a rule, or one to fix that
+/// has no fix, is an error: the run would otherwise fix less, or more, than was asked for.
+fn fix_rules(list: &str, to: &mut Option<(bool, Vec<&'static str>)>) {
+    for item in list.split(',').map(str::trim) {
+        let (only, name) = match item.strip_prefix('-') {
+            Some(name) => (false, name),
+            None => (true, item),
+        };
+        let Some(rule) = RULES.iter().find(|r| r.name == name) else {
+            let near = config::near(name, RULES.iter().map(|r| r.name));
+            die(format!(
+                "--fix: unknown rule `{name}` ({})",
+                near.map_or("--rules lists them".into(), |n| format!(
+                    "did you mean `{n}`?"
+                ))
+            ));
+        };
+        if only && !rule.fixable && !lint::PARTLY_FIXABLE.contains(&rule.name) {
+            die(format!("--fix: {name} has no automatic fix"));
+        }
+        let (mode, names) = to.get_or_insert((only, Vec::new()));
+        if *mode != only {
+            die("--fix takes rules to fix (A,B) or rules to leave (-A,-B), not both");
+        }
+        names.push(rule.name);
+    }
 }
 
 fn resolver(a: &Args) -> Resolver {
@@ -822,6 +859,9 @@ fn lint_files(
             let base = bases.get(&p);
             let wanted = |v: &lint::Violation, text: &str| {
                 cfg.rule_enabled(v.rule)
+                    && a.fix_rules
+                        .as_ref()
+                        .is_none_or(|(only, names)| names.contains(&v.rule) == *only)
                     && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
             };
             let compile = cfg.gradle_compile_replacement.as_deref();

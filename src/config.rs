@@ -52,6 +52,13 @@ fn edits(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The first of `names` within two edits of `rule`, whatever its case and underscores:
+/// `UNUSEDIMPORT` and `unused_import` are typos too.
+pub fn near<'a>(rule: &str, mut names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let norm = |s: &str| s.to_lowercase().replace('_', "");
+    names.find(|n| edits(&norm(n), &norm(rule)) <= 2)
+}
+
 pub const FILE_NAMES: [&str; 2] = [".groovyfmt.toml", "groovyfmt.toml"];
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -199,14 +206,12 @@ impl Config {
                             continue;
                         }
                         if !RULES.iter().any(|r| r.name == rule) {
-                            // `UNUSEDIMPORT` and `unused_import` are typos too
-                            let norm = |s: &str| s.to_lowercase().replace('_', "");
-                            if let Some(near) = RULES
-                                .iter()
-                                .map(|r| r.name)
-                                .chain(["gradle_compile_replacement", "fail_on", "extends"])
-                                .find(|r| edits(&norm(r), &norm(rule)) <= 2)
-                            {
+                            let names = RULES.iter().map(|r| r.name).chain([
+                                "gradle_compile_replacement",
+                                "fail_on",
+                                "extends",
+                            ]);
+                            if let Some(near) = near(rule, names) {
                                 return Err(format!(
                                     "unknown lint rule `{rule}` (did you mean `{near}`?)"
                                 ));
