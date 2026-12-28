@@ -17,6 +17,7 @@ groovyfmt [OPTIONS] [PATH]...
 | `groovyfmt --lint --fix` | fix what the [lint rules](lint.md#fixing) mark fixable (imports, semicolons, removed Gradle syntax and more), then report the rest; `--fix=A,B` fixes only those rules, `--fix=-A,-B` all but those ([lint](lint.md#choosing-what-to-fix)) |
 | `groovyfmt --syntax` | only parse, and report each place groovyfmt could not parse, exit 1 if any |
 | `groovyfmt --stdin` | format stdin to stdout, for editors |
+| `groovyfmt --lint --stdin` | report the lint violations in stdin, in any output format ([editors](editors.md#linting-through-stdin)) |
 | `groovyfmt --lsp` | serve the Language Server Protocol on stdin and stdout ([editors](editors.md)) |
 | `groovyfmt --rules` | list lint rules, whether each is on, and what in the config decides it ([lint](lint.md#presets)) |
 | `groovyfmt --explain <Rule>` | explain a lint rule: why it matters, an example, whether `--fix` fixes it, how to turn it off |

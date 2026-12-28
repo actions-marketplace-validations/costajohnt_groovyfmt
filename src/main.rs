@@ -44,11 +44,13 @@ Modes:
       --lint               Report lint violations; exit 1 if any (see --fail-on)
       --syntax             Only parse: report each place groovyfmt could not parse;
                            exit 1 if any file has one
-      --stdin              Format stdin to stdout (for editors)
+      --stdin              Format stdin to stdout (for editors); with --lint, report the
+                           violations in stdin instead
       --stdin-filepath <PATH>
                            With --stdin: find the config as if formatting PATH (which
-                           need not exist), name it in messages, and if PATH is
-                           excluded, echo stdin unchanged
+                           need not exist), name it in messages, lint it as the kind of
+                           file PATH is, and if PATH is excluded, echo stdin unchanged
+                           (--lint: report nothing)
       --lsp                Serve the Language Server Protocol on stdin/stdout (for
                            editors and coding agents): formatting, diagnostics and
                            fixes, each file with its own config
@@ -116,6 +118,8 @@ struct Args {
     mode: Mode,
     paths: Vec<PathBuf>,
     config: Option<PathBuf>,
+    /// `--stdin`: `Mode::Stdin`, or `Mode::Lint` on stdin
+    stdin: bool,
     stdin_filepath: Option<PathBuf>,
     indent: Option<usize>,
     /// `--output-format`
@@ -243,7 +247,7 @@ fn parse_args() -> Args {
             "--check" => set_mode(&mut a, Mode::Check),
             "--lint" => set_mode(&mut a, Mode::Lint),
             "--syntax" => set_mode(&mut a, Mode::Syntax),
-            "--stdin" => set_mode(&mut a, Mode::Stdin),
+            "--stdin" => a.stdin = true,
             "--rules" => set_mode(&mut a, Mode::Rules),
             "--explain" => {
                 let rule = text("--explain", value("--explain"));
@@ -325,10 +329,24 @@ fn parse_args() -> Args {
             die(format!("{flag} doesn't take a value"));
         }
     }
-    if a.stdin_filepath.is_some() && a.mode != Mode::Stdin {
+    if a.stdin {
+        match a.mode {
+            Mode::Write => a.mode = Mode::Stdin,
+            Mode::Lint => {}
+            _ => die(
+                "--stdin formats, or with --lint reports; no other mode reads stdin (can't be combined)",
+            ),
+        }
+    }
+    if a.stdin && (a.fix || a.write_baseline.is_some() || a.changed_since.is_some()) {
+        die(
+            "--lint --stdin only reports: it can't be combined with --fix, --write-baseline or --changed-since",
+        );
+    }
+    if a.stdin_filepath.is_some() && !a.stdin {
         die("--stdin-filepath needs --stdin");
     }
-    if a.mode == Mode::Stdin && !a.paths.is_empty() {
+    if a.stdin && !a.paths.is_empty() {
         die("--stdin reads stdin and takes no paths (name the file with --stdin-filepath)");
     }
     match (a.format, &a.mode) {
@@ -387,7 +405,7 @@ fn parse_args() -> Args {
     if a.mode == Mode::ImportCodenarc && a.paths.is_empty() {
         die("--import-codenarc needs the CodeNarc configuration files to read");
     }
-    if a.paths.is_empty() && !matches!(a.mode, Mode::Stdin | Mode::Lsp) {
+    if a.paths.is_empty() && !a.stdin && a.mode != Mode::Lsp {
         a.paths.push(PathBuf::from("."));
     }
     a
@@ -477,6 +495,7 @@ fn main() {
         Mode::Rules => rules(&one_config(&mut res, &a)),
         Mode::Explain(ref rule) => explain(rule, &one_config(&mut res, &a)),
         Mode::Stdin => stdin(&mut res, &a),
+        Mode::Lint if a.stdin => lint_stdin(&mut res, &a),
         // the --config file, read once; any other config is read afresh for each request
         Mode::Lsp => groovyfmt::lsp::run(
             a.config
@@ -532,13 +551,13 @@ fn main() {
                         &links,
                         &cfgs,
                         &a,
-                        false,
                         writing.as_deref(),
                         res.fixed(),
+                        None,
                     )
                 }
                 Mode::Syntax => syntax(&files, &a),
-                Mode::LintStats => lint_files(&files, &links, &cfgs, &a, true, None, res.fixed()),
+                Mode::LintStats => lint_files(&files, &links, &cfgs, &a, None, res.fixed(), None),
                 Mode::Stats => stats(&files, &cfgs),
                 Mode::SuggestStyle => suggest_style(&files, &cfgs),
                 Mode::Errors => errors(&files),
@@ -647,11 +666,44 @@ fn one_config(res: &mut Resolver, a: &Args) -> Arc<Config> {
     cfg
 }
 
-fn stdin(res: &mut Resolver, a: &Args) -> i32 {
+fn read_stdin() -> Vec<u8> {
     let mut src = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut src) {
         die(format!("reading stdin: {e}"));
     }
+    src
+}
+
+/// `--lint --stdin`: stdin linted as the file at `--stdin-filepath` would be, through the
+/// same code and with the same output. Without a path it is `<stdin>` in the working
+/// directory, and rules that go by a file's name don't apply.
+fn lint_stdin(res: &mut Resolver, a: &Args) -> i32 {
+    let bytes = read_stdin();
+    let src = if bytes.len() as u64 > groovyfmt::MAX_FILE_BYTES {
+        Err("larger than 10 MB")
+    } else {
+        String::from_utf8(bytes).map_err(|_| "not valid UTF-8")
+    };
+    let given = a.stdin_filepath.as_deref();
+    let (mut files, mut cfgs) = (Vec::new(), Configs::new());
+    if !given.is_some_and(|p| res.excluded(p).unwrap_or_else(|e| die(e))) {
+        let path = given.unwrap_or(Path::new("<stdin>")).to_path_buf();
+        cfgs.insert(path.clone(), one_config(res, a));
+        files.push(path);
+    }
+    lint_files(
+        &files,
+        &HashMap::new(),
+        &cfgs,
+        a,
+        None,
+        res.fixed(),
+        Some(&src),
+    )
+}
+
+fn stdin(res: &mut Resolver, a: &Args) -> i32 {
+    let src = read_stdin();
     let path = a.stdin_filepath.as_deref();
     // excluded: hand the buffer back byte for byte, so editors and hooks see no change
     if path.is_some_and(|p| res.excluded(p).unwrap_or_else(|e| die(e))) {
@@ -784,15 +836,17 @@ fn baseline_file(a: &Args, cfg: &Config) -> Option<PathBuf> {
     baseline::file_for(cfg, a.baseline.as_deref()).unwrap_or_else(|e| die(e))
 }
 
+/// `stdin`: the text of the one file in `files`, or why it is skipped, instead of reading it.
 fn lint_files(
     files: &[PathBuf],
     links: &HashMap<PathBuf, PathBuf>,
     cfgs: &Configs,
     a: &Args,
-    stats_only: bool,
     writing: Option<&Path>,
     fixed: Option<Config>,
+    stdin: Option<&Result<String, &'static str>>,
 ) -> i32 {
+    let stats_only = a.mode == Mode::LintStats;
     let t = Instant::now();
     // each project's other files, which may use a private member reported as unused
     let projects = lint::Projects::new(fixed);
@@ -834,12 +888,22 @@ fn lint_files(
     let results = par_map(files, |p| {
         // with --fix, as when formatting: a named link's target is read and rewritten
         let real = links.get(p).map_or(p, PathBuf::as_path);
-        let (src, id) = match read_as(real, p)? {
+        let read = match stdin {
+            Some(src) => src.clone().map(|s| (s, Default::default())),
+            None => read_as(real, p)?,
+        };
+        let (src, id) = match read {
             Ok(read) => read,
             Err(why) => return Ok(Err((why, Diag::default()))),
         };
         let cfg = &cfgs[p];
-        let violations = match lint::run(p, real, &src, cfg, &projects) {
+        // no name to go by when stdin has none
+        let name = if stdin.is_some() && a.stdin_filepath.is_none() {
+            Path::new("")
+        } else {
+            p
+        };
+        let violations = match lint::run(name, real, &src, cfg, &projects) {
             Ok(vs) => vs,
             Err(why) => return Ok(Err((why, diag_if(want_diag, &src)))),
         };
