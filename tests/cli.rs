@@ -5203,3 +5203,130 @@ fn fix_takes_the_rules_to_fix_or_to_leave() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(d.read("A.groovy"), SRC);
 }
+
+#[test]
+fn lint_reads_stdin_as_the_file_it_names() {
+    let d = Dir::new("lint-stdin");
+    d.write("sub/.groovyfmt.toml", "[lint]\nUnusedImport = \"error\"\n");
+    let gradle = "import a.b.Unused\nrepositories {\n    jcenter()\n}\ndef a = 1;\n";
+    d.write("sub/build.gradle", gradle);
+    // byte for byte what linting the file prints, in every format, whether or not it exists
+    let as_file = |fmt: &str| {
+        run(
+            &d.0,
+            &["--lint", "--output-format", fmt, "sub/build.gradle"],
+            None,
+        )
+    };
+    let as_stdin = |fmt: &str, path: &str| {
+        let args = [
+            "--lint",
+            "--stdin",
+            "--output-format",
+            fmt,
+            "--stdin-filepath",
+            path,
+        ];
+        run(&d.0, &args, Some(gradle))
+    };
+    for fmt in ["text", "github", "json", "sarif"] {
+        let (f, s) = (as_file(fmt), as_stdin(fmt, "sub/build.gradle"));
+        assert_eq!(f.status.code(), Some(1), "{fmt}");
+        assert!(stdout(&f).contains("GradleJcenter"), "{fmt}");
+        assert_eq!(s, f, "{fmt}");
+        let new = as_stdin(fmt, "sub/other.gradle");
+        assert_eq!(
+            stdout(&new).replace("other.gradle", "build.gradle"),
+            stdout(&f),
+            "{fmt}"
+        );
+    }
+
+    // without a path: the working directory's config, and no rule that goes by a file's name
+    let o = run(&d.0, &["--stdin", "--lint"], Some(gradle));
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stdout(&o),
+        "<stdin>:1:1: UnusedImport: The [a.b.Unused] import is never referenced (fixable)\n<stdin>:5:10: UnnecessarySemicolon: Semicolons as line endings can be removed safely (fixable)\n"
+    );
+    d.write(
+        ".groovyfmt.toml",
+        "[lint]\nClassNameSameAsFilename = true\n",
+    );
+    let lint =
+        |args: &[&str], src: &str| run(&d.0, &[&["--lint", "--stdin"], args].concat(), Some(src));
+    assert_eq!(lint(&[], "class A { }\n").status.code(), Some(0));
+    let o = lint(&["--stdin-filepath", "B.groovy"], "class A { }\n");
+    assert!(
+        stdout(&o).contains("ClassNameSameAsFilename"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn lint_stdin_skips_excludes_and_baselines_like_a_file() {
+    let d = Dir::new("lint-stdin-edges");
+    d.write(
+        ".groovyfmt.toml",
+        "exclude = [\"gen/**\"]\nbaseline = \"b.json\"\n",
+    );
+    d.write("A.groovy", LINTED);
+    let o = run(&d.0, &["--lint", "--write-baseline"], None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let lint =
+        |args: &[&str], src: &str| run(&d.0, &[&["--lint", "--stdin"], args].concat(), Some(src));
+    // the buffer is newer than the file: only what is new in it is reported
+    let o = lint(
+        &["--stdin-filepath", "A.groovy"],
+        &format!("{LINTED}def b = 2;\n"),
+    );
+    assert_eq!(stdout(&o).lines().count(), 1, "{}", stdout(&o));
+    assert!(stdout(&o).starts_with("A.groovy:3:10: "), "{}", stdout(&o));
+    assert_eq!(d.read("A.groovy"), LINTED);
+
+    let o = lint(&["--stdin-filepath", "gen/A.groovy", "--strict"], LINTED);
+    assert_eq!((o.status.code(), stdout(&o)), (Some(0), String::new()));
+    let o = lint(
+        &["--stdin-filepath", "gen/A.groovy", "--output-format=json"],
+        LINTED,
+    );
+    assert!(stdout(&o).contains("\"files\":[\n]"), "still a document");
+
+    // one that doesn't parse is skipped, as a file is, and --strict says where
+    let broken = "def x = {\n";
+    let o = lint(&[], broken);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stderr(&o).contains("1 skipped"), "{}", stderr(&o));
+    let o = lint(&["--strict"], broken);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("skipped <stdin>: parse error"),
+        "{}",
+        stderr(&o)
+    );
+    let o = lint(&["--output-format", "json"], broken);
+    assert!(
+        stdout(&o).contains("\"rule\":\"ParseError\""),
+        "{}",
+        stdout(&o)
+    );
+    assert_eq!(lint(&["--strict"], "").status.code(), Some(0), "empty");
+
+    for (args, msg) in [
+        (&["--lint", "--stdin", "--fix"][..], "only reports"),
+        (&["--lint", "--stdin", "--write-baseline"], "only reports"),
+        (
+            &["--lint", "--stdin", "--changed-since", "HEAD"],
+            "only reports",
+        ),
+        (&["--lint", "--stdin", "A.groovy"], "takes no paths"),
+        (&["--lint", "--stdin-filepath", "A.groovy"], "needs --stdin"),
+        (&["--check", "--stdin"], "can't be combined"),
+        (&["--stdin", "--rules"], "can't be combined"),
+    ] {
+        let o = run(&d.0, args, Some(LINTED));
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&o).contains(msg), "{args:?}: {}", stderr(&o));
+    }
+}
