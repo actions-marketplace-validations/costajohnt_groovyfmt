@@ -72,7 +72,8 @@ Options:
       --fail-on <LEVEL>    With --lint: exit 1 only for violations of this severity or
                            above: error, warning, info (the default: any violation) or
                            none (overrides the config's `fail_on`)
-      --rules              List lint rules and whether each is on, then exit
+      --rules              List lint rules and whether each is on, and in brackets what
+                           in the config decides it, then exit
       --explain <RULE>     Explain a lint rule: why it matters, an example, whether
                            --fix fixes it and how to turn it off
       --strict             List skipped files (unparseable, not UTF-8, too large) and
@@ -577,11 +578,20 @@ fn rules(cfg: &Config) -> i32 {
     for r in RULES {
         let severity = cfg.severity(r.name);
         let on = if severity.is_some() { "on " } else { "off" };
-        // a severity other than the usual one goes last, so the other columns stay put
-        let severity = severity
+        // a severity other than the usual one, and where a state other than the default is
+        // from, go last, so the other columns stay put
+        let notes: Vec<String> = severity
             .filter(|s| *s != Severity::Warning)
-            .map_or(String::new(), |s| format!(" [{}]", s.name()));
-        say(&format!("{on}  {:<22} {}{severity}", r.name, r.description));
+            .map(|s| s.name().to_string())
+            .into_iter()
+            .chain(cfg.source(r.name))
+            .collect();
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", notes.join(", "))
+        };
+        say(&format!("{on}  {:<22} {}{notes}", r.name, r.description));
     }
     0
 }

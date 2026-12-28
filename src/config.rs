@@ -18,12 +18,13 @@
 //! UnnecessaryGString = true
 //! UnusedImport = false
 //! DeadCode = "error"          # on, with a severity: "error", "warning" (true) or "info"
+//! extends = ["recommended", "gradle"] # start from these presets instead of the defaults
 //! fail_on = "warning"         # exit 1 only from this severity up, or "none" (default: "info")
 //! gradle_compile_replacement = "implementation" # or "api": lets --fix replace `compile`
 //! ```
 
 use crate::format::Style;
-use crate::lint::{FailOn, RULES, Severity};
+use crate::lint::{self, FailOn, PRESETS, RULES, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -56,9 +57,12 @@ pub const FILE_NAMES: [&str; 2] = [".groovyfmt.toml", "groovyfmt.toml"];
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
     pub style: Style,
-    /// Explicit rule settings from the file; rules not listed use `lint::RULES` defaults.
+    /// Explicit rule settings from the file; rules not listed are as `extends` says.
     /// `None` is off.
     pub rules: BTreeMap<String, Option<Severity>>,
+    /// The presets a rule not in `rules` is on in, if the file names any; without the key,
+    /// `recommended`.
+    pub extends: Option<Vec<String>>,
     /// The lowest severity that fails the run, if the file sets one.
     pub fail_on: Option<FailOn>,
     /// Glob patterns of files and directories to skip, relative to `root`.
@@ -81,11 +85,33 @@ impl Config {
 
     /// The severity of `rule`'s violations; `None` when it is off.
     pub fn severity(&self, rule: &str) -> Option<Severity> {
-        self.rules.get(rule).copied().unwrap_or_else(|| {
-            RULES
+        self.rules
+            .get(rule)
+            .copied()
+            .unwrap_or_else(|| self.preset_of(rule).map(|_| Severity::Warning))
+    }
+
+    /// The first preset in play that holds `rule`.
+    fn preset_of(&self, rule: &str) -> Option<&str> {
+        let rule = RULES.iter().find(|r| r.name == rule)?;
+        match &self.extends {
+            None => rule.default.then_some("recommended"),
+            Some(ps) => ps
                 .iter()
-                .find(|r| r.name == rule && r.default)
-                .map(|_| Severity::Warning)
+                .map(String::as_str)
+                .find(|p| lint::in_preset(p, rule)),
+        }
+    }
+
+    /// What decides `rule`'s state, for `--rules`; `None` where the file says nothing about it.
+    pub fn source(&self, rule: &str) -> Option<String> {
+        if self.rules.contains_key(rule) {
+            return Some("config".into());
+        }
+        self.extends.as_ref()?;
+        Some(match self.preset_of(rule) {
+            Some(p) => format!("preset {p}"),
+            None => "in no preset used".into(),
         })
     }
 
@@ -147,6 +173,24 @@ impl Config {
                             }
                             continue;
                         }
+                        if rule == "extends" {
+                            let names = on.as_array().and_then(|a| {
+                                a.iter()
+                                    .map(|p| p.as_str().map(String::from))
+                                    .collect::<Option<Vec<_>>>()
+                            });
+                            let names =
+                                names.ok_or("`lint.extends` must be a list of preset names")?;
+                            // always an error: without the preset, its rules would be off
+                            if let Some(p) = names.iter().find(|p| !PRESETS.contains(&p.as_str())) {
+                                return Err(format!(
+                                    "unknown preset `{p}` in `lint.extends` (known: {})",
+                                    PRESETS.join(", ")
+                                ));
+                            }
+                            cfg.extends = Some(names);
+                            continue;
+                        }
                         if rule == "fail_on" {
                             let level = on.as_str().and_then(Severity::parse_fail_on);
                             cfg.fail_on = Some(level.ok_or(
@@ -160,7 +204,7 @@ impl Config {
                             if let Some(near) = RULES
                                 .iter()
                                 .map(|r| r.name)
-                                .chain(["gradle_compile_replacement", "fail_on"])
+                                .chain(["gradle_compile_replacement", "fail_on", "extends"])
                                 .find(|r| edits(&norm(r), &norm(rule)) <= 2)
                             {
                                 return Err(format!(
@@ -657,6 +701,52 @@ mod tests {
                 .contains("did you mean `fail_on`?")
         );
         assert!(Severity::Info < Severity::Warning && Severity::Warning < Severity::Error);
+    }
+
+    #[test]
+    fn presets_and_explicit_rules() {
+        let on = |text: &str, rule: &str| Config::parse(text).unwrap().rule_enabled(rule);
+        // without the key, and with `recommended`, the defaults
+        for r in RULES {
+            let c = Config::parse("[lint]\nextends = [\"recommended\"]").unwrap();
+            assert_eq!(c.rule_enabled(r.name), r.default, "{}", r.name);
+            assert_eq!(Config::default().rule_enabled(r.name), r.default);
+            assert!(on("[lint]\nextends = [\"all\"]", r.name), "{}", r.name);
+            assert!(!on("[lint]\nextends = []", r.name), "{}", r.name);
+        }
+        // only the presets named, and all of what they hold
+        let gradle = "[lint]\nextends = [\"gradle\"]";
+        assert!(on(gradle, "GradleJcenter") && on(gradle, "GradleDynamicVersion"));
+        assert!(!on(gradle, "UnusedImport") && !on(gradle, "JenkinsStageName"));
+        let both = "[lint]\nextends = [\"recommended\", \"gradle\"]";
+        assert!(on(both, "GradleDynamicVersion") && on(both, "UnusedImport"));
+        assert!(!on(both, "UnnecessaryGString"));
+        // a rule's own setting wins, wherever it stands in the table
+        for text in [
+            "[lint]\nGradleJcenter = false\nUnusedImport = \"error\"\nextends = [\"gradle\"]",
+            "[lint]\nextends = [\"gradle\"]\nUnusedImport = \"error\"\nGradleJcenter = false",
+        ] {
+            let c = Config::parse(text).unwrap();
+            assert_eq!(c.severity("GradleJcenter"), None);
+            assert_eq!(c.severity("UnusedImport"), Some(Severity::Error));
+            assert_eq!(c.source("UnusedImport").as_deref(), Some("config"));
+            assert_eq!(c.source("GradleJcenter").as_deref(), Some("config"));
+            assert_eq!(
+                c.source("GradleRemovedApi").as_deref(),
+                Some("preset gradle")
+            );
+            assert_eq!(c.source("DeadCode").as_deref(), Some("in no preset used"));
+        }
+        assert_eq!(Config::default().source("DeadCode"), None);
+        for (bad, why) in [
+            ("[\"grails\"]", "unknown preset `grails`"),
+            ("[\"All\"]", "known: recommended, all, gradle"),
+            ("\"all\"", "must be a list of preset names"),
+            ("[1]", "must be a list of preset names"),
+        ] {
+            let e = Config::parse(&format!("[lint]\nextends = {bad}")).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 
     #[test]

@@ -8,6 +8,40 @@ Files that don't parse are not linted, which keeps false positives out.
 
 Turn a rule on or off in the `[lint]` table of [`.groovyfmt.toml`](configuration.md). Coming from CodeNarc, `groovyfmt --import-codenarc` writes that table for you ([migrating from CodeNarc](#migrating-from-codenarc)).
 
+## Presets
+
+`extends` in the `[lint]` table names the presets to start from. Without it, that is `["recommended"]`.
+
+| Preset | Turns on |
+|---|---|
+| `recommended` | the rules marked on in the tables below |
+| `all` | every rule |
+| `gradle` | every rule named `Gradle...` ([Gradle build scripts](#gradle-build-scripts)), including the ones off by default |
+| `jenkins` | every rule named `Jenkins...` ([Jenkinsfiles](#jenkinsfiles)) |
+| `spock` | every rule named `Spock...` ([Spock specifications](#spock-specifications)), including the ones off by default |
+
+```toml
+[lint]
+extends = ["recommended", "gradle"]
+GradleDependencyParentheses = false
+UnnecessaryGString = true
+```
+
+A rule is on when any preset named holds it, and a rule's own setting always wins. A rule in none of them is off, so `["jenkins"]` checks only pipelines, and `[]` turns everything off but the rules the table names.
+
+A preset is defined by what it covers, not by a fixed list. A new groovyfmt version can add rules to any of them, `recommended` included, so an upgrade can report more. To keep an upgrade from failing a build, pin the groovyfmt version, use a [baseline](#baseline), or list the rules yourself under `extends = []`. An unknown preset name is an error, also in a config written for a newer version, since leaving it out would turn its rules off.
+
+`groovyfmt --rules` ends a line with what in the config decides the rule's state, and with the severity when it isn't a warning. A line without brackets is at its default:
+
+```console
+$ groovyfmt --rules
+on   UnusedImport           import whose name (or alias) never appears in code or as a word in a comment [error, config]
+off  DeadCode               ... [in no preset used]
+on   GradleDynamicVersion   ... [preset gradle]
+```
+
+There is no preset for moving to Gradle 9. The rules that report Gradle 9 removals run only when the wrapper pins Gradle 9 or later, and those are already in `recommended`.
+
 ## Severity and the exit status
 
 A rule in the `[lint]` table is `false`, `true`, or a severity, which also turns it on:
