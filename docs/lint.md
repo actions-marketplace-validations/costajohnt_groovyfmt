@@ -271,9 +271,9 @@ CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiv
 
 | Rule | Default | Flags |
 |---|---|---|
-| EnumCustomSerializationIgnored | on | an enum that declares `serialVersionUID`, `serialPersistentFields`, `writeObject` or `writeReplace` |
-| SerialPersistentFields | on | a `serialPersistentFields` of a Serializable class that isn't a `private static final ObjectStreamField[]`, or a misspelled one |
-| SerialVersionUID | on | a `serialVersionUID` that isn't `static`, `final` and `long` |
+| EnumCustomSerializationIgnored | on | an enum that declares `serialVersionUID`, `serialPersistentFields`, a private `writeObject` or `writeReplace` |
+| SerialPersistentFields | on | a `serialPersistentFields` of a Serializable class that isn't `static` and `final`, isn't private or has another type than `ObjectStreamField[]`, or a misspelled one |
+| SerialVersionUID | on | a `serialVersionUID` that isn't `static` and `final`, or not of a whole number type, in a class that implements or extends something |
 | SerializableClassMustDefineSerialVersionUID | off | a class that implements `Serializable` and has no `serialVersionUID` |
 
 SerialVersionUID doesn't ask for `private`, which the JVM doesn't need. A class that imports another `Serializable` isn't taken for a `java.io.Serializable`.
