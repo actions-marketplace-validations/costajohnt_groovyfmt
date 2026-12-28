@@ -1072,7 +1072,8 @@ mod tests {
             // which none of them takes
             format!("{decls}{}", "roll(1, 2)\n".repeat(n))
         };
-        scales("overloads", "vars/dep.groovy", src, 1_000, 64_000);
+        // from a size where comparing each call with each overload would cost more than the parse
+        scales("overloads", "vars/dep.groovy", src, 16_000, 64_000);
     }
 
     #[test]
