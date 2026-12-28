@@ -578,10 +578,10 @@ groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different
 
 So that a config can't hold up a run or fill the memory, there are two limits for one file:
 
-- The patterns and lists of names in all options together get 600 million steps, which take the slowest pattern measured about 3 seconds. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
+- The patterns and lists of names in all options together get 600 million steps, which can take several seconds: 3 for the slowest pattern measured on an idle build machine, 6 for one on a busy server. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
 - All settings of these rules and of those on sizes together make at most 100,000 reports.
 
-A pattern as short as `\s*//\s*TODO` can read a file of 10 MB, the largest there is. Many long patterns on a file of several MB can reach the limit. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much work`.
+A pattern as short as `\s*//\s*TODO` can read a file of 10 MB, the largest there is. Many long patterns on a file of several MB can reach the limit. `--lint --fix` reads a file with these patterns when it lints it and again when it lints the fixed text, not for each fix it tries. A fix doesn't depend on them, but for the `applyTo` and `doNotApplyTo` options of its own rule. All tries together get 600 million steps for those, and where that is not enough the code is left alone. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much work`.
 
 Where these differ from CodeNarc on purpose:
 

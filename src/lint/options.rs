@@ -5,7 +5,7 @@
 //! asks for them by name (`Options::regex` and the like). `COMMON` are the ones every rule
 //! takes, applied to its reports (`Options::scope`), so a rule has nothing to do for them.
 
-use super::pattern::{self, Counted, Names, Pattern, spend_for};
+use super::pattern::{self, Counted, Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{
     Rule, Violation, braces, design, general, generic, layout, naming, sizes, unnecessary, unused,
@@ -190,14 +190,19 @@ fn find(rule: &str, name: &str) -> Option<&'static Opt> {
 }
 
 impl Value {
-    /// Whether `s` is one of the names, or the whole of it matches. Where the patterns for the
-    /// file took too much work before, no, and `rule` says so.
-    fn has(&self, rule: &'static str, s: &str) -> bool {
+    /// Whether `s` is one of the names, or the whole of it matches; `None` where the patterns
+    /// for the file took too much work before, which `rule` then says.
+    fn has(&self, rule: &'static str, s: &str) -> Option<bool> {
         match self {
-            Value::Names(n) => spend_for(rule, n.work(s.len())) && n.matches(s),
-            Value::Regex(p) => spend_for(rule, p.work(s.len())) && p.matches(s),
-            _ => false,
+            Value::Names(n) => n.ask(rule, s),
+            Value::Regex(p) => p.ask(rule, s),
+            _ => Some(false),
         }
+    }
+
+    /// Whether it is a pattern or a list of names.
+    fn asks(&self) -> bool {
+        matches!(self, Value::Names(_) | Value::Regex(_))
     }
 
     fn toml(&self) -> toml::Value {
@@ -401,6 +406,22 @@ impl Options {
         std::iter::once(self).chain(more)
     }
 
+    /// These without the settings that ask for a pattern or a list of names in rules that
+    /// `fixes` says have no fix, and those rules.
+    pub(super) fn for_fixing(&self, fixes: impl Fn(&str) -> bool) -> (Options, Vec<&'static str>) {
+        let asks = |rule| {
+            self.all(rule)
+                .filter_map(|o| o.set.get(rule))
+                .any(|set| set.values().any(Value::asks))
+        };
+        let mut o = self.clone();
+        let out: Vec<_> = o.set.keys().chain(o.more.keys()).copied().collect();
+        let out: Vec<_> = out.into_iter().filter(|r| !fixes(r) && asks(r)).collect();
+        o.set.retain(|r, _| !out.contains(r));
+        o.more.retain(|r, _| !out.contains(r));
+        (o, out)
+    }
+
     /// Makes `max_line_length`, with tabs of `tab` columns, the limit of LineLength where it
     /// has none of its own.
     pub fn default_length(&mut self, most: usize, tab: usize) {
@@ -459,7 +480,8 @@ impl Options {
 
     /// Whether `s` is one of the names of an option.
     pub fn names(&self, rule: &'static str, name: &'static str, s: &str) -> bool {
-        self.get(rule, name).is_some_and(|v| v.has(rule, s))
+        self.get(rule, name)
+            .is_some_and(|v| v.has(rule, s) == Some(true))
     }
 
     /// The regular expression of an option, `None` when it has none.
@@ -553,8 +575,11 @@ impl Options {
             if yes.is_some() || no.is_some() {
                 let classes = classes.get_or_insert_with(|| Classes::new(path, src));
                 let (simple, full) = classes.at(v.span.start);
-                let named = |n: &Value| n.has(v.rule, simple) || n.has(v.rule, full);
-                if !yes.is_none_or(named) || no.is_some_and(named) {
+                let named = |n: &Value| match n.has(v.rule, simple) {
+                    Some(false) => n.has(v.rule, full),
+                    known => known,
+                };
+                if !passes(yes.map(named), no.map(named)) {
                     return false;
                 }
             }
@@ -706,10 +731,21 @@ fn applies(rule: &'static str, set: &BTreeMap<&'static str, Value>, path: &Path)
             _ => v.has(rule, &whole),
         })
     };
-    matches("applyToFileNames").unwrap_or(true)
-        && matches("applyToFilesMatching").unwrap_or(true)
-        && !matches("doNotApplyToFileNames").unwrap_or(false)
-        && !matches("doNotApplyToFilesMatching").unwrap_or(false)
+    passes(
+        matches("applyToFileNames"),
+        matches("doNotApplyToFileNames"),
+    ) && passes(
+        matches("applyToFilesMatching"),
+        matches("doNotApplyToFilesMatching"),
+    )
+}
+
+/// Whether a report stays, by what an `applyTo` option says of its place and what the
+/// `doNotApplyTo` one does, each if it is set. Where one was too much work to ask, a lint
+/// shows the report rather than hide it, and a fix leaves the code alone.
+fn passes(yes: Option<Option<bool>>, no: Option<Option<bool>>) -> bool {
+    yes.is_none_or(|yes| yes.unwrap_or(!pattern::is_fixing()))
+        && !no.is_some_and(|no| no.unwrap_or(pattern::is_fixing()))
 }
 
 /// The class each part of a file is in, by the name CodeNarc knows it by: `Outer$Inner` for a

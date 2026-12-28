@@ -9,11 +9,15 @@
 
 use regex_lite::{Regex, RegexBuilder};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A regular expression from an option, as written and compiled.
 #[derive(Clone, Debug)]
 pub struct Pattern {
     text: String,
+    number: usize,
     /// Matches a whole name, as Groovy's `==~`.
     whole: Regex,
     /// Finds a match in a text, as Groovy's `=~`.
@@ -72,15 +76,22 @@ fn reach(java: &str) -> Reach {
 }
 
 /// The most work that all patterns and names of a config may take for one file, as `work`
-/// counts it. The slowest take 3 to 6 ns for each, so about 3 seconds together, and a short
-/// pattern can still read the largest file. Without a limit, a pattern that reads on to the end
-/// for each match takes time quadratic in the file.
+/// counts it. That is several seconds for the slowest patterns: 3 s measured on an idle build
+/// machine, 6 s on a busy server. A short pattern can still read the largest file. Without a
+/// limit, a pattern that reads on to the end for each match takes time quadratic in the file.
 pub const MOST_WORK: usize = 600_000_000;
 
 /// What is left of `MOST_WORK` for the file at hand, and the rules that asked for more.
 struct Meter {
     left: usize,
     cut: Vec<&'static str>,
+    /// Whether anything was refused, for whichever rule.
+    refused: bool,
+    /// While a file is fixed, what `ask` answered, by a hash of what was asked.
+    known: Option<HashMap<u64, Option<bool>, RandomState>>,
+    /// All work done on this thread, for tests.
+    #[cfg(test)]
+    done: usize,
 }
 
 thread_local! {
@@ -89,20 +100,91 @@ thread_local! {
         RefCell::new(Meter {
             left: MOST_WORK,
             cut: Vec::new(),
+            refused: false,
+            known: None,
+            #[cfg(test)]
+            done: 0,
         })
     };
 }
 
-/// Starts on another file, with all of `MOST_WORK`.
+/// Starts on another file, with all of `MOST_WORK`, or on the next text of one that is being
+/// fixed, with what is left.
 pub fn start() {
-    start_with(MOST_WORK);
+    if !is_fixing() {
+        start_with(MOST_WORK);
+    }
 }
 
 pub fn start_with(left: usize) {
     METER.with_borrow_mut(|m| {
         m.left = left;
         m.cut.clear();
+        m.refused = false;
     });
+}
+
+/// While it lives, one file is fixed: all lints of its texts have one `MOST_WORK` together,
+/// and what one of them asked is not asked again. So a lint after an edit gets the answers
+/// that the one before got, even where those were refusals, and pays only for new names.
+/// Within another one, this does nothing.
+pub struct Fixing {
+    outermost: bool,
+}
+
+pub fn fixing() -> Fixing {
+    let outermost = !is_fixing();
+    if outermost {
+        start();
+        METER.with_borrow_mut(|m| m.known = Some(HashMap::default()));
+    }
+    Fixing { outermost }
+}
+
+impl Drop for Fixing {
+    fn drop(&mut self) {
+        if self.outermost {
+            METER.with_borrow_mut(|m| m.known = None);
+        }
+    }
+}
+
+pub fn is_fixing() -> bool {
+    METER.with_borrow(|m| m.known.is_some())
+}
+
+/// A number of its own for a pattern or a list of names, which its copies have too.
+fn number() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What `of` says, the `number` of the pattern or the names in an option of `rule`, of `s`,
+/// which takes `work`; `None` when that is too much.
+fn ask(
+    rule: &'static str,
+    of: usize,
+    whole: bool,
+    s: &str,
+    work: usize,
+    answer: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let key = METER.with_borrow(|m| {
+        m.known
+            .as_ref()
+            .map(|k| k.hasher().hash_one((of, whole, s)))
+    });
+    let known = |m: &mut Meter| m.known.as_ref()?.get(&key?).copied();
+    if let Some(known) = METER.with_borrow_mut(known) {
+        return known;
+    }
+    let answer = spend_for(rule, work).then(answer);
+    METER.with_borrow_mut(|m| {
+        if let (Some(all), Some(key)) = (&mut m.known, key) {
+            all.insert(key, answer);
+        }
+    });
+    answer
 }
 
 /// Asks to do `work`, before it is done. When that is more than is left, the answer is no.
@@ -110,9 +192,16 @@ pub fn spend(work: usize) -> bool {
     METER.with_borrow_mut(|m| match m.left.checked_sub(work) {
         Some(left) => {
             m.left = left;
+            #[cfg(test)]
+            {
+                m.done += work;
+            }
             true
         }
-        None => false,
+        None => {
+            m.refused = true;
+            false
+        }
     })
 }
 
@@ -129,9 +218,21 @@ pub fn spend_for(rule: &'static str, work: usize) -> bool {
     may
 }
 
-/// The rules for which `spend_for` said no.
+/// The rules for which `spend_for` said no. None while a file is fixed: that is for the lint
+/// of the result to say.
 pub fn cut() -> Vec<&'static str> {
-    METER.with_borrow_mut(|m| std::mem::take(&mut m.cut))
+    let cut = METER.with_borrow_mut(|m| std::mem::take(&mut m.cut));
+    if is_fixing() { Vec::new() } else { cut }
+}
+
+/// Whether the last lint on this thread left something out because it took too much work.
+pub fn refused() -> bool {
+    METER.with_borrow(|m| m.refused)
+}
+
+#[cfg(test)]
+pub fn done() -> usize {
+    METER.with_borrow(|m| m.done)
 }
 
 /// The pattern of an option of `rule`, which counts what it reads (`spend_for`). Where that is
@@ -143,18 +244,24 @@ pub struct Counted<'o> {
 }
 
 impl Counted<'_> {
+    fn ask(&self, s: &str, whole: bool) -> bool {
+        let p = self.pattern;
+        let answer = || if whole { p.matches(s) } else { p.finds(s) };
+        ask(self.rule, p.number, whole, s, p.work(s.len()), answer).unwrap_or(true)
+    }
+
     pub fn text(&self) -> &str {
         &self.pattern.text
     }
 
     /// `Pattern::matches`.
     pub fn matches(&self, s: &str) -> bool {
-        !spend_for(self.rule, self.pattern.work(s.len())) || self.pattern.matches(s)
+        self.ask(s, true)
     }
 
     /// `Pattern::finds`.
     pub fn finds(&self, s: &str) -> bool {
-        !spend_for(self.rule, self.pattern.work(s.len())) || self.pattern.finds(s)
+        self.ask(s, false)
     }
 }
 
@@ -208,6 +315,7 @@ impl Pattern {
         let reach = reach(java);
         Ok(Pattern {
             text: java.to_string(),
+            number: number(),
             whole,
             part,
             work,
@@ -218,6 +326,13 @@ impl Pattern {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// `matches` for an option of `rule`; `None` where that is too much work.
+    pub fn ask(&self, rule: &'static str, s: &str) -> Option<bool> {
+        ask(rule, self.number, true, s, self.work(s.len()), || {
+            self.matches(s)
+        })
     }
 
     /// Whether the whole of `s` matches: Groovy's `s ==~ pattern`.
@@ -601,12 +716,19 @@ fn translate(java: &str) -> Result<String, String> {
 
 /// CodeNarc's comma-separated names, in which `*` matches any run of characters, `?` any
 /// one, and neither a `/`; `**` matches that too.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug)]
 pub struct Names {
     text: String,
+    number: usize,
     names: Vec<Vec<Part>>,
     /// How many parts the names have together, and one for each name.
     length: usize,
+}
+
+impl PartialEq for Names {
+    fn eq(&self, other: &Names) -> bool {
+        self.text == other.text
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -618,6 +740,13 @@ enum Part {
 }
 
 impl Names {
+    /// `matches` for an option of `rule`; `None` where that is too much work.
+    pub fn ask(&self, rule: &'static str, s: &str) -> Option<bool> {
+        ask(rule, self.number, true, s, self.work(s.len()), || {
+            self.matches(s)
+        })
+    }
+
     pub fn new(text: &str) -> Names {
         let name = |s: &str| {
             let mut parts = Vec::new();
@@ -639,6 +768,7 @@ impl Names {
         let names: Vec<_> = names.map(name).collect();
         Names {
             text: text.to_string(),
+            number: number(),
             length: names.iter().map(|n| n.len() + 1).sum(),
             names,
         }

@@ -195,8 +195,12 @@ pub(crate) use general::{
 };
 pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
 pub(crate) use jenkins::library_step;
+#[cfg(test)]
+pub(crate) use pattern::done as work_done;
+pub(crate) use pattern::fixing;
+pub use pattern::refused;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Violation {
     pub line: usize, // 1-based
     pub col: usize,  // 1-based, in characters
@@ -277,6 +281,14 @@ pub fn lint_opt_in(
     });
     vs.splice(0..0, cut);
     Ok(vs)
+}
+
+/// The settings that fixing a file needs of `cx`, and the rules it can do without.
+pub(crate) fn for_fixing(cx: &Context) -> (options::Options, Vec<&'static str>) {
+    let fixes = |rule: &str| {
+        PARTLY_FIXABLE.contains(&rule) || RULES.iter().any(|r| r.name == rule && r.fixable)
+    };
+    cx.options.for_fixing(fixes)
 }
 
 /// Whether `rule` measures the file or looks at its text, so that a fix of another rule's
