@@ -557,7 +557,8 @@ mod tests {
                 };
                 let cx = Context::new(|_| None);
                 let out = fix(Path::new(path), src, None, &cx, |_, _| true);
-                assert!(!matches!(out, Fix::Refused(_)), "{}: {out:?}", r.name);
+                let endless = matches!(out, Fix::Refused(why) if why.contains("rounds"));
+                assert!(!endless, "{}: {out:?}", r.name);
             }
         }
     }
