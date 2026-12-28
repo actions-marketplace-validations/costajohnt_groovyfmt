@@ -454,7 +454,7 @@ fn a_full_session_matches_the_cli() {
     srv.notify("workspace/didChangeConfiguration", "{\"settings\":{}}");
     assert_eq!(summary(&srv.diagnostics(&u)).len(), 1, "republished");
     srv.notify("something/new", "{}");
-    let v = srv.request("textDocument/hover", "{}");
+    let v = srv.request("textDocument/rename", "{}");
     assert_eq!(v.get("error").get("code"), &Value::Num("-32601".into()));
 
     // close clears the diagnostics
@@ -1665,5 +1665,78 @@ fn a_link_out_of_the_repository_has_no_references() {
         open_at(&mut srv, &file, text);
         assert_eq!(references(&mut srv, &d, &file, text, true), want, "{text}");
     }
+    srv.finish();
+}
+
+/// The text of a hover at the `^` in `text`.
+fn hover(srv: &mut Server, file: &Path, text: &str) -> Option<String> {
+    open_at(srv, file, text);
+    let v = srv.result("textDocument/hover", &position(file, text));
+    let c = v.get("contents");
+    assert!(v.is_null() || c.get("kind").str() == Some("plaintext"));
+    c.get("value").str().map(str::to_string)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_steps_help_is_a_file_in_the_repository() {
+    use std::os::unix::fs::symlink;
+    let d = Dir::new("hover-links");
+    let repo = linked_steps(&d);
+    d.write("repo/vars/half.groovy", "def call() { }\n");
+    symlink("../../out/vars/secret.txt", repo.join("vars/half.txt")).unwrap();
+    d.write("repo/vars/pipe.groovy", "def call() { }\n");
+    let pipe = repo.join("vars/pipe.txt");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        ("Jenkinsfile", "^inside()\n", Some("def call()\n\nReal.")),
+        ("Jenkinsfile", "^half()\n", Some("def call()")),
+        ("Jenkinsfile", "^pipe()\n", Some("def call()")),
+        ("Jenkinsfile", "^outside()\n", None),
+        ("Jenkinsfile", "outside.^roll()\n", None),
+        ("linked/Jenkinsfile", "^secret()\n", None),
+        ("git/Jenkinsfile", "^secret()\n", None),
+        ("config/Jenkinsfile", "^secret()\n", None),
+    ] {
+        let got = hover(&mut srv, &repo.join(file), text);
+        assert_eq!(got.as_deref(), want, "{text}");
+    }
+    srv.finish();
+}
+
+#[test]
+fn a_steps_help() {
+    let d = Dir::new("hover");
+    let step = "@NonCPS\ndef call(Map a = [:]) { }\nvoid call(String s) { }\ndef roll(x) { }\n";
+    d.write("vars/deploy.groovy", step);
+    d.write("vars/deploy.txt", "\nDeploys <b>it</b>. é😀\n\n");
+    d.write("vars/plain.groovy", "def call() { }\n");
+    d.write("vars/log.groovy", "def info() { }\n");
+    d.write("vars/broken.groovy", "def call( {\n");
+    d.write("vars/broken.txt", "Help.\n");
+    d.write("vars/long.groovy", "def info() { }\n");
+    d.write("vars/long.txt", &format!("a{}", "é".repeat(10_000)));
+    let mut srv = Server::start(&d.0);
+    let caps = srv.initialize("[\"utf-16\"]");
+    assert_eq!(
+        caps.get("capabilities").get("hoverProvider"),
+        &Value::Bool(true)
+    );
+    let file = d.0.join("Jenkinsfile");
+    let mut hover = |text: &str| hover(&mut srv, &file, text);
+    let both = "def call(Map a = [:])\nvoid call(String s)\n\nDeploys <b>it</b>. é😀";
+    assert_eq!(hover("^deploy a: 1\n").as_deref(), Some(both));
+    assert_eq!(hover("^deploy.roll()\n").as_deref(), Some(both));
+    assert_eq!(hover("deploy.^roll()\n").as_deref(), Some("def roll(x)"));
+    assert_eq!(hover("^plain()\n").as_deref(), Some("def call()"));
+    assert_eq!(hover("^broken()\n").as_deref(), Some("Help."));
+    assert_eq!(hover("^log.info()\n"), None);
+    assert_eq!(hover("^sh 'x'\n"), None);
+    assert_eq!(hover("def deploy = 1\n^deploy()\n"), None);
+    let long = hover("^long.info()\n").unwrap();
+    assert_eq!(long, format!("a{}...", "é".repeat(8_191)));
     srv.finish();
 }
