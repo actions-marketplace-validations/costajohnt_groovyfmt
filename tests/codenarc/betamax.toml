@@ -162,15 +162,24 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = true
+ClassStartsWithBlankLine = true
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = true
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = true
+NoTabCharacter = true
+TrailingComma = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (194):
+# Enabled in the source, no groovyfmt equivalent yet (180):
 #   AbcMetric, AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BlankLineBeforePackage,
-#   BlockEndsWithBlankLine, BlockStartsWithBlankLine, BracesForClass, BracesForForLoop,
-#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally, ChainedTest,
-#   ClassEndsWithBlankLine, ClassSize, ClassStartsWithBlankLine, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ChainedTest, ClassSize, CloseWithoutCloseable, ClosureAsLastMethodParameter,
 #   CompileStatic, ConfusingTernary, ConsecutiveLiteralAppends,
 #   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
 #   CouldBeSwitchStatement, CoupledTestCase, CrapMetric, CyclomaticComplexity,
@@ -199,18 +208,15 @@ VariableName = true
 #   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
 #   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, JdbcConnectionReference,
 #   JdbcResultSetReference, JdbcStatementReference, LineLength, MethodCount,
-#   MethodParameterTypeRequired, MethodReturnTypeRequired, MethodSize,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, NestedBlockDepth, NestedForLoop, NoDef,
-#   NoDouble, NoFloat, NoJavaUtilDate, NoScriptBindings, NoTabCharacter,
+#   MethodParameterTypeRequired, MethodReturnTypeRequired, MethodSize, NestedBlockDepth,
+#   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoScriptBindings,
 #   NoWildcardImports, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
 #   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter, ParameterCount,
 #   ParameterReassignment, Println, PrivateFieldCouldBeFinal, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
-#   SpaceAfterNotOperator, SpaceAfterSemicolon, SpaceAroundMapEntryColon, StatelessClass,
+#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
-#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis, TrailingComma,
+#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
 #   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
@@ -234,7 +240,7 @@ VariableName = true
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass
 
-# Formatting rules groovyfmt's formatter covers (19):
+# Formatting rules groovyfmt's formatter covers (22):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   FileEndsWithoutNewline: files always end with one newline
 #   Indentation: every line is re-indented (indent, continuation_indent, use_tabs)
@@ -246,10 +252,13 @@ VariableName = true
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterMethodCallName: normalize_spacing = true
 #   SpaceAfterMethodDeclarationName: normalize_spacing = true
+#   SpaceAfterNotOperator: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing writes `key: value`, where the source asks for `key:value`
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true

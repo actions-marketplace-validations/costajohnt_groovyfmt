@@ -308,7 +308,13 @@ pub fn confined(root: &Path, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lint::lint;
+
+    /// `lint` without the layout rules.
+    fn lint(src: &str) -> Result<Vec<Violation>, &'static str> {
+        let mut vs = crate::lint::lint(src)?;
+        vs.retain(|v| !crate::lint::is_layout(v.rule));
+        Ok(vs)
+    }
 
     fn kept(b: &Baseline, src: &str) -> (Vec<(&'static str, usize)>, usize, usize) {
         let (vs, held, stale) = b.filter("A.groovy", src, lint(src).unwrap());

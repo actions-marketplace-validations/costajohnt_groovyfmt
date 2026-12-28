@@ -7,7 +7,7 @@
 
 use super::pattern::{Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
-use super::{Rule, Violation, design, general, naming, unused};
+use super::{Rule, Violation, design, general, layout, naming, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -53,6 +53,7 @@ const PARTS: &[&[RuleOptions]] = &[
     unused::OPTIONS,
     design::OPTIONS,
     naming::OPTIONS,
+    layout::OPTIONS,
 ];
 
 /// The rules that do nothing without an option, with what `--explain` shows their example

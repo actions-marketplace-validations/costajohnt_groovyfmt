@@ -162,15 +162,24 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = true
+ClassStartsWithBlankLine = true
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = true
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = false
+NoTabCharacter = true
+TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (184):
+# Enabled in the source, no groovyfmt equivalent yet (173):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BlankLineBeforePackage,
-#   BlockEndsWithBlankLine, BlockStartsWithBlankLine, BracesForClass, BracesForForLoop,
-#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally, ChainedTest,
-#   ClassEndsWithBlankLine, ClassSize, ClassStartsWithBlankLine, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
+#   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
+#   ChainedTest, ClassSize, CloseWithoutCloseable, ClosureAsLastMethodParameter,
 #   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
 #   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
 #   DirectConnectionManagement, ElseBlockBraces, EmptyMethodInAbstractClass,
@@ -202,21 +211,20 @@ VariableName = true
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
 #   JdbcConnectionReference, JdbcStatementReference, LineLength, MethodCount,
 #   MethodParameterTypeRequired, MethodReturnTypeRequired, MisorderedStaticImports,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage, NestedForLoop, NoDef,
-#   NoDouble, NoFloat, NoJavaUtilDate, NoTabCharacter, NoWildcardImports,
+#   NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoWildcardImports,
 #   NonFinalSubclassOfSensitiveInterface, Println, PrivateFieldCouldBeFinal,
 #   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, SpaceAfterSemicolon, SpaceAroundMapEntryColon, SpockIgnoreRestUsed,
-#   StatelessClass, StatelessSingleton, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
-#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
-#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
-#   UnnecessaryFail, UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
+#   RequiredString, SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
+#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
+#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
+#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
+#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
+#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
+#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
+#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement, UnnecessaryFail,
+#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
 #   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
 #   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
 #   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryObjectReferences,
@@ -230,7 +238,7 @@ VariableName = true
 #   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField,
 #   WhileStatementBraces
 
-# Formatting rules groovyfmt's formatter covers (16):
+# Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   FileEndsWithoutNewline: files always end with one newline
 #   Indentation: every line is re-indented (indent, continuation_indent, use_tabs)
@@ -241,9 +249,11 @@ VariableName = true
 #   SpaceAfterFor: normalize_spacing = true
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true

@@ -12,7 +12,7 @@
 //! so this runs rounds until one finds nothing to fix. A fix failing the checks on its own is
 //! dropped, its report left standing, and the others are made without it.
 
-use crate::equiv::{shape, tokens};
+use crate::equiv::{non_whitespace, shape, tokens};
 use crate::lint::{Context, Edit, Source, Violation, lint_opt_in};
 use std::ops::Range;
 use std::path::Path;
@@ -181,7 +181,8 @@ fn edits(todo: &[Violation]) -> (Vec<usize>, Vec<bool>) {
         };
         // the same edit for several violations (GradleRemovedApi's import for each use of
         // a name) is made once, and fixes them all
-        if out.iter().any(|&l| todo[l].fix.as_ref() == Some(e)) {
+        let same = |l: &&usize| range(**l) == e.range;
+        if (out.iter().rev().take_while(same)).any(|&l| todo[l].fix.as_ref() == Some(e)) {
             done[i] = true;
             continue;
         }
@@ -189,6 +190,8 @@ fn edits(todo: &[Violation]) -> (Vec<usize>, Vec<bool>) {
             Some(last) if e.range.start < last.range.end => {
                 done[i] = last.with.is_empty() && e.range.end <= last.range.end;
             }
+            // a blank line after an import that goes may have nothing to follow
+            Some(last) if e.range == (last.range.end..last.range.end) && last.with.is_empty() => {}
             _ => {
                 out.push(i);
                 done[i] = true;
@@ -280,11 +283,19 @@ fn check(
     {
         return Err("a removed import's name is still used");
     }
+    // an edit that changes only whitespace must leave every token as it was, those in its range
+    // too
+    let (cut, put): (Vec<_>, Vec<_>) = edits
+        .iter()
+        .zip(inserted)
+        .filter(|(e, _)| !non_whitespace(&src[e.range.clone()]).eq(non_whitespace(&e.with)))
+        .map(|(e, ins)| (e.range.clone(), ins.clone()))
+        .unzip();
     // comments too must match exactly: no fix edits whitespace outside its ranges
-    if tokens(src, &before, &removed, false) != tokens(out, &after, inserted, false) {
+    if tokens(src, &before, &cut, false) != tokens(out, &after, &put, false) {
         return Err("tokens other than the edited ones would change");
     }
-    if shape(&before, &removed) != shape(&after, inserted) {
+    if shape(&before, &cut) != shape(&after, &put) {
         return Err("the parse tree would change shape");
     }
     // the grammar reads `FOO` then `bar()` as two statements, as Groovy 2 does, but Groovy 3+
@@ -298,13 +309,17 @@ fn check(
     // are left for the next round. One whose span holds a replacement is compared by rule
     // alone, as its message can quote the replaced code (`"a" == "b"` for a comparison whose
     // strings are single-quoted, or a dependency's suggested string with the new quotes).
+    // What the layout rules report isn't compared: removing the last import also removes a
+    // missing blank line after it.
     let within = |rs: &[Range<usize>], x: &Range<usize>| {
         rs.iter().any(|r| r.start <= x.start && x.end <= r.end)
     };
     let key = |v: &Violation, replaced: &[Range<usize>]| {
-        let quotes = replaced
-            .iter()
-            .any(|r| within(std::slice::from_ref(&v.span), r));
+        // an insertion where the span starts or ends isn't in it
+        let quotes = replaced.iter().any(|r| {
+            within(std::slice::from_ref(&v.span), r)
+                && (!r.is_empty() || v.span.start < r.start && r.end < v.span.end)
+        });
         (v.rule, (!quotes).then(|| v.message.clone()))
     };
     let replaced: Vec<Range<usize>> = edits
@@ -315,7 +330,8 @@ fn check(
     let mut want: Vec<_> = keep
         .iter()
         .filter(|v| {
-            !within(&removed, &v.span)
+            !crate::lint::is_layout(v.rule)
+                && !within(&removed, &v.span)
                 && !v.fix.as_ref().is_some_and(|e| within(&removed, &e.range))
         })
         .map(|v| key(v, &replaced))
@@ -324,7 +340,7 @@ fn check(
     let vs = lint_opt_in(path, out, compile, cx).map_err(|_| "the fixed file would not parse")?;
     let mut got: Vec<_> = vs
         .iter()
-        .filter(|v| !auto(v) && !within(&new, &v.span))
+        .filter(|v| !crate::lint::is_layout(v.rule) && !auto(v) && !within(&new, &v.span))
         .map(|v| key(v, &new))
         .collect();
     want.sort();
@@ -418,7 +434,7 @@ mod tests {
             src,
             None,
             &Context::new(|_| None),
-            |_, _| true,
+            |v, _| !crate::lint::is_layout(v.rule),
         )
     }
 

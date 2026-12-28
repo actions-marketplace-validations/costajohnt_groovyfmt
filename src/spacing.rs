@@ -336,7 +336,8 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
         return (Keep, "");
     }
     if UNARY.contains(&pa) && !a.node.is_named() && a.node.prev_sibling().is_none() {
-        return if b.node.is_named() || bk == "(" {
+        // after a `!`, whatever it is before: `! -x`, `! [].any()`
+        return if b.node.is_named() || matches!((ak, bk), ("!", _) | (_, "(")) {
             (Zero, "unary")
         } else {
             (Keep, "")
@@ -1164,6 +1165,8 @@ mod tests {
         check(&[
             ("x = - y", "x = -y"),
             ("x = ! y", "x = !y"),
+            ("x = ! -y", "x = !-y"),
+            ("x = ! [].any()", "x = ![].any()"),
             ("i ++", "i++"),
             ("m = f( * args)", "m = f(*args)"),
             ("u = String :: valueOf", "u = String::valueOf"),
