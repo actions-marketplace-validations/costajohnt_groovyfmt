@@ -207,7 +207,7 @@ pub(super) fn node(
     kept_semicolons(src, kind, n, kept);
     match kind {
         "string_literal" => unnecessary_gstring(src, n, v),
-        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(n, rest, v),
+        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(n, rest, kept, v),
         "catch_clause" => empty_catch(src, n, options, v),
         "if_statement" => if_statement(n, v),
         "while_statement" if !condition_works(n) => {
@@ -621,13 +621,44 @@ fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
 /// nor one before a line starting with `{` (`foo();` then `{ -> x }.call()`) or `++` / `--`
 /// (`a[0];` then `++n`): either way removing it would change the program, here by making the
 /// closure an argument of the statement before, or the `++` a postfix increment of it.
-fn unnecessary_semicolon(n: Node, rest: &[Node], v: &mut Vec<Violation>) {
-    let row = n.start_position().row;
-    // next leaf in document order, ignoring comments
-    let next = rest
+///
+/// Of a run of them (`a();;;`) that is the last. While fixing, the ones before it are reported
+/// too, so that one round takes the whole run; without them each round would expose the next.
+/// The first of a run then answers for all of it, and adds the others to `kept`: looking for
+/// the end of the run from each would be quadratic.
+fn unnecessary_semicolon(
+    n: Node,
+    rest: &[Node],
+    kept: &mut HashSet<usize>,
+    v: &mut Vec<Violation>,
+) {
+    // the run so far, but for what is before one that stays, and the row of its last
+    let (mut run, mut row) = (vec![n], n.start_position().row);
+    let mut ends = true;
+    // the leaves after it in document order, ignoring comments
+    for x in rest
         .iter()
-        .find(|x| x.child_count() == 0 && !x.kind().contains("comment"));
-    if next.is_none_or(|x| x.start_position().row > row && !matches!(x.kind(), "{" | "++" | "--")) {
+        .filter(|x| x.child_count() == 0 && !x.kind().contains("comment"))
+    {
+        if x.start_position().row > row {
+            ends = !matches!(x.kind(), "{" | "++" | "--");
+            break;
+        }
+        if x.kind() != ";" || !super::pattern::is_fixing() {
+            ends = false;
+            break;
+        }
+        if kept.insert(x.start_byte()) {
+            run.push(*x);
+        } else {
+            run.clear();
+        }
+        row = x.start_position().row;
+    }
+    if !ends {
+        return;
+    }
+    for n in run {
         v.push(Violation {
             fix: Some(Edit {
                 range: n.byte_range(),

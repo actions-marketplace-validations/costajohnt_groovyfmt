@@ -1330,6 +1330,46 @@ fn open_at(srv: &mut Server, path: &Path, text: &str) {
 }
 
 #[test]
+fn a_configuration_for_npm_groovy_lint() {
+    let d = Dir::new("npm-config");
+    d.write(
+        ".groovylintrc.json",
+        "{\"rules\": {\"UnusedImport\": \"error\", \"Indentation\": {\"spacesPerIndentLevel\": 2}, \"NoSuchRule\": \"error\"}}",
+    );
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[]");
+    let open = |srv: &mut Server, name: &str| {
+        srv.notify(
+            "textDocument/didOpen",
+            &format!(
+                "{{\"textDocument\":{{\"uri\":{},\"languageId\":\"groovy\",\"version\":1,\"text\":\"import a.B\\nf();\\n\"}}}}",
+                js(&uri(&d.0.join(name)))
+            ),
+        );
+    };
+    // what isn't used is said once, for the log
+    open(&mut srv, "A.groovy");
+    let v = srv.recv();
+    assert_eq!(v.get("method").str(), Some("window/logMessage"));
+    let message = v.get("params").get("message").str().unwrap().to_string();
+    assert!(message.contains("not used"), "{message}");
+    assert_eq!(srv.diagnostics(&uri(&d.0.join("A.groovy"))).len(), 1);
+    open(&mut srv, "B.groovy");
+    assert_eq!(srv.diagnostics(&uri(&d.0.join("B.groovy"))).len(), 1);
+    // one that isn't read is a message to show, and the defaults apply
+    std::fs::rename(d.0.join(".groovylintrc.json"), d.0.join(".groovylintrc.js")).unwrap();
+    open(&mut srv, "C.groovy");
+    let v = srv.recv();
+    assert_eq!(v.get("method").str(), Some("window/showMessage"));
+    assert_eq!(v.get("params").get("type"), &Value::Num("2".into()));
+    assert_eq!(srv.diagnostics(&uri(&d.0.join("C.groovy"))).len(), 2);
+    // our own wins, and nothing is said
+    d.write(".groovyfmt.toml", "[lint]\nUnusedImport = false\n");
+    open(&mut srv, "D.groovy");
+    assert_eq!(srv.diagnostics(&uri(&d.0.join("D.groovy"))).len(), 1);
+}
+
+#[test]
 fn a_steps_definition() {
     let d = Dir::new("definition");
     d.write(

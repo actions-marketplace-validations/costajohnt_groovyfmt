@@ -10,8 +10,13 @@ pub type Shape = Vec<(u16, Option<u16>, usize)>;
 
 /// Whether `n` lies within one of `skip`, which are in order and apart.
 fn skipped(n: Node, skip: &[Range<usize>]) -> bool {
-    let before = skip.partition_point(|r| r.start <= n.start_byte());
-    skip[..before].last().is_some_and(|r| n.end_byte() <= r.end)
+    within(skip, &n.byte_range())
+}
+
+/// Whether one of `ranges`, in order and none overlapping another, holds all of `x`.
+pub fn within(ranges: &[Range<usize>], x: &Range<usize>) -> bool {
+    let after = ranges.partition_point(|r| r.start <= x.start);
+    ranges[..after].last().is_some_and(|r| x.end <= r.end)
 }
 
 /// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments are compared
@@ -161,6 +166,16 @@ pub fn whitespace_only(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn within_is_every_range_asked() {
+        // as edits leave them: apart, abutting, and empty ones between
+        let ranges = [0..2, 2..2, 2..5, 5..5, 7..7, 8..10, 12..12, 12..14];
+        for (a, b) in (0..16).flat_map(|a| (a..16).map(move |b| (a, b))) {
+            let any = ranges.iter().any(|r| r.start <= a && b <= r.end);
+            assert_eq!(within(&ranges, &(a..b)), any, "{a}..{b}");
+        }
+    }
 
     /// The side-by-side comparison answers as comparing the two lists of tokens does.
     #[test]

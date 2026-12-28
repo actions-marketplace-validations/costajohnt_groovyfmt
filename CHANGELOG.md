@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+**A `.groovylintrc.json` now decides the rules and the indentation of a project without a `.groovyfmt.toml`.** Such a project used groovyfmt's defaults until now, so its lint results can change, and its formatting if that file sets an indentation other than 4. An empty `.groovyfmt.toml` in the project's root keeps the defaults.
+
 ### Added
 
+- npm-groovy-lint's configuration is read where there is no `.groovyfmt.toml`: `.groovylintrc.json`, or `groovylintConfig` in `package.json`, with its presets, rules, severities, options and rulesets, and the indentation. `--config` takes one too. One line on stderr says how much of it isn't used. The JavaScript and YAML forms aren't read; a warning says so, and `--strict` makes it an error. See [configuration](docs/configuration.md#npm-groovy-lints-configuration).
 - 15 CodeNarc rules, all off by default: 11 on types and conventions (`NoDef`, `VariableTypeRequired`, `CompileStatic`, `NoWildcardImports` and others), 3 of them with a fix (`ClosureAsLastMethodParameter`, `ImplicitReturnStatement`, `MisorderedStaticImports`), and 4 on literals written more than once (`DuplicateStringLiteral` and others). They have CodeNarc's options.
 - 9 CodeNarc rules on braces, all off by default and all with a fix: `IfStatementBraces`, `ElseBlockBraces`, `ForStatementBraces` and `WhileStatementBraces` add missing braces; `BracesForClass`, `BracesForMethod`, `BracesForIfElse`, `BracesForForLoop` and `BracesForTryCatchFinally` move a brace to the line the options ask for.
 - 11 CodeNarc rules on layout, all off by default: `ClassStartsWithBlankLine`, `BlockEndsWithBlankLine`, `MissingBlankLineAfterImports`, `TrailingComma` and others. The options CodeNarc has for them work: `ClassStartsWithBlankLine = { blankLineRequired = false }`. `--fix` fixes all but `NoTabCharacter`, and never against the formatter: after either has run, the other changes nothing back.
@@ -19,11 +22,15 @@
 
 ### Changed
 
+- `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
 
 ### Fixed
 
+- `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
+- `--fix` keeps the fixes of its 64 passes in a file that needs more. It threw them away.
+- `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 - `DeadCode` took time that grew with the square of the nesting: each jump in nested blocks now costs the same however deep it is.
