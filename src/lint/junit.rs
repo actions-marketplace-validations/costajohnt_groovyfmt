@@ -4,7 +4,7 @@
 
 use super::ast::{annotations, has_modifier, params};
 use super::themes::{Cx, members, name_of, named_types};
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -83,7 +83,10 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 m.child_by_field_name("name").unwrap_or(m),
                 "JUnitLostTest",
-                format!("JUnit doesn't run {name}, which isn't marked @Test"),
+                format!(
+                    "JUnit doesn't run {name}, which isn't marked @Test",
+                    name = quoted(name)
+                ),
             ));
         }
     }

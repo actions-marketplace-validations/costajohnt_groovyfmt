@@ -262,6 +262,43 @@ fn named_files_that_are_not_groovy_are_skipped() {
     assert_eq!(d.read("Makefile"), "build:\ncargo build\n");
 }
 
+/// Patterns that take all the work there is for a file must not cost it a fix, although the
+/// rule with the fix has a filter that is then too much to ask in the first lint.
+#[test]
+fn a_pattern_that_is_cut_costs_no_fix() {
+    let d = Dir::new("cutfix");
+    let src = format!(
+        "class A {{\n  int a = 1;\n  // {}\n  int b = 2;;\n}}\n",
+        "y".repeat(60_000)
+    );
+    // each half as much as the one before: what is left is less than the filter needs
+    let halves = [3_000; 4].into_iter().chain((1..12).map(|i| 3_000 >> i));
+    let halves: String = halves
+        .map(|n| format!("{{ regex = 'x.{{{n}}}z' }}, "))
+        .collect();
+    let filter = format!(
+        "{{ applyToClassNames = '{}A' }}",
+        "longname,".repeat(50_000)
+    );
+    let mut fixed = Vec::new();
+    for rule in ["", &format!("IllegalRegex = [{halves}]\n")] {
+        let f = d.write("A.groovy", &src);
+        d.write(
+            ".groovyfmt.toml",
+            &format!("[lint]\n{rule}UnnecessarySemicolon = {filter}\n"),
+        );
+        let o = run(&d.0, &["--lint", "A.groovy"], None);
+        let cut = stdout(&o).contains("too much work");
+        assert_eq!(cut, !rule.is_empty(), "{}{}", stdout(&o), stderr(&o));
+        let filter_cut = stdout(&o).contains("UnnecessarySemicolon: the patterns");
+        assert_eq!(filter_cut, !rule.is_empty(), "{}", stdout(&o));
+        run(&d.0, &["--lint", "--fix", "A.groovy"], None);
+        fixed.push(std::fs::read_to_string(&f).unwrap());
+    }
+    assert_eq!(fixed[0], src.replace(";;", "").replace(';', ""));
+    assert_eq!(fixed[0], fixed[1]);
+}
+
 #[test]
 fn unparseable_files_are_left_alone() {
     let d = Dir::new("broken");

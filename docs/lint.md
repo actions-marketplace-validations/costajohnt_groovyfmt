@@ -217,7 +217,7 @@ These rules have options of their own:
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
-Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which. `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which. `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
 
 ## Rules
 
@@ -576,12 +576,12 @@ RequiredRegex = { regex = 'Copyright \d{4}', violationMessage = "no license head
 
 groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different names to IllegalClassReference and IllegalSubclass, as in CodeNarc. `*.Mailer,Mailer` takes both.
 
-So that a config can't hold up a run or fill the memory, there are two limits for one file. Both are for all settings of these rules and of those on sizes together:
+So that a config can't hold up a run or fill the memory, there are two limits for one file:
 
-- Patterns read at most 100 MB. A pattern that can't match a line break reads the file once. For one that can (`\s`, `[^x]`, `(?s)`), the rest of the file counts again for each match, since it may read all of it. A long pattern counts up to 64 times as much as a short one.
-- They make at most 100,000 reports.
+- The patterns and lists of names in all options together get 600 million steps, which can take several seconds: 3 for the slowest pattern measured on an idle build machine, 6 for one on a busy server. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
+- All settings of these rules and of those on sizes together make at most 100,000 reports.
 
-Few files come near: a file of 50 KB needs 2,000 matches of a pattern that goes over line breaks. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much reading`.
+A pattern as short as `\s*//\s*TODO` can read a file of 10 MB, the largest there is. Many long patterns on a file of several MB can reach the limit. `--lint --fix` reads a file with these patterns when it lints it and again when it lints the fixed text, not for each fix it tries. A fix doesn't depend on them, but for the `applyTo` and `doNotApplyTo` options of its own rule. All tries together get 600 million steps for those, and where that is not enough the code is left alone. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much work`.
 
 Where these differ from CodeNarc on purpose:
 

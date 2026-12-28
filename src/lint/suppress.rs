@@ -15,7 +15,7 @@
 //! Without a rule list a directive covers every rule. Either comment form works (`//` or
 //! `/* */`). A report is suppressed by where it starts.
 
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
 
@@ -136,7 +136,7 @@ pub(super) fn apply(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
                 "UnusedSuppression",
                 format!(
                     "This suppression of {} matches no report; remove it (or fix the rule name)",
-                    unused.join(", ")
+                    quoted(&unused.join(", "))
                 ),
             ));
         }

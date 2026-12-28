@@ -9,7 +9,8 @@
 //! Only capitalized names: Groovy resolves a lowercase class name through imports alone.
 
 use super::{
-    Rule, Violation, at, dotted, hubitat_include, import_has, import_name, own_lines, rebound,
+    Rule, Violation, at, dotted, hubitat_include, import_has, import_name, own_lines, quoted,
+    rebound,
 };
 use crate::text;
 use std::collections::HashSet;
@@ -133,7 +134,7 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
                 ..at(
                     d,
                     "ImportFromSamePackage",
-                    format!("The [{shown}] import is from this file's own package, whose classes need no import; remove it"),
+                    format!("The [{shown}] import is from this file's own package, whose classes need no import; remove it", shown = quoted(&shown)),
                 )
             });
         } else if (DEFAULT_PACKAGES.contains(&pkg) || DEFAULT_CLASSES.contains(&name))
@@ -144,7 +145,7 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
             v.push(at(
                 d,
                 "UnnecessaryGroovyImport",
-                format!("The [{shown}] import is unnecessary: Groovy imports it by default; remove it unless it is there to beat a class of the same name in this package"),
+                format!("The [{shown}] import is unnecessary: Groovy imports it by default; remove it unless it is there to beat a class of the same name in this package", shown = quoted(&shown)),
             ));
         }
     }

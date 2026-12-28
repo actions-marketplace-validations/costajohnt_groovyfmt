@@ -8,19 +8,25 @@
 //! linear time or would mean something else.
 
 use regex_lite::{Regex, RegexBuilder};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A regular expression from an option, as written and compiled.
 #[derive(Clone, Debug)]
 pub struct Pattern {
     text: String,
+    number: usize,
     /// Matches a whole name, as Groovy's `==~`.
     whole: Regex,
     /// Finds a match in a text, as Groovy's `=~`.
     part: Regex,
-    /// About how much work each byte of a text can take to look for a match in, where a short
-    /// pattern takes 1.
-    weight: usize,
+    /// The most work each character of a text can take to look for a match in: about the states
+    /// of the compiled pattern, each of which can be alive at each character.
+    work: usize,
     reach: Reach,
+    longest: Option<Longest>,
 }
 
 /// How far on in a text a match can go.
@@ -69,6 +75,196 @@ fn reach(java: &str) -> Reach {
     reach
 }
 
+/// The most work that all patterns and names of a config may take for one file, as `work`
+/// counts it. That is several seconds for the slowest patterns: 3 s measured on an idle build
+/// machine, 6 s on a busy server. A short pattern can still read the largest file. Without a
+/// limit, a pattern that reads on to the end for each match takes time quadratic in the file.
+pub const MOST_WORK: usize = 600_000_000;
+
+/// What is left of `MOST_WORK` for the file at hand, and the rules that asked for more.
+struct Meter {
+    left: usize,
+    cut: Vec<&'static str>,
+    /// Whether anything was refused, for whichever rule.
+    refused: bool,
+    /// While a file is fixed, what `ask` answered, by a hash of what was asked.
+    known: Option<HashMap<u64, Option<bool>, RandomState>>,
+    /// All work done on this thread, for tests.
+    #[cfg(test)]
+    done: usize,
+}
+
+thread_local! {
+    // a file is linted on one thread
+    static METER: RefCell<Meter> = const {
+        RefCell::new(Meter {
+            left: MOST_WORK,
+            cut: Vec::new(),
+            refused: false,
+            known: None,
+            #[cfg(test)]
+            done: 0,
+        })
+    };
+}
+
+/// Starts on another file, with all of `MOST_WORK`, or on the next text of one that is being
+/// fixed, with what is left.
+pub fn start() {
+    if !is_fixing() {
+        start_with(MOST_WORK);
+    }
+}
+
+pub fn start_with(left: usize) {
+    METER.with_borrow_mut(|m| {
+        m.left = left;
+        m.cut.clear();
+        m.refused = false;
+    });
+}
+
+/// While it lives, one file is fixed: all lints of its texts have one `MOST_WORK` together,
+/// and what one of them asked is not asked again. So a lint after an edit gets the answers
+/// that the one before got, even where those were refusals, and pays only for new names.
+/// Within another one, this does nothing.
+pub struct Fixing {
+    outermost: bool,
+}
+
+pub fn fixing() -> Fixing {
+    let outermost = !is_fixing();
+    if outermost {
+        start();
+        METER.with_borrow_mut(|m| m.known = Some(HashMap::default()));
+    }
+    Fixing { outermost }
+}
+
+impl Drop for Fixing {
+    fn drop(&mut self) {
+        if self.outermost {
+            METER.with_borrow_mut(|m| m.known = None);
+        }
+    }
+}
+
+pub fn is_fixing() -> bool {
+    METER.with_borrow(|m| m.known.is_some())
+}
+
+/// A number of its own for a pattern or a list of names, which its copies have too.
+fn number() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What `of` says, the `number` of the pattern or the names in an option of `rule`, of `s`,
+/// which takes `work`; `None` when that is too much.
+fn ask(
+    rule: &'static str,
+    of: usize,
+    whole: bool,
+    s: &str,
+    work: usize,
+    answer: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let key = METER.with_borrow(|m| {
+        m.known
+            .as_ref()
+            .map(|k| k.hasher().hash_one((of, whole, s)))
+    });
+    let known = |m: &mut Meter| m.known.as_ref()?.get(&key?).copied();
+    if let Some(known) = METER.with_borrow_mut(known) {
+        return known;
+    }
+    let answer = spend_for(rule, work).then(answer);
+    METER.with_borrow_mut(|m| {
+        if let (Some(all), Some(key)) = (&mut m.known, key) {
+            all.insert(key, answer);
+        }
+    });
+    answer
+}
+
+/// Asks to do `work`, before it is done. When that is more than is left, the answer is no.
+pub fn spend(work: usize) -> bool {
+    METER.with_borrow_mut(|m| match m.left.checked_sub(work) {
+        Some(left) => {
+            m.left = left;
+            #[cfg(test)]
+            {
+                m.done += work;
+            }
+            true
+        }
+        None => {
+            m.refused = true;
+            false
+        }
+    })
+}
+
+/// `spend` for an option of `rule`, which `cut` names when the answer was no.
+pub fn spend_for(rule: &'static str, work: usize) -> bool {
+    let may = spend(work);
+    if !may {
+        METER.with_borrow_mut(|m| {
+            if !m.cut.contains(&rule) {
+                m.cut.push(rule);
+            }
+        });
+    }
+    may
+}
+
+/// The rules for which `spend_for` said no. None while a file is fixed: that is for the lint
+/// of the result to say.
+pub fn cut() -> Vec<&'static str> {
+    let cut = METER.with_borrow_mut(|m| std::mem::take(&mut m.cut));
+    if is_fixing() { Vec::new() } else { cut }
+}
+
+/// Whether the last lint on this thread left something out because it took too much work.
+pub fn refused() -> bool {
+    METER.with_borrow(|m| m.refused)
+}
+
+#[cfg(test)]
+pub fn done() -> usize {
+    METER.with_borrow(|m| m.done)
+}
+
+/// The pattern of an option of `rule`, which counts what it reads (`spend_for`). Where that is
+/// too much, everything matches, and the rule says so.
+#[derive(Clone, Copy)]
+pub struct Counted<'o> {
+    pub pattern: &'o Pattern,
+    pub rule: &'static str,
+}
+
+impl Counted<'_> {
+    fn ask(&self, s: &str, whole: bool) -> bool {
+        let p = self.pattern;
+        let answer = || if whole { p.matches(s) } else { p.finds(s) };
+        ask(self.rule, p.number, whole, s, p.work(s.len()), answer).unwrap_or(true)
+    }
+
+    pub fn text(&self) -> &str {
+        &self.pattern.text
+    }
+
+    /// `Pattern::matches`.
+    pub fn matches(&self, s: &str) -> bool {
+        self.ask(s, true)
+    }
+
+    /// `Pattern::finds`.
+    pub fn finds(&self, s: &str) -> bool {
+        self.ask(s, false)
+    }
+}
+
 impl PartialEq for Pattern {
     fn eq(&self, other: &Pattern) -> bool {
         self.text == other.text
@@ -78,8 +274,9 @@ impl PartialEq for Pattern {
 /// The most memory a compiled pattern may take, in bytes, which bounds the work for each
 /// character of the text: `(a{900}){900}` is refused. Real ones take less than a tenth of this.
 const MAX_SIZE: usize = 1 << 18;
-/// The memory of a short one, which weighs 1.
-const SMALL: usize = 1 << 12;
+/// The memory of one state of a compiled pattern. One with many targets or ranges, which take
+/// time as well, has more.
+const STATE: usize = 32;
 
 /// The longest pattern taken: real ones have at most a few hundred bytes.
 const MAX_PATTERN: usize = 10_000;
@@ -93,29 +290,49 @@ impl Pattern {
         // in both, `.` leaves out `\r` too, and `(?m)$` matches before `\r\n`
         let within = |re: &str, size| RegexBuilder::new(re).crlf(true).size_limit(size).build();
         let build = |re: &str| within(re, MAX_SIZE);
-        let mut weight = 1;
-        let part = loop {
-            match within(&re, weight * SMALL) {
-                Err(e) if weight * SMALL == MAX_SIZE => return Err(e.to_string()),
-                Err(_) => weight *= 2,
+        // its memory, to an eighth: the smallest limit that it builds within
+        let mut limit = 8 * STATE;
+        let mut part = loop {
+            match within(&re, limit) {
+                Err(e) if limit == MAX_SIZE => return Err(e.to_string()),
+                Err(_) => limit *= 2,
                 Ok(part) => break part,
             }
         };
+        let mut step = limit / 4;
+        while step >= limit / 16 && step >= STATE {
+            if let Ok(re) = within(&re, limit - step) {
+                (part, limit) = (re, limit - step);
+            }
+            step /= 2;
+        }
+        // and the few states around it in `whole`
+        let work = limit / STATE + 4;
         // with `(?x)`, the last line can be a comment, which the `)` must not be in
         let whole = build(&format!(r"\A(?:{re})\z"))
             .or_else(|_| build(&format!("\\A(?:{re}\n)\\z")))
             .map_err(|e| e.to_string())?;
+        let reach = reach(java);
         Ok(Pattern {
             text: java.to_string(),
+            number: number(),
             whole,
             part,
-            weight,
-            reach: reach(java),
+            work,
+            reach,
+            longest: (reach != Reach::Line).then(|| Longest::new(&re)).flatten(),
         })
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// `matches` for an option of `rule`; `None` where that is too much work.
+    pub fn ask(&self, rule: &'static str, s: &str) -> Option<bool> {
+        ask(rule, self.number, true, s, self.work(s.len()), || {
+            self.matches(s)
+        })
     }
 
     /// Whether the whole of `s` matches: Groovy's `s ==~ pattern`.
@@ -134,18 +351,202 @@ impl Pattern {
         self.part.find_at(s, from).map(|m| m.range())
     }
 
-    pub fn weight(&self) -> usize {
-        self.weight
+    /// The most work a search of `chars` characters can take (`spend`).
+    pub fn work(&self, chars: usize) -> usize {
+        self.work.saturating_mul(chars.saturating_add(1))
     }
 
     pub fn reach(&self) -> Reach {
         self.reach
+    }
+
+    /// How long a match in `src` can be at most, as far as this can tell without looking for
+    /// one, and as far as `spend` allows.
+    pub fn longest(&self, src: &str) -> usize {
+        self.longest
+            .as_ref()
+            .and_then(|l| {
+                let work = l.work.saturating_mul(src.len() + 1);
+                (l.runs.is_empty() || spend(work)).then(|| l.of(src))
+            })
+            .unwrap_or(src.len())
+    }
+}
+
+/// What the length of a pattern's matches depends on. In `instanceof\s+(A|B)`, all but the
+/// `\s+` takes at most 12 characters, and that no more than the longest run of white space.
+#[derive(Clone, Debug)]
+struct Longest {
+    /// The most characters outside of what repeats without an end.
+    fixed: usize,
+    /// For each part that repeats without an end, what finds a run of characters that can be in
+    /// it, and how many times the part can come.
+    runs: Vec<(Regex, usize)>,
+    /// The work for each character to find them.
+    work: usize,
+}
+
+/// A group in a pattern while it is read, or all of it.
+#[derive(Default)]
+struct Group {
+    fixed: usize,
+    /// As in `Longest`, with the characters as a pattern.
+    runs: Vec<(String, usize)>,
+    /// Every character it can match, each as a pattern.
+    chars: Vec<String>,
+}
+
+/// The most parts that repeat without an end; with more, `Longest` isn't worth its time.
+const MOST_RUNS: usize = 4;
+
+impl Longest {
+    /// For `re`, which regex-lite has read. This is a second reading of it, and one that takes
+    /// a pattern for shorter than it is would let it read far more than it is charged for. So
+    /// it is `None`, for no limit, with anything in it that isn't known here.
+    fn new(re: &str) -> Option<Longest> {
+        let mut rest = re;
+        // flags for all of it
+        let mut flags = "";
+        if let Some(i) = re.strip_prefix("(?").and_then(|r| r.find([')', ':']))
+            && re[2 + i..].starts_with(')')
+            && re[2..2 + i].chars().all(|c| "ims".contains(c))
+        {
+            (flags, rest) = re.split_at(i + 3);
+        }
+        let mut groups = vec![Group::default()];
+        while let Some(c) = rest.chars().next() {
+            let mut used = c.len_utf8();
+            let mut last = Group::default();
+            match c {
+                '|' | '^' | '$' => {
+                    rest = &rest[used..];
+                    continue;
+                }
+                '(' => {
+                    if rest.starts_with("(?:") {
+                        used = 3;
+                    } else if rest.starts_with("(?") {
+                        return None;
+                    }
+                    groups.push(Group::default());
+                    rest = &rest[used..];
+                    continue;
+                }
+                ')' => last = groups.pop()?,
+                '[' => {
+                    let mut escaped = false;
+                    used =
+                        1 + rest[1..].find(|c| {
+                            let end = c == ']' && !escaped;
+                            escaped = c == '\\' && !escaped;
+                            end
+                        })? + 1;
+                    if matches!(&rest[..used], "[]" | "[^]") {
+                        return None;
+                    }
+                }
+                '\\' => {
+                    let e = rest[1..].chars().next()?;
+                    used += e.len_utf8();
+                    used += match e {
+                        // as in `\b{start}`
+                        'b' | 'B' | 'A' | 'z' if rest[used..].starts_with('{') => return None,
+                        'b' | 'B' | 'A' | 'z' => {
+                            rest = &rest[used..];
+                            continue;
+                        }
+                        'x' | 'u' if rest[used..].starts_with('{') => rest[used..].find('}')? + 1,
+                        'x' => 2,
+                        'u' => 4,
+                        'a' | 'd' | 'D' | 'f' | 'n' | 'r' | 's' | 'S' | 't' | 'w' | 'W' => 0,
+                        e if e.is_ascii_punctuation() => 0,
+                        _ => return None,
+                    };
+                }
+                '*' | '+' | '?' | '{' => return None,
+                _ => {}
+            }
+            if c != ')' {
+                last.fixed = 1;
+                last.chars.push(rest.get(..used)?.to_string());
+            }
+            rest = &rest[used..];
+            // how many times it can come, `None` without an end
+            let (used, times) = match rest.chars().next() {
+                Some('*' | '+') => (1, None),
+                Some('?') => (1, Some(1)),
+                Some('{') => {
+                    let end = rest.find('}')?;
+                    let (least, most) = match rest[1..end].split_once(',') {
+                        Some((least, "")) => (least, None),
+                        Some((least, most)) => (least, Some(most.parse().ok()?)),
+                        None => (&rest[1..end], Some(rest[1..end].parse().ok()?)),
+                    };
+                    least.parse::<usize>().ok()?;
+                    (end + 1, most)
+                }
+                _ => (0, Some(1)),
+            };
+            rest = &rest[used..];
+            if used > 0 {
+                rest = rest.strip_prefix('?').unwrap_or(rest);
+            }
+            if rest.starts_with(['*', '+', '?', '{']) {
+                return None;
+            }
+            let to = groups.last_mut()?;
+            if let Some(n) = times {
+                to.fixed = to.fixed.checked_add(last.fixed.checked_mul(n)?)?;
+                for (run, most) in last.runs {
+                    to.runs.push((run, most.checked_mul(n)?));
+                }
+            } else if !last.chars.is_empty() {
+                to.runs.push((last.chars.join("|"), 1));
+            }
+            to.chars.append(&mut last.chars);
+            if to.runs.len() > MOST_RUNS {
+                return None;
+            }
+        }
+        let [all] = &groups[..] else { return None };
+        let mut work = 0;
+        let mut runs = Vec::new();
+        for (run, times) in &all.runs {
+            let size = 1 << 12;
+            let re = RegexBuilder::new(&format!("{flags}(?:{run})+"))
+                .crlf(true)
+                .size_limit(size)
+                .build();
+            runs.push((re.ok()?, *times));
+            work += size / STATE;
+        }
+        Some(Longest {
+            fixed: all.fixed,
+            runs,
+            work,
+        })
+    }
+
+    fn of(&self, src: &str) -> usize {
+        let run = |re: &Regex| re.find_iter(src).map(|m| m.len()).max().unwrap_or(0);
+        self.runs.iter().fold(self.fixed, |n, (re, times)| {
+            n.saturating_add(run(re).saturating_mul(*times))
+        })
     }
 }
 
 /// Java's `\h` and `\v`, as the inside of a character class.
 const HORIZONTAL: &str = r"\t\x20\x{a0}\x{1680}\x{180e}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}";
 const VERTICAL: &str = r"\n\x0b\f\r\x{85}\x{2028}\x{2029}";
+
+/// What came last in a pattern that is read.
+#[derive(Clone, Copy, PartialEq)]
+enum Last {
+    Quantifier,
+    /// The `?` of `*?`.
+    Lazy,
+    Other,
+}
 
 /// `java`, a Java regular expression, as one `regex-lite` reads the same way; an error says
 /// what in it isn't supported.
@@ -155,11 +556,12 @@ fn translate(java: &str) -> Result<String, String> {
     // in a character class: whether an item such as `\w` came last, after which Java takes
     // a `-` as it stands
     let mut class: Option<bool> = None;
-    // a quantifier came last, which `+` would make possessive
-    let mut quantified = false;
+    let mut last = Last::Other;
+    // the flag `x` is somewhere before, so white space may stand for nothing
+    let mut spaced = false;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
-        let was_quantified = std::mem::take(&mut quantified);
+        let before = std::mem::replace(&mut last, Last::Other);
         let mut used = c.len_utf8();
         match (c, class) {
             ('\\', _) => {
@@ -272,29 +674,38 @@ fn translate(java: &str) -> Result<String, String> {
                     if let Some(f) = flags[..end].chars().find(|f| !"imsx-".contains(*f)) {
                         return Err(format!("the flag `{f}` is not supported"));
                     }
+                    spaced |= flags[..end].contains('x');
                 }
                 out += "(?";
                 used += 1;
             }
-            ('*' | '+' | '?', None) => {
-                if was_quantified && c == '+' {
-                    return Err(
-                        "a possessive quantifier (`*+`, `++`, `?+`) is not supported".into(),
-                    );
-                }
-                if was_quantified && c == '*' {
-                    return Err("a `*` has nothing to repeat".into());
-                }
+            ('+', None) if before == Last::Quantifier => {
+                return Err("a possessive quantifier (`*+`, `++`, `?+`) is not supported".into());
+            }
+            ('?', None) if before == Last::Quantifier => {
                 out.push(c);
-                // the `?` of `*?` ends the quantifier
-                quantified = !(was_quantified && c == '?');
+                last = Last::Lazy;
+            }
+            // regex-lite takes `a{1}{0,}` and `a{1}?*`, and repeats what is already repeated
+            ('*' | '+' | '?' | '{', None) if before != Last::Other => {
+                return Err(format!(
+                    "the `{c}` after another quantifier, as in `a{{2}}*`, has nothing to repeat"
+                ));
+            }
+            ('*' | '+' | '?', None) => {
+                out.push(c);
+                last = Last::Quantifier;
             }
             ('{', None) => {
                 let end = after.find('}').ok_or("a `{` without its `}`")?;
                 out.push('{');
                 out += &after[..=end];
                 used += end + 1;
-                quantified = true;
+                last = Last::Quantifier;
+            }
+            (c, None) if spaced && c.is_whitespace() => {
+                out.push(c);
+                last = before;
             }
             (c, None) => out.push(c),
         }
@@ -305,10 +716,19 @@ fn translate(java: &str) -> Result<String, String> {
 
 /// CodeNarc's comma-separated names, in which `*` matches any run of characters, `?` any
 /// one, and neither a `/`; `**` matches that too.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug)]
 pub struct Names {
     text: String,
+    number: usize,
     names: Vec<Vec<Part>>,
+    /// How many parts the names have together, and one for each name.
+    length: usize,
+}
+
+impl PartialEq for Names {
+    fn eq(&self, other: &Names) -> bool {
+        self.text == other.text
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -320,6 +740,13 @@ enum Part {
 }
 
 impl Names {
+    /// `matches` for an option of `rule`; `None` where that is too much work.
+    pub fn ask(&self, rule: &'static str, s: &str) -> Option<bool> {
+        ask(rule, self.number, true, s, self.work(s.len()), || {
+            self.matches(s)
+        })
+    }
+
     pub fn new(text: &str) -> Names {
         let name = |s: &str| {
             let mut parts = Vec::new();
@@ -337,19 +764,23 @@ impl Names {
             }
             parts
         };
+        let names = text.split(',').map(str::trim).filter(|s| !s.is_empty());
+        let names: Vec<_> = names.map(name).collect();
         Names {
             text: text.to_string(),
-            names: text
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(name)
-                .collect(),
+            number: number(),
+            length: names.iter().map(|n| n.len() + 1).sum(),
+            names,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The most work that comparing a text of `chars` characters can take (`spend`).
+    pub fn work(&self, chars: usize) -> usize {
+        self.length.saturating_mul(chars.saturating_add(1)) / 2 + 1
     }
 
     /// Whether `s` is one of the names. Takes at most the names' length times that of `s`.
@@ -383,8 +814,132 @@ impl Names {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    #[test]
+    fn how_long_a_match_can_be() {
+        let src = "x   y = \"abc\"\r\n\n\n// a longer line than the others \u{e9}\nz".to_string();
+        let all = src.len();
+        for (re, want) in [
+            ("ab|c", 3),
+            (r"(?i)\bAB{2,3}\x41\x{42}\u0043\n$", 8),
+            (r"a\s+(b|cd)", 1 + 4 + 3),
+            (r"(?:a\s*b){3}", 3 * (2 + 4)),
+            (r"(\n)+c", 3 + 1),
+            (r"(?:x\s|[ y])*", 6),
+            (r"[^\]\n]*?c", 36),
+            ("(?s)a.*", all + 1),
+            // too much to tell
+            (r"(?:a(?s:.)b)", all),
+            ("a*b*c*d*e*", all),
+        ] {
+            let is = Longest::new(&translate(re).unwrap()).map_or(all, |l| l.of(&src));
+            assert_eq!(is, want, "{re}");
+        }
+    }
+
+    /// Patterns made of small parts, the same ones each time. Those that aren't supported
+    /// are left out.
+    pub fn made(count: usize) -> Vec<Pattern> {
+        let mut state = 1u64;
+        let mut below = move |n: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let atoms = [
+            "a", "b", "=", "1", " ", ".", r"\s", r"\S", r"\w", r"\W", r"\n", r"\x61", r"\x{62}",
+            r"\u0061", r"\.", "[ab]", "[^b]", r"[^\]a]", r"[\s=]", "[^a-z]", "[]a]", "[^]b]", "^",
+            "$", r"\b", r"\B", r"\A", r"\z", r"\Q*{\E", r"\R", r"\H", "\u{e9}", "}", "]", "-",
+        ];
+        let quantifiers = [
+            "*", "+", "?", "{1}", "{2}", "{0,}", "{1,}", "{0,3}", "{2,3}", "{ 2 }", "{0, }", "{,2}",
+        ];
+        let open = [
+            "(", "(?:", "(?i:", "(?s:", "(?x:", "(?<n>", "(?m)(", "(?-s:",
+        ];
+        let flags = ["(?i)", "(?s)", "(?m)", "(?x)", "(?ms)", "(?s-i)"];
+        let mut all = Vec::new();
+        while all.len() < count {
+            let mut re = String::new();
+            if below(4) == 0 {
+                re += flags[below(flags.len())];
+            }
+            let mut depth = 0;
+            for _ in 0..=below(9) {
+                match below(12) {
+                    0 | 1 => {
+                        re += open[below(open.len())];
+                        re += atoms[below(atoms.len())];
+                        depth += 1;
+                    }
+                    2 => re += "|",
+                    3 | 4 if depth > 0 => {
+                        re += ")";
+                        depth -= 1;
+                    }
+                    _ => re += atoms[below(atoms.len())],
+                }
+                if below(2) == 0 {
+                    re += quantifiers[below(quantifiers.len())];
+                    if below(4) == 0 {
+                        re += "?";
+                    }
+                    if below(12) == 0 {
+                        re += quantifiers[below(quantifiers.len())];
+                    }
+                }
+            }
+            re += &")".repeat(depth);
+            if below(3) == 0 {
+                re += "|a";
+            }
+            all.extend(Pattern::new(&re));
+        }
+        all
+    }
+
+    #[test]
+    fn no_match_is_longer_than_the_limit_for_it() {
+        let texts = ["ab\n  a=1\nbba", "aaab b\r\n\n]}1", "\u{e9}*{a.AB-\n\na"];
+        let mut limited = 0;
+        for re in made(3_000) {
+            for src in texts {
+                start();
+                let most = re.longest(src);
+                limited += usize::from(most < src.len());
+                // whatever the pattern would rather take, each part that it can match
+                let ends: Vec<usize> = src.char_indices().map(|(i, _)| i).collect();
+                for (n, &from) in ends.iter().enumerate() {
+                    for &to in ends[n..].iter().chain([&src.len()]) {
+                        let part = &src[from..to];
+                        assert!(
+                            part.chars().count() <= most || !re.matches(part),
+                            "{} matches {part:?}, over {most}",
+                            re.text()
+                        );
+                    }
+                }
+            }
+        }
+        // the limits do tell something
+        assert!(limited > 1_000, "{limited}");
+    }
+
+    #[test]
+    fn a_short_pattern_can_read_the_largest_file() {
+        for re in [
+            "TODO",
+            r"\s*//\s*TODO",
+            r"(?i)\bpassword\s*=",
+            r"System\.out\.print",
+        ] {
+            let work = Pattern::new(re).unwrap().work(10 << 20);
+            assert!(work < MOST_WORK, "{re}: {work}");
+        }
+    }
 
     #[test]
     fn how_far_a_match_can_go() {
@@ -405,8 +960,12 @@ mod tests {
         ] {
             assert_eq!(Pattern::new(re).unwrap().reach(), want, "{re}");
         }
-        assert_eq!(Pattern::new("TODO").unwrap().weight(), 1);
-        assert!(Pattern::new("(?:a{90}){9}").unwrap().weight() > 4);
+        // about its states, and more for one with many to go to
+        let work = |re: &str| Pattern::new(re).unwrap().work(0);
+        assert!((7..=12).contains(&work("TODO")));
+        assert!((900..1_100).contains(&work("(?:a{90}){10}")));
+        assert!(work("(?:ab|cd|ef)*") > work("abcdef"));
+        assert!(work("[acegikmoqsuwy]") > work("[a-z]") + 2);
     }
 
     #[test]
@@ -489,6 +1048,11 @@ mod tests {
             (r"\Gab", r"`\G` is not supported"),
             ("(?u)a", "the flag `u`"),
             ("a**", "nothing to repeat"),
+            ("a[^b]{1}{0,}b|a", "nothing to repeat"),
+            ("a[^b]{1}?*b|a", "nothing to repeat"),
+            ("a*??", "nothing to repeat"),
+            ("a+?+", "nothing to repeat"),
+            ("(?x)a{1} {0,}", "nothing to repeat"),
             ("*a", "repetition operator must be applied"),
             ("(a", "open group"),
             ("[a", "class"),
