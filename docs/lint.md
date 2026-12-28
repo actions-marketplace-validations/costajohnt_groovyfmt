@@ -524,6 +524,7 @@ Where these differ from CodeNarc on purpose:
 
 - UnnecessaryDotClass leaves `FOO.class` alone, where `FOO` is probably a constant and this the class of its value, as well as a name the file declares as a variable.
 - UnnecessaryGetter leaves `isEmpty()` alone: `xs.empty` on a list reads `empty` of each element. It also leaves a call on `super` alone.
+- UnnecessaryObjectReferences counts calls and assignments, not comparisons such as those after `then:` in a Spock spec.
 - UnnecessarySetter reports a call in a closure too, where CodeNarc doesn't look, but not one without a receiver there or in a script, which may be the delegate's.
 - UnnecessaryPackageReference leaves alone a `.gradle` file, where Gradle imports classes of its own, and a class that has a namesake among the file's imports and classes, or may have one in another package imported whole.
 - UnnecessaryInstantiationToGetClass leaves `new X() { }.getClass()` alone, which is the anonymous class.
