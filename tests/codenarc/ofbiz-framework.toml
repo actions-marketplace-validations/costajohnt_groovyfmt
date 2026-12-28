@@ -213,36 +213,29 @@ UnnecessaryPublicModifier = true
 UnnecessaryReturnKeyword = false
 UnnecessaryTernaryExpression = true
 UnnecessaryTransientModifier = true
-UnnecessaryBigDecimalInstantiation = true
-UnnecessaryBigIntegerInstantiation = true
-UnnecessaryBooleanInstantiation = true
-UnnecessaryCallForLastElement = true
-UnnecessaryCallToSubstring = true
-UnnecessaryCast = true
-UnnecessaryCollectCall = true
-UnnecessaryDotClass = true
-UnnecessaryDoubleInstantiation = true
-UnnecessaryFail = true
-UnnecessaryFloatInstantiation = true
-UnnecessaryGetter = false
-UnnecessaryInstantiationToGetClass = true
-UnnecessaryIntegerInstantiation = true
-UnnecessaryLongInstantiation = true
-UnnecessaryObjectReferences = { maxReferencesAllowed = 8 }
-UnnecessaryPackageReference = true
-UnnecessaryParenthesesForMethodCallWithClosure = true
-UnnecessarySafeNavigationOperator = true
-UnnecessarySetter = false
-UnnecessaryStringInstantiation = true
-UnnecessaryToString = true
+ClassJavadoc = false
+ClosureAsLastMethodParameter = true
+CompileStatic = false
+FieldTypeRequired = true
+ImplicitReturnStatement = false
+MethodParameterTypeRequired = true
+MethodReturnTypeRequired = true
+MisorderedStaticImports = true
+NoDef = true
+NoWildcardImports = true
+VariableTypeRequired = true
+DuplicateListLiteral = false
+DuplicateMapLiteral = false
+DuplicateNumberLiteral = false
+DuplicateStringLiteral = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (119):
+# Enabled in the source, no groovyfmt equivalent yet (131):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
-#   CloseWithoutCloseable, ClosureAsLastMethodParameter, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
-#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
+#   CloseWithoutCloseable, ConfusingTernary, ConsecutiveLiteralAppends,
+#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
+#   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
 #   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
@@ -251,7 +244,7 @@ UnnecessaryToString = true
 #   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
+#   ExplicitTreeSetInstantiation, FinalClassWithProtectedMember,
 #   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
 #   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
 #   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
@@ -266,18 +259,25 @@ UnnecessaryToString = true
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   JdbcConnectionReference, JdbcStatementReference, MethodParameterTypeRequired,
-#   MethodReturnTypeRequired, MisorderedStaticImports, NestedForLoop, NoDef, NoDouble,
-#   NoFloat, NoJavaUtilDate, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
-#   Println, PrivateFieldCouldBeFinal, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, SpockIgnoreRestUsed, StatelessClass,
-#   StatelessSingleton, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
-#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
+#   JdbcConnectionReference, JdbcStatementReference, NestedForLoop, NoDouble, NoFloat,
+#   NoJavaUtilDate, NonFinalSubclassOfSensitiveInterface, Println,
+#   PrivateFieldCouldBeFinal, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
+#   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
+#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
+#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
+#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
+#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
+#   UnnecessaryCollectCall, UnnecessaryDotClass, UnnecessaryDoubleInstantiation,
+#   UnnecessaryFail, UnnecessaryFloatInstantiation, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryObjectReferences, UnnecessaryPackageReference,
+#   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessarySafeNavigationOperator,
+#   UnnecessaryStringInstantiation, UnnecessaryToString,
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableTypeRequired, VolatileLongOrDoubleField
+#   UseCollectNested, VolatileLongOrDoubleField
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

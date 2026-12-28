@@ -7,10 +7,7 @@
 
 use super::pattern::{self, Counted, Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
-use super::{
-    Rule, Violation, braces, design, general, generic, layout, naming, shorter, sizes, unnecessary,
-    unused,
-};
+use super::{Rule, Violation, braces, conventions, design, duplicates, general, generic, layout, naming, shorter, sizes, unnecessary, unused};
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -41,6 +38,8 @@ pub enum Preset {
     Names(&'static str),
     Regex(&'static str),
     Text(&'static str),
+    /// A text that no report quotes, of any length; the rule splits it and counts that.
+    List(&'static str),
     /// Sets of modifiers separated by commas (`private, static final`), none by default.
     Modifiers,
 }
@@ -67,6 +66,8 @@ const PARTS: &[&[RuleOptions]] = &[
     layout::OPTIONS,
     braces::OPTIONS,
     unnecessary::OPTIONS,
+    conventions::OPTIONS,
+    duplicates::OPTIONS,
     shorter::OPTIONS,
 ];
 
@@ -227,6 +228,7 @@ impl Preset {
                 | Preset::Names("")
                 | Preset::Regex("")
                 | Preset::Text("")
+                | Preset::List("")
                 | Preset::Modifiers
         )
     }
@@ -236,7 +238,9 @@ impl Preset {
             Preset::Int(n) => toml::Value::Integer(n),
             Preset::Bool(b) => toml::Value::Boolean(b),
             Preset::Flag => toml::Value::Boolean(false),
-            Preset::Names(t) | Preset::Regex(t) | Preset::Text(t) => toml::Value::String(t.into()),
+            Preset::Names(t) | Preset::Regex(t) | Preset::Text(t) | Preset::List(t) => {
+                toml::Value::String(t.into())
+            }
             Preset::Modifiers => toml::Value::String(String::new()),
         })
         .ok()
@@ -264,8 +268,8 @@ impl Preset {
             (Preset::Text(_), String(t)) if t.chars().count() > LONGEST_TEXT => {
                 return Err(format!(" must be at most {LONGEST_TEXT} characters long"));
             }
-            (Preset::Text(_), String(t)) => Value::Text(t.clone()),
-            (Preset::Text(_), _) => return Err(" must be a string".into()),
+            (Preset::Text(_) | Preset::List(_), String(t)) => Value::Text(t.clone()),
+            (Preset::Text(_) | Preset::List(_), _) => return Err(" must be a string".into()),
             (Preset::Modifiers, String(t)) => {
                 let bit = |word: &str| generic::MODIFIERS.iter().position(|m| *m == word);
                 let sets = t.split(',').filter(|set| !set.trim().is_empty());
