@@ -1147,7 +1147,10 @@ mod tests {
     #[test]
     fn empty_loop_body_semicolon_is_never_reported() {
         // The `;` is the loop's whole body: removing it would make `println` the body.
-        assert_eq!(themes::tests::unthemed("while (it.next());\nprintln 'x'\n"), []);
+        assert_eq!(
+            themes::tests::unthemed("while (it.next());\nprintln 'x'\n"),
+            []
+        );
     }
 
     #[test]
