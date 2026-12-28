@@ -250,7 +250,7 @@ Where these differ from CodeNarc on purpose:
 - A field set from `new SimpleDateFormat(...)` and declared as `DateFormat` gets one report, from StaticDateFormatField, not two.
 - DoubleCheckedLocking leaves a `volatile` field alone.
 - The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
-- VolatileLongOrDoubleField has no counterpart: a `volatile` `long` or `double` is atomic since Java 5.
+- VolatileLongOrDoubleField has no counterpart: reads and writes of a `volatile` `long` or `double` are atomic.
 
 ### Security
 
@@ -265,7 +265,7 @@ Where these differ from CodeNarc on purpose:
 | SystemExit | off | `System.exit(...)` |
 | UnsafeArrayDeclaration | off | a `public static final` array field |
 
-CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which is gone) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
+CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which Java 24 disabled) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
 
 ### Serialization
 

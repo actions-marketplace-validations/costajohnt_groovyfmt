@@ -100,7 +100,7 @@ pub(super) const RULES: &[Rule] = &[
         name: "GroovyLangImmutable",
         default: true,
         description: "`@groovy.lang.Immutable`, or `@Immutable` without an import that could bring in another",
-        why: "Groovy 3 has no such annotation: `groovy.transform.Immutable` took its place in 1.8, and needs an import.",
+        why: "Groovy 2.0 removed the annotation: `groovy.transform.Immutable` took its place in 1.8, and needs an import.",
         bad: "@Immutable\nclass Point {\n    int x, y\n}",
         good: "import groovy.transform.Immutable\n\n@Immutable\nclass Point {\n    int x, y\n}",
         fixable: false,
@@ -253,7 +253,7 @@ fn immutable(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 a,
                 "GroovyLangImmutable",
-                "groovy.lang.Immutable is gone since Groovy 3; import groovy.transform.Immutable"
+                "Groovy 2.0 removed groovy.lang.Immutable; import groovy.transform.Immutable"
                     .into(),
             ));
         }
