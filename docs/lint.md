@@ -151,6 +151,7 @@ These rules have options of their own:
 | UnnecessaryGetter | `ignoreMethodNames` | | getters to leave alone |
 | UnnecessaryObjectReferences | `maxReferencesAllowed` | `5` | how many statements in a row may use the same variable |
 | UnnecessaryToString | `checkAssignments` | `true` | also report `String s = x.toString()` |
+| IfStatementCouldBeTernary | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
