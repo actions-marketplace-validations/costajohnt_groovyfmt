@@ -368,13 +368,12 @@ fn read_text(path: &Path) -> String {
 }
 
 /// The text of a step's help file, up to `MAX_HELP` bytes; `None` if there is none in the
-/// project.
-/// `fileio::read` takes only Groovy files.
-fn help(path: &Path) -> Option<String> {
+/// project of the calling file `from`. `fileio::read` takes only Groovy files.
+fn help(from: &Path, path: &Path) -> Option<String> {
     let regular = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.is_file());
     // before the open, which waits for a writer if this is a named pipe, and again on the
     // file that was opened
-    if !regular(std::fs::metadata(path)) || !lint::in_project(path) {
+    if !regular(std::fs::metadata(path)) || !lint::in_project(from, path) {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
@@ -879,7 +878,7 @@ impl Server {
                 parts.push(signatures.join("\n"));
             }
             if method.is_none() {
-                parts.extend(help(&f.with_extension("txt")));
+                parts.extend(help(&step.doc.path, &f.with_extension("txt")));
             }
         }
         Ok(if parts.is_empty() {

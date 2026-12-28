@@ -1698,6 +1698,8 @@ fn a_steps_help_is_a_file_in_the_repository() {
         ("Jenkinsfile", "^outside()\n", None),
         ("Jenkinsfile", "outside.^roll()\n", None),
         ("linked/Jenkinsfile", "^secret()\n", None),
+        ("git/Jenkinsfile", "^secret()\n", None),
+        ("config/Jenkinsfile", "^secret()\n", None),
     ] {
         let got = hover(&mut srv, &repo.join(file), text);
         assert_eq!(got.as_deref(), want, "{text}");

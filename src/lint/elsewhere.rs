@@ -469,6 +469,12 @@ impl Projects {
     }
 }
 
+/// Whether `file` is in the project of the file `from`, as `under` judges it.
+pub(crate) fn in_project(from: &Path, file: &Path) -> bool {
+    let from = config::normalize(&std::env::current_dir().unwrap_or_default().join(from));
+    root_of(&from).is_some_and(|root| under(&root, file))
+}
+
 /// Whether `file` is under `root` once links are followed, its directories' included: a pull
 /// request can commit a link, and an editor must not show text from outside the repository.
 /// `root` is that of the calling file: a linked directory may hold a `.git` or a config, which
