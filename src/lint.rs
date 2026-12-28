@@ -41,6 +41,8 @@ const PARTS: &[&[Rule]] = &[
     security::RULES,
     serialization::RULES,
     logging::RULES,
+    design::RULES,
+    calls::RULES,
 ];
 
 const fn count(parts: &[&[Rule]]) -> usize {
@@ -68,7 +70,9 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
 
 mod ast;
 mod basic;
+mod calls;
 mod concurrency;
+mod design;
 mod elsewhere;
 mod exceptions;
 mod general;
@@ -247,7 +251,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(src, &unused_nodes, &name_leaves, &dynamic, &mut v);
     imports::check(path, src, &import_nodes, &mut v);
-    themes::check(path, src, &themed, &mut v);
+    themes::check(path, src, &themed, &name_leaves, &mut v);
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();

@@ -114,50 +114,81 @@ LoggerWithWrongModifiers = false
 LoggingSwallowsStacktrace = false
 MultipleLoggers = false
 PrintStackTrace = false
+AssignmentToStaticFieldFromInstanceMethod = false
+BooleanMethodReturnsNull = false
+BuilderMethodWithSideEffects = false
+ClassNameSameAsSuperclass = false
+CloneableWithoutClone = false
+CompareToWithoutComparable = false
+ConfusingMethodName = false
+EmptyClass = true
+EmptyMethod = true
+GroovyLangImmutable = true
+InterfaceNameSameAsSuperInterface = true
+ReturnsNullInsteadOfEmptyArray = false
+ReturnsNullInsteadOfEmptyCollection = false
+UnusedMethodParameter = true
+UnusedPrivateMethodParameter = true
+BooleanGetBoolean = true
+ClassForName = true
+CollectAllIsDeprecated = true
+ConfusingMultipleReturns = true
+ExplicitGarbageCollection = true
+GStringAsMapKey = true
+GStringExpressionWithinString = true
+HardCodedWindowsFileSeparator = true
+HardCodedWindowsRootDirectory = true
+HashtableIsObsolete = true
+ImportFromSunPackages = true
+LocaleSetDefault = false
+LongLiteralWithLowerCaseL = true
+MultipleUnaryOperators = true
+ParameterAssignmentInFilterClosure = true
+SimpleDateFormatMissingLocale = false
+UnnecessaryBooleanExpression = true
+UnnecessaryCollectionCall = true
+UnnecessarySelfAssignment = true
+UnusedArray = true
+UnusedObject = true
+VectorIsObsolete = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (159):
+# Enabled in the source, no groovyfmt equivalent yet (133):
 #   AbstractClassName, AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
 #   BlankLineBeforePackage, BlockEndsWithBlankLine, BlockStartsWithBlankLine,
-#   BooleanGetBoolean, BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
-#   BracesForTryCatchFinally, ClassForName, ClassName, ClosureAsLastMethodParameter,
-#   ClosureStatementOnOpeningLineOfMultipleLineClosure, CollectAllIsDeprecated,
-#   ConfusingMultipleReturns, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, CouldBeElvis, CouldBeSwitchStatement,
-#   DuplicateListLiteral, DuplicateMapLiteral, DuplicateNumberLiteral,
-#   DuplicateStringLiteral, ElseBlockBraces, EmptyClass, EmptyMethod,
+#   BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
+#   BracesForTryCatchFinally, ClassName, ClosureAsLastMethodParameter,
+#   ClosureStatementOnOpeningLineOfMultipleLineClosure, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
+#   CouldBeSwitchStatement, DuplicateListLiteral, DuplicateMapLiteral,
+#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
 #   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
 #   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
 #   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
-#   ExplicitCallToXorMethod, ExplicitGarbageCollection, ExplicitHashMapInstantiation,
+#   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, ForStatementBraces, GStringAsMapKey,
-#   GStringExpressionWithinString, GroovyLangImmutable, HardCodedWindowsFileSeparator,
-#   HardCodedWindowsRootDirectory, HashtableIsObsolete, IfStatementBraces,
+#   ExplicitTreeSetInstantiation, FieldName, ForStatementBraces, IfStatementBraces,
 #   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImportFromSunPackages, InterfaceName, InterfaceNameSameAsSuperInterface,
+#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass, InterfaceName,
 #   InvertedCondition, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
 #   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
 #   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription, LineLength,
-#   LongLiteralWithLowerCaseL, MethodName, MisorderedStaticImports,
-#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, MultipleUnaryOperators, NoDouble, NoFloat,
+#   MethodName, MisorderedStaticImports, MissingBlankLineAfterImports,
+#   MissingBlankLineAfterPackage, MissingBlankLineBeforeAnnotatedField, NoDouble, NoFloat,
 #   NoJavaUtilDate, NoTabCharacter, OneTopLevelClass, PackageName,
-#   PackageNameMatchesFilePath, ParameterAssignmentInFilterClosure, ParameterName,
-#   ParameterReassignment, PropertyName, PublicMethodsBeforeNonPublicMethods,
-#   RequiredRegex, RequiredString, SpaceAfterCommentDelimiter, SpaceAfterNotOperator,
-#   SpaceAfterSemicolon, SpaceAroundMapEntryColon, SpaceBeforeCommentDelimiter,
-#   StatelessClass, StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
+#   PackageNameMatchesFilePath, ParameterName, ParameterReassignment, PropertyName,
+#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
+#   SpaceAfterCommentDelimiter, SpaceAfterNotOperator, SpaceAfterSemicolon,
+#   SpaceAroundMapEntryColon, SpaceBeforeCommentDelimiter, StatelessClass,
+#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
 #   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanExpression,
-#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
-#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
-#   UnnecessaryCollectCall, UnnecessaryCollectionCall, UnnecessaryConstructor,
+#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
+#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
+#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
 #   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
 #   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
 #   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
@@ -166,11 +197,9 @@ PrintStackTrace = false
 #   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
 #   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryOverridingMethod,
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
-#   UnnecessarySafeNavigationOperator, UnnecessarySelfAssignment, UnnecessarySetter,
-#   UnnecessaryStringInstantiation, UnnecessaryTernaryExpression, UnnecessaryToString,
-#   UnnecessaryTransientModifier, UnusedArray, UnusedMethodParameter, UnusedObject,
-#   UnusedPrivateMethodParameter, UseCollectMany, UseCollectNested, VariableName,
-#   VectorIsObsolete, WhileStatementBraces
+#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
+#   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
+#   UseCollectMany, UseCollectNested, VariableName, WhileStatementBraces
 
 # Formatting rules groovyfmt's formatter covers (17):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
@@ -191,7 +220,9 @@ PrintStackTrace = false
 #   SpaceBeforeOpeningBrace: normalize_spacing = true
 #   SpaceInsideParentheses: normalize_spacing = true
 
-# Rule properties ignored (5):
+# Rule properties ignored (7):
+#   EmptyClass.doNotApplyToFileNames = GebTest.groovy, GebReportingTest.groovy
+#   EmptyMethod.doNotApplyToClassNames = UsingRuleWithoutTestManagerTest, UsingReportingRuleWithou...
 #   SpaceAfterOpeningBrace.ignoreEmptyBlock = true
 #   SpaceBeforeClosingBrace.ignoreEmptyBlock = true
 #   SpaceBeforeOpeningBrace.doNotApplyToFileNames = InteractionsSupportSpec.groovy, WaitingSupportSpec.groovy

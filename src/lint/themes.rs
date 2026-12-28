@@ -7,11 +7,12 @@
 use super::Rule;
 use super::ast::{has_modifier, operator};
 use super::{
-    Violation, concurrency, exceptions, import_has, import_name, logging, security, serialization,
+    Violation, calls, concurrency, design, exceptions, import_has, import_name, logging, security,
+    serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::Node;
 
@@ -23,6 +24,8 @@ pub(super) const PARTS: &[&[Rule]] = &[
     security::RULES,
     serialization::RULES,
     logging::RULES,
+    design::RULES,
+    calls::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -34,7 +37,7 @@ pub(super) fn themed(rule: &str) -> bool {
 /// Rules CodeNarc doesn't run on `*Test.groovy`, `*Spec.groovy` and the like, and neither
 /// does groovyfmt.
 #[cfg(test)]
-pub(super) const NOT_IN_TESTS: &[&str] = &["FileCreateTempFile", "InsecureRandom"];
+pub(super) const NOT_IN_TESTS: &[&str] = &["FileCreateTempFile", "InsecureRandom", "UnusedObject"];
 
 /// The node kinds `check` looks at.
 pub(super) const KINDS: &[&str] = &[
@@ -59,7 +62,17 @@ pub(super) const KINDS: &[&str] = &[
     "command_chain",
     "object_creation_expression",
     "import_declaration",
+    "annotation",
+    "return_statement",
     "assignment_expression",
+    "binary_expression",
+    "unary_expression",
+    "array_creation_expression",
+    "local_variable_declaration",
+    "map_entry",
+    "named_argument",
+    "number_literal",
+    "string_literal",
 ];
 
 /// What the rules know about the node they look at besides the node.
@@ -78,6 +91,10 @@ struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
     /// The fields of each class asked about, by the class's node id.
     fields: RefCell<HashMap<usize, HashMap<&'t str, Node<'t>>>>,
+    /// The parameters and variables of each method asked about, by its node id.
+    locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
+    /// The closures seen so far that a filtering method such as `findAll` calls.
+    filters: RefCell<HashSet<usize>>,
 }
 
 fn is_type(kind: &str) -> bool {
@@ -108,7 +125,13 @@ fn opens_scope(kind: &str) -> bool {
                 | "for_statement"
                 | "synchronized_statement"
                 | "object_creation_expression"
+                | "annotation"
         )
+}
+
+/// The kinds whose code a `return` leaves.
+fn returns(kind: &str) -> bool {
+    is_function(kind) || matches!(kind, "closure" | "lambda_expression")
 }
 
 impl<'t> Cx<'t, '_> {
@@ -189,6 +212,71 @@ impl<'t> Cx<'t, '_> {
                 });
                 fields.get(name).copied()
             })
+    }
+
+    /// Whether `method` has a parameter or variable `name` anywhere in it.
+    pub fn declares(&self, method: Node<'t>, name: &str) -> bool {
+        let mut all = self.file.locals.borrow_mut();
+        let names = all.entry(method.id()).or_insert_with(|| {
+            let mut names = HashSet::new();
+            crate::preorder(method, |x| {
+                match x.kind() {
+                    "local_variable_declaration" | "multi_assignment_declaration" => {
+                        let all = super::unused::declarators(self.src, x);
+                        names.extend(all.into_iter().map(|(name, _)| name));
+                    }
+                    "formal_parameter" | "closure_parameter" => {
+                        names.insert(name_of(self.src, x));
+                    }
+                    _ => {}
+                }
+                true
+            });
+            names
+        });
+        names.contains(name)
+    }
+
+    /// Notes that a filtering method such as `findAll` calls `closure`.
+    pub fn mark_filter(&self, closure: Node) {
+        self.file.filters.borrow_mut().insert(closure.id());
+    }
+
+    /// Whether `name` is here the parameter of a closure `mark_filter` was told of.
+    pub fn filter_parameter(&self, name: &str) -> bool {
+        let filters = self.file.filters.borrow();
+        if filters.is_empty() {
+            return false;
+        }
+        let owner = self.around.iter().rev().find(|a| {
+            a.kind() == "closure" && {
+                let mut c = a.walk();
+                let params = a
+                    .named_children(&mut c)
+                    .find(|k| k.kind() == "closure_parameters");
+                match params {
+                    None => name == "it",
+                    Some(ps) => {
+                        let mut c = ps.walk();
+                        ps.named_children(&mut c)
+                            .any(|p| name_of(self.src, p) == name)
+                    }
+                }
+            }
+        });
+        owner.is_some_and(|c| filters.contains(&c.id()))
+    }
+
+    /// The full name of the class the file imports as `name`.
+    pub fn imported_as(&self, name: &str) -> Option<&str> {
+        self.imported().get(name).map(String::as_str)
+    }
+
+    /// Whether the file imports every class of some package.
+    pub fn imports_a_package(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
     }
 
     /// The class each simple name means by a single-class import.
@@ -294,16 +382,30 @@ pub(super) fn is_static(field: Node) -> bool {
     has_modifier(field, "static")
 }
 
-/// `nodes`: the nodes of the kinds in `KINDS`, in preorder.
-pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
+/// `nodes`: the nodes of the kinds in `KINDS`, in preorder; `leaves`: those that can hold a
+/// name (`unused::LEAVES`).
+pub(super) fn check(
+    path: &Path,
+    src: &str,
+    nodes: &[Node],
+    leaves: &[Node],
+    v: &mut Vec<Violation>,
+) {
     let file = File::default();
     let mut around: Vec<Node> = Vec::new();
+    // the methods and closures that return something, each with its `return`s, and which of
+    // them (if it is there yet) each method or closure around the node is
+    let mut functions: Vec<(Node, Vec<Node>)> = Vec::new();
+    let mut open: Vec<(Node, Option<usize>)> = Vec::new();
+    let mut parameters = Vec::new();
     for &n in nodes {
         while around
             .last()
             .is_some_and(|a| a.end_byte() <= n.start_byte())
         {
-            around.pop();
+            if around.pop().is_some_and(|a| returns(a.kind())) {
+                open.pop();
+            }
         }
         let cx = Cx {
             src,
@@ -319,13 +421,20 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
                     concurrency::call(&cx, n, object, name, v);
                     security::call(&cx, n, object, name, v);
                     logging::call(n, name, v);
+                    calls::call(&cx, n, object, name, v);
                 }
             }
             "object_creation_expression" => {
                 concurrency::new(&cx, n, v);
                 security::new(&cx, n, v);
+                calls::new(&cx, n, v);
             }
+            "interface_declaration"
+            | "trait_declaration"
+            | "enum_declaration"
+            | "record_declaration" => design::types(&cx, n, v),
             "class_declaration" => {
+                design::types(&cx, n, v);
                 exceptions::class(&cx, n, v);
                 concurrency::class(&cx, n, v);
                 serialization::class(&cx, n, v);
@@ -340,22 +449,61 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
                 security::field(&cx, n, v);
                 serialization::field(&cx, n, v);
                 logging::field(&cx, n, v);
+                calls::declaration(&cx, n, v);
             }
             "method_declaration" | "constructor_declaration" => {
                 concurrency::method(&cx, n, v);
                 security::method(&cx, n, v);
                 serialization::method(&cx, n, v);
+                design::method(&cx, n, v);
+                design::parameters(&cx, n, &mut parameters);
             }
-            "assignment_expression" if operator(n) == "=" => security::assignment(&cx, n, v),
             "synchronized_statement" => concurrency::synchronized(&cx, n, v),
             "while_statement" | "for_statement" => concurrency::busy_wait(&cx, n, v),
             "if_statement" => concurrency::double_checked(&cx, n, v),
+            "import_declaration" => calls::import(&cx, n, v),
+            "local_variable_declaration" => calls::declaration(&cx, n, v),
+            "assignment_expression" if operator(n) == "=" => {
+                security::assignment(&cx, n, v);
+                design::assignment(&cx, n, v);
+                calls::assignment(&cx, n, v);
+            }
+            "binary_expression" => calls::binary(n, v),
+            "unary_expression" => calls::unary(n, v),
+            "array_creation_expression" => calls::array(&cx, n, v),
+            "map_entry" | "named_argument" => calls::entry(n, v),
+            "number_literal" => calls::number(&cx, n, v),
+            "string_literal" => calls::string(&cx, n, v),
+            "return_statement" => {
+                if let Some((f, at)) = open.last_mut() {
+                    let at = *at.get_or_insert_with(|| {
+                        functions.push((*f, Vec::new()));
+                        functions.len() - 1
+                    });
+                    functions[at].1.push(n);
+                }
+            }
             _ => {}
         }
         if opens_scope(kind) {
             around.push(n);
+            if returns(kind) {
+                open.push((n, None));
+            }
         }
     }
+    let cx = Cx {
+        src,
+        around: &[],
+        nodes,
+        path,
+        file: &file,
+    };
+    for (f, returned) in &functions {
+        design::returns(&cx, *f, returned, v);
+    }
+    calls::obsolete(&cx, leaves, v);
+    design::unused_parameters(src, &parameters, leaves, v);
 }
 
 #[cfg(test)]

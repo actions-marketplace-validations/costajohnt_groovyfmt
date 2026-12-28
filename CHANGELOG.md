@@ -6,6 +6,7 @@
 
 - 41 lint rules on exceptions and on code that several threads run, named as in CodeNarc so that its configurations carry over: 17 on exceptions (`CatchException`, `ThrowRuntimeException`, `ReturnNullFromCatchBlock` and others) and 24 on concurrency (`StaticDateFormatField`, `DoubleCheckedLocking`, `SynchronizedOnString` and others). 13 of the concurrency rules are on by default, the rest off. `--import-codenarc` carries them all over.
 - 17 more CodeNarc rules, on security (`GrailsMassAssignment`, `InsecureRandom`, `NonFinalPublicField` and others), serialization (`SerialVersionUID` and others) and logging (`PrintStackTrace`, `LoggerForDifferentClass` and others). Three of the serialization rules are on by default.
+- 37 more CodeNarc rules, on declarations (`CompareToWithoutComparable`, `ReturnsNullInsteadOfEmptyCollection`, `UnusedPrivateMethodParameter` and others) and on calls and literals (`ParameterAssignmentInFilterClosure`, `UnnecessarySelfAssignment`, `GStringAsMapKey` and others). Six are on by default. `--fix` writes `10L` for a `10l` that LongLiteralWithLowerCaseL reports.
 
 ### Fixed
 

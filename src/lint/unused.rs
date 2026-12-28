@@ -74,7 +74,11 @@ pub(super) const LEAVES: &[&str] = &[
 
 /// Byte offsets of each `wanted` name wherever it appears as a word outside comments, in
 /// order. A filter on (length, first byte) keeps most words from being hashed at all.
-fn index(src: &str, leaves: &[Node], wanted: Vec<String>) -> HashMap<String, Vec<usize>> {
+pub(super) fn index(
+    src: &str,
+    leaves: &[Node],
+    wanted: Vec<String>,
+) -> HashMap<String, Vec<usize>> {
     let mut maybe = [0u64; 256];
     for w in wanted.iter().filter(|w| !w.is_empty()) {
         maybe[usize::from(w.as_bytes()[0])] |= 1 << w.len().min(63);
@@ -117,7 +121,7 @@ fn index(src: &str, leaves: &[Node], wanted: Vec<String>) -> HashMap<String, Vec
 }
 
 /// Occurrences of `name` in `range`, other than at `except`.
-fn uses(
+pub(super) fn uses(
     idx: &HashMap<String, Vec<usize>>,
     name: &str,
     range: std::ops::Range<usize>,
