@@ -9,8 +9,10 @@
 //! bundles and npm-groovy-lint's presets come from `codenarc_data.rs`, generated from their
 //! sources by `scripts/codenarc-data.py`.
 
-use crate::codenarc_data::{CODENARC_VERSION, NPM_GROOVY_LINT_VERSION, PRESETS, RULES, RULESETS};
-use crate::lint::Severity;
+use crate::codenarc_data::{
+    CODENARC_VERSION, NPM_GROOVY_LINT_VERSION, PRESET_PROPERTIES, PRESETS, RULES, RULESETS,
+};
+use crate::lint::{Severity, options};
 use crate::{display_path, printable, text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::{HashMap, HashSet};
@@ -86,11 +88,26 @@ struct Inst {
     on: bool,
     /// The severity its `priority` or npm-groovy-lint severity gives it, if the source sets one.
     severity: Option<Severity>,
+    /// The other properties the source sets, for a rule groovyfmt has.
+    props: BTreeMap<String, Val>,
     /// Where it came from or was last switched, for `-v`.
     why: String,
 }
 
+impl Inst {
+    fn new(name: &str, on: bool, severity: Option<Severity>, why: String) -> Inst {
+        Inst {
+            name: name.into(),
+            on,
+            severity,
+            props: BTreeMap::new(),
+            why,
+        }
+    }
+}
+
 /// A property value from the source: a literal, or code that isn't evaluated.
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Val {
     Lit(String),
     Code(String),
@@ -174,14 +191,32 @@ pub struct Import {
     fatal: Option<String>,
 }
 
-/// Adds `more` to `out`, keeping one instance per rule, state and severity: whether a rule
-/// is on depends only on whether some instance of it is, so the rest add nothing.
-fn merge(out: &mut Vec<Inst>, more: Vec<Inst>) {
-    let key = |i: &Inst| (i.name.clone(), i.on, i.severity);
-    let mut seen: HashSet<_> = out.iter().map(key).collect();
-    for i in more {
-        if seen.insert(key(&i)) {
-            out.push(i);
+/// What an instance does: its rule, state, severity and properties.
+type Key = (String, bool, Option<Severity>, BTreeMap<String, Val>);
+
+/// The rules read so far, one instance for each rule, state, severity and set of properties:
+/// one that differs in nothing adds nothing.
+#[derive(Default)]
+struct Merged {
+    insts: Vec<Inst>,
+    seen: HashSet<Key>,
+    /// How many of each rule there are.
+    of: HashMap<String, usize>,
+}
+
+/// The most instances of one rule kept. Real configurations have up to about 20 of
+/// `IllegalRegex`, and rulesets that reference each other can make up any number.
+const MAX_INSTANCES: usize = 64;
+
+impl Merged {
+    fn add(&mut self, more: Vec<Inst>) {
+        for i in more {
+            let n = self.of.entry(i.name.clone()).or_default();
+            let key = (i.name.clone(), i.on, i.severity, i.props.clone());
+            if *n < MAX_INSTANCES && self.seen.insert(key) {
+                *n += 1;
+                self.insts.push(i);
+            }
         }
     }
 }
@@ -205,6 +240,7 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
     };
     // rulesets first: codenarc.properties adjusts the rules they define, as in CodeNarc
     let (props, sets): (Vec<_>, Vec<_>) = files.iter().partition(|f| has_ext(f, "properties"));
+    let mut all = Merged::default();
     for f in sets {
         let real = std::fs::canonicalize(f).map_err(|e| format!("{}: {e}", display_path(f)))?;
         im.root = real.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -214,12 +250,13 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
         let insts = im
             .load(f, &real, &src)
             .map_err(|e| format!("{}: {e}", display_path(f)))?;
-        merge(&mut im.insts, insts);
+        all.add(insts);
         im.defines_set = true;
         if let Some(e) = im.fatal.take() {
             return Err(format!("{}: {e}", display_path(f)));
         }
     }
+    im.insts = all.insts;
     for f in props {
         let src = read(f)?;
         im.properties(f, &src);
@@ -393,15 +430,9 @@ impl Import {
             return Some(
                 members
                     .iter()
-                    .map(|&(n, on)| Inst {
-                        name: n.into(),
-                        on,
-                        severity: None,
-                        why: if on {
-                            format!("in {p}")
-                        } else {
-                            format!("off in {p}")
-                        },
+                    .map(|&(n, on)| {
+                        let why = format!("{} {p}", if on { "in" } else { "off in" });
+                        Inst::new(n, on, None, why)
                     })
                     .collect(),
             );
@@ -502,7 +533,10 @@ impl Import {
                     r.severity = Some(s);
                 }
             } else {
-                self.add_prop((rule, prop, val.text()));
+                self.add_prop((rule.clone(), prop.clone(), val.text()));
+                for r in rules.iter_mut().filter(|r| r.name == rule) {
+                    r.props.insert(prop.clone(), val.clone());
+                }
             }
         }
         let mut kept = Vec::new();
@@ -528,7 +562,7 @@ impl Import {
 
     fn xml_ruleset(&mut self, file: &Path, root: &El) -> Result<Vec<Inst>, String> {
         let at = |e: &El| place(file, e.line);
-        let mut out = Vec::new();
+        let mut out = Merged::default();
         for e in &root.kids {
             match e.name.as_str() {
                 "description" => {}
@@ -555,10 +589,7 @@ impl Import {
                         }
                     }
                     if let Some(rules) = self.ruleset(path, file, e.line) {
-                        {
-                            let kept = self.filter(rules, f);
-                            merge(&mut out, kept);
-                        }
+                        out.add(self.filter(rules, f));
                     }
                 }
                 "rule" => {
@@ -573,18 +604,13 @@ impl Import {
                         );
                         continue;
                     }
-                    let mut inst = Inst {
-                        name: name.into(),
-                        on: true,
-                        severity: None,
-                        why: format!("named at {}", at(e)),
-                    };
+                    let mut inst = Inst::new(name, true, None, format!("named at {}", at(e)));
                     for p in &e.kids {
                         p.expect("property")?;
                         let (prop, val) = (p.need("name")?, p.need("value")?);
                         self.rule_prop(&mut inst, prop, Val::Lit(val.into()), &at(p));
                     }
-                    merge(&mut out, vec![inst]);
+                    out.add(vec![inst]);
                 }
                 "rule-script" => {
                     self.note(
@@ -596,7 +622,7 @@ impl Import {
                 other => return Err(format!("line {}: unexpected <{other}>", e.line)),
             }
         }
-        Ok(out)
+        Ok(out.insts)
     }
 
     /// A property set on a rule named on its own (not through a ruleset).
@@ -607,6 +633,7 @@ impl Import {
         }
         if prop != "enabled" {
             self.add_prop((inst.name.clone(), prop.into(), val.text()));
+            inst.props.insert(prop.into(), val);
             return;
         }
         match val.bool() {
@@ -634,7 +661,7 @@ impl Import {
                 e.start_position().row + 1
             ));
         }
-        let mut out = Vec::new();
+        let mut out = Merged::default();
         let mut found = false;
         let root = tree.root_node();
         for n in named(root) {
@@ -658,10 +685,10 @@ impl Import {
         if !found {
             return Err("no `ruleset { }` block: not a CodeNarc ruleset".into());
         }
-        Ok(out)
+        Ok(out.insts)
     }
 
-    fn dsl_top(&mut self, file: &Path, src: &str, body: Node, out: &mut Vec<Inst>) {
+    fn dsl_top(&mut self, file: &Path, src: &str, body: Node, out: &mut Merged) {
         let at = |n: Node| place(file, line(n));
         for n in named(body) {
             let Some(c) = call(n, src) else {
@@ -689,12 +716,9 @@ impl Import {
                         self.dsl_ruleset_body(file, src, cl, &mut f, &mut extra);
                     }
                     if let Some(rules) = self.ruleset(&path, file, line(n)) {
-                        {
-                        let kept = self.filter(rules, f);
-                        merge(out, kept);
+                        out.add(self.filter(rules, f));
                     }
-                    }
-                    merge(out, extra);
+                    out.add(extra);
                 }
                 "rule" => self.note(
                     file,
@@ -702,16 +726,11 @@ impl Import {
                     format!("{}: a custom rule", snippet(n, src)),
                 ),
                 name if known(name) => {
-                    let mut inst = Inst {
-                        name: name.into(),
-                        on: true,
-                        severity: None,
-                        why: format!("named at {}", at(n)),
-                    };
+                    let mut inst = Inst::new(name, true, None, format!("named at {}", at(n)));
                     for (prop, val, pn) in self.settings(file, src, &c) {
                         self.rule_prop(&mut inst, &prop, val, &at(pn));
                     }
-                    merge(out, vec![inst]);
+                    out.add(vec![inst]);
                 }
                 name => self.note(
                     file,
@@ -756,12 +775,14 @@ impl Import {
                         ),
                     }
                 }
-                Some(c) if c.bare && known(&c.name) => extra.push(Inst {
-                    name: c.name.clone(),
-                    on: true,
-                    severity: None,
-                    why: format!("named at {}", at(n)),
-                }),
+                Some(c) if c.bare && known(&c.name) => {
+                    extra.push(Inst::new(
+                        &c.name,
+                        true,
+                        None,
+                        format!("named at {}", at(n)),
+                    ));
+                }
                 Some(c) if !c.bare && known(&c.name) => {
                     for (prop, val, pn) in self.settings(file, src, &c) {
                         f.configs.push((c.name.clone(), prop, val, at(pn)));
@@ -848,13 +869,13 @@ impl Import {
                     "rules: ignored, as npm-groovy-lint does when codenarcRulesets is set",
                 );
             }
-            let mut out = Vec::new();
+            let mut out = Merged::default();
             for s in sets.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(r) = self.ruleset(s, file, 0) {
-                    merge(&mut out, r);
+                    out.add(r);
                 }
             }
-            return Ok(out);
+            return Ok(out.insts);
         }
         for (k, _) in top {
             if !matches!(k.as_str(), "extends" | "rules") {
@@ -893,6 +914,7 @@ impl Import {
                     Str(s) => setting(s),
                     _ => setting(val.get("severity").str().unwrap_or("")),
                 };
+                let mut props = BTreeMap::new();
                 if let Obj(m) = val {
                     on &= *val.get("disabled") != Bool(true) && *val.get("enabled") != Bool(false);
                     for (p, pv) in m {
@@ -901,6 +923,9 @@ impl Import {
                             severity = Some(s);
                         } else if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
                             self.add_prop((name.into(), p.clone(), json_text(pv)));
+                            let v = json_text(pv);
+                            let plain = !matches!(pv, Obj(_) | crate::json::Value::Arr(_));
+                            props.insert(p.clone(), if plain { Val::Lit(v) } else { Val::Code(v) });
                         }
                     }
                 }
@@ -909,16 +934,9 @@ impl Import {
                 } else {
                     format!("disabled in {shown}")
                 };
-                let name = name.to_string();
-                rules.insert(
-                    name.clone(),
-                    Inst {
-                        name,
-                        on,
-                        severity,
-                        why,
-                    },
-                );
+                let mut inst = Inst::new(name, on, severity, why);
+                inst.props = props;
+                rules.insert(name.to_string(), inst);
             }
         }
         Ok(rules.into_values().collect())
@@ -941,16 +959,12 @@ impl Import {
             } else {
                 format!("off in preset {name}")
             };
-            let name = r.to_string();
-            rules.insert(
-                name.clone(),
-                Inst {
-                    name,
-                    on,
-                    severity,
-                    why,
-                },
-            );
+            let mut inst = Inst::new(r, on, severity, why);
+            for (_, _, p, v) in PRESET_PROPERTIES.iter().filter(|o| (o.0, o.1) == (name, r)) {
+                self.add_prop((r.into(), (*p).into(), (*v).into()));
+                inst.props.insert((*p).into(), Val::Lit((*v).into()));
+            }
+            rules.insert(r.to_string(), inst);
         }
         true
     }
@@ -1000,7 +1014,11 @@ impl Import {
                 continue;
             }
             if prop != "enabled" {
-                self.add_prop((rule.into(), prop.into(), val.into()));
+                let val = unescape_java(val);
+                self.add_prop((rule.into(), prop.into(), val.clone()));
+                for r in self.insts.iter_mut().filter(|r| r.name == rule) {
+                    r.props.insert(prop.into(), Val::Lit(val.clone()));
+                }
                 continue;
             }
             let Some(on) = Val::Lit(val.into()).bool() else {
@@ -1018,12 +1036,7 @@ impl Import {
                     "{at}: {rule} isn't in the rulesets, so this does nothing (as in CodeNarc)"
                 ));
             } else if !found {
-                self.insts.push(Inst {
-                    name: rule.into(),
-                    on,
-                    severity: None,
-                    why,
-                });
+                self.insts.push(Inst::new(rule, on, None, why));
             }
         }
     }
@@ -1035,6 +1048,44 @@ impl Import {
             *m.entry(&i.name).or_default() |= i.on;
         }
         m
+    }
+
+    /// The options that carry over the properties the source sets on `rule`, as TOML, and a
+    /// line for each that can't be, with why. Where instances of the rule differ, the last
+    /// one's: CodeNarc runs each, and reports what any of them does.
+    fn options(&self, rule: &str) -> (Vec<String>, Vec<String>) {
+        let mut all: Vec<&BTreeMap<String, Val>> = Vec::new();
+        for i in self.insts.iter().filter(|i| i.on && i.name == rule) {
+            if !all.contains(&&i.props) {
+                all.push(&i.props);
+            }
+        }
+        let (mut set, mut left) = (Vec::new(), Vec::new());
+        let Some(props) = all.last() else {
+            return (set, left);
+        };
+        if all.len() > 1 {
+            left.push(format!(
+                "{rule} is set up in {} ways, which CodeNarc runs one after another: only the last is carried over",
+                all.len()
+            ));
+        }
+        // a rule's description isn't in a report
+        for (p, v) in props.iter().filter(|(p, _)| *p != "description") {
+            let to = match v {
+                Val::Lit(t) => options::from_codenarc(rule, p, t),
+                Val::Code(_) => Err("not a plain value, and a ruleset's code isn't run".into()),
+            };
+            match to {
+                Ok(to) => set.push(format!("{p} = {}", options::toml_text(&to))),
+                Err(why) => {
+                    // text from the source, which goes in a comment
+                    let of = printable(&format!("{rule}.{p} = {}", shorten(&v.text())));
+                    left.push(format!("{of}: {}", printable(&why)));
+                }
+            }
+        }
+        (set, left)
     }
 
     /// The severity the source gives `rule`, the highest when instances of it differ (each
@@ -1106,9 +1157,18 @@ impl Import {
             }
         }
         o += "\n[lint]\n";
+        let mut left = Vec::new();
         for r in crate::lint::RULES {
             if let Some(&on) = states.get(r.name) {
+                let (mut set, not) = self.options(r.name);
+                left.extend(not);
                 o += &match self.severity(r.name) {
+                    s if on && !set.is_empty() => {
+                        if s != Severity::Warning {
+                            set.push(format!("severity = \"{}\"", s.name()));
+                        }
+                        format!("{} = {{ {} }}\n", r.name, set.join(", "))
+                    }
                     s if on && s != Severity::Warning => {
                         format!("{} = \"{}\"\n", r.name, s.name())
                     }
@@ -1141,17 +1201,29 @@ impl Import {
             "Formatting rules groovyfmt's formatter covers",
             fmt.iter().map(|(n, how)| format!("{n}: {how}")).collect(),
         );
-        // properties matter only on rules carried over
-        let kept =
-            |r: &str| states.get(r) == Some(&true) && (ours(r) || fmt.iter().any(|(f, _)| *f == r));
-        list(
-            "Rule properties ignored",
+        // of the rules that aren't carried over, only the formatter's have a use for them
+        left.extend(
             self.props
                 .iter()
-                .filter(|(r, _, _)| kept(r) && !(r == MAP_COLON && self.spaced_colon()))
-                .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v)))
-                .collect(),
+                .filter(|(r, _, _)| r != MAP_COLON || !self.spaced_colon())
+                .filter(|(r, p, _)| p != "priority" && fmt.iter().any(|(f, _)| f == r))
+                .filter(|(_, p, _)| indent.is_none() || p != "spacesPerIndentLevel")
+                .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v))),
         );
+        list("Rule properties not carried over", left);
+        if !self.defines_set {
+            // codenarc.properties alone: it doesn't say which rules run
+            let other = self
+                .props
+                .iter()
+                .filter(|(r, _, _)| !states.contains_key(r.as_str()));
+            list(
+                "Properties of rules it doesn't turn on (name the ruleset file as well to carry them over)",
+                other
+                    .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v)))
+                    .collect(),
+            );
+        }
         list("Could not interpret", self.notes.clone());
         o
     }
@@ -1359,7 +1431,7 @@ fn name_of(n: Node, src: &str) -> Option<String> {
     }
 }
 
-/// The text of a string literal without interpolation.
+/// The text a string literal without interpolation stands for.
 fn literal(n: Node, src: &str) -> Option<String> {
     if n.kind() != "string_literal" || {
         let mut c = n.walk();
@@ -1372,13 +1444,84 @@ fn literal(n: Node, src: &str) -> Option<String> {
     let q = ["'''", "\"\"\"", "'", "\"", "/"]
         .iter()
         .find(|q| t.starts_with(**q) && t.ends_with(**q) && t.len() >= 2 * q.len())?;
-    Some(t[q.len()..t.len() - q.len()].to_string())
+    let t = &t[q.len()..t.len() - q.len()];
+    if *q == "/" {
+        // a slashy string escapes only its own quote
+        return Some(t.replace("\\/", "/"));
+    }
+    Some(unescape_java(t))
+}
+
+/// `t` with the escapes of a Groovy or Java string, or of a properties file, worked out. A `\`
+/// before any other character is dropped, as in a properties file; Groovy has none such.
+fn unescape_java(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(at) = rest.find('\\') {
+        out += &rest[..at];
+        rest = &rest[at + 1..];
+        let Some(c) = rest.chars().next() else { break };
+        let mut used = c.len_utf8();
+        match c {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'f' => out.push('\u{c}'),
+            'b' => out.push('\u{8}'),
+            // a line that goes on after the break
+            '\n' => {}
+            'u' => {
+                let hex = rest.trim_start_matches('u');
+                let code = hex.get(..4).and_then(|h| u32::from_str_radix(h, 16).ok());
+                match code.and_then(char::from_u32) {
+                    Some(x) => {
+                        out.push(x);
+                        used = rest.len() - hex.len() + 4;
+                    }
+                    None => out.push('u'),
+                }
+            }
+            c => out.push(c),
+        }
+        rest = &rest[used..];
+    }
+    out + rest
 }
 
 fn value(n: Node, src: &str) -> Val {
+    let code = || Val::Code(text(n, src).into());
     match n.kind() {
         "boolean_literal" | "number_literal" => Val::Lit(text(n, src).into()),
-        _ => literal(n, src).map_or_else(|| Val::Code(text(n, src).into()), Val::Lit),
+        // `'A,B,' + 'C'`, one literal over several lines
+        "binary_expression" => {
+            let mut parts = Vec::new();
+            let mut left = n;
+            while left.kind() == "binary_expression" {
+                let plus = left
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| o.kind() == "+");
+                let right = left.child_by_field_name("right").filter(|_| plus);
+                match (
+                    right.and_then(|r| literal(r, src)),
+                    left.child_by_field_name("left"),
+                ) {
+                    (Some(r), Some(l)) => {
+                        parts.push(r);
+                        left = l;
+                    }
+                    _ => return code(),
+                }
+            }
+            match literal(left, src) {
+                Some(first) => {
+                    parts.push(first);
+                    parts.reverse();
+                    Val::Lit(parts.concat())
+                }
+                None => code(),
+            }
+        }
+        _ => literal(n, src).map_or_else(code, Val::Lit),
     }
 }
 
@@ -1991,7 +2134,7 @@ mod tests {
         assert!(t.contains("\nEmptyCatchBlock = \"error\"\n"), "{t}");
         assert!(t.contains("UnusedImport isn't in the rulesets"), "{t}");
         assert!(
-            t.contains("DuplicateMapKey.doNotApplyToFileNames = a,b"),
+            t.contains("\nDuplicateMapKey = { doNotApplyToFileNames = \"a,b\" }\n"),
             "{t}"
         );
         // alone, it sets only what it names
@@ -2003,6 +2146,92 @@ mod tests {
             "{t}"
         );
         assert!(!t.contains("EmptyIfStatement"), "{t}");
+        // which rules run isn't known, so their properties are only listed
+        assert!(
+            t.contains("#   DuplicateMapKey.doNotApplyToFileNames = a,b\n"),
+            "{t}"
+        );
+        assert_eq!(
+            unescape_java(r"^[A-Z][\$\\w]\t\u0041\q\uZZ"),
+            "^[A-Z][$\\w]\tAquZZ"
+        );
+    }
+
+    #[test]
+    fn properties_become_options() {
+        let d = Dir::new("options");
+        let toml = |name: &str, text: &str| {
+            let t = import(&[d.write(name, text)]).unwrap().toml();
+            crate::config::Config::parse(&t).unwrap_or_else(|e| panic!("{e}: {t}"));
+            t
+        };
+        let has = |t: &str, want: &str| assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        let t = toml(
+            "c.groovy",
+            r#"ruleset {
+    ruleset('rulesets/unused.xml') {
+        UnusedVariable { ignoreVariableNames = 'a,' + 'b*' }
+        'UnusedPrivateField' doNotApplyToFileNames: '*Spec.groovy', priority: 1
+    }
+    EmptyCatchBlock { ignoreRegex = /ignored?|\w+Expected|a\/b/ }
+    BuilderMethodWithSideEffects { methodNameRegex = '^create[\\w\$]*\'?' }
+    CatchException { doNotApplyToFilesMatching = /.*(?<!Unit)Test\.groovy/ }
+    CatchThrowable { doNotApplyToFilesMatching = TEST_FILES }
+    CatchError { noSuchProperty = 1; doNotApplyToClassNames = 'A' }
+    EmptyMethod { violationMessage = "two\nlines ##[x]" }
+    EmptyClass { doNotApplyToClassNames = 'A' }
+    EmptyClass { doNotApplyToClassNames = 'B' }
+}
+"#,
+        );
+        has(&t, "UnusedVariable = { ignoreVariableNames = \"a,b*\" }");
+        has(
+            &t,
+            "UnusedPrivateField = { doNotApplyToFileNames = \"*Spec.groovy\", severity = \"error\" }",
+        );
+        has(
+            &t,
+            r"EmptyCatchBlock = { ignoreRegex = 'ignored?|\w+Expected|a/b' }",
+        );
+        has(
+            &t,
+            r#"BuilderMethodWithSideEffects = { methodNameRegex = "^create[\\w$]*'?" }"#,
+        );
+        has(&t, "CatchException = true");
+        assert!(t.contains("Test\\.groovy: lookahead and lookbehind"), "{t}");
+        has(&t, "CatchThrowable = true");
+        assert!(t.contains("= TEST_FILES: not a plain value"), "{t}");
+        has(&t, "CatchError = { doNotApplyToClassNames = \"A\" }");
+        assert!(
+            t.contains("CatchError.noSuchProperty = 1: groovyfmt has no such option"),
+            "{t}"
+        );
+        has(
+            &t,
+            r#"EmptyMethod = { violationMessage = "two\nlines #\u0023[x]" }"#,
+        );
+        has(&t, "EmptyClass = { doNotApplyToClassNames = \"B\" }");
+        assert!(t.contains("EmptyClass is set up in 2 ways"), "{t}");
+
+        let t = toml(
+            "c.xml",
+            &format!(
+                "{NS}<ruleset-ref path='rulesets/basic.xml'><rule-config name='EmptyCatchBlock'><property name='ignoreRegex' value='a&lt;b|\\w'/></rule-config></ruleset-ref>\n<rule class='org.codenarc.rule.unused.UnusedVariableRule'><property name='applyToClassNames' value='A'/></rule></ruleset>"
+            ),
+        );
+        has(&t, r"EmptyCatchBlock = { ignoreRegex = 'a<b|\w' }");
+        has(&t, "UnusedVariable = { applyToClassNames = \"A\" }");
+
+        // its preset's option, and one of the file's own
+        let t = toml(
+            ".groovylintrc.json",
+            r#"{"extends": "recommended-jenkinsfile", "rules": {"exceptions.CatchException": {"severity": "info", "doNotApplyToFilesMatching": ".*\\.gradle"}}}"#,
+        );
+        has(&t, "UnusedVariable = { ignoreVariableNames = \"_\" }");
+        has(
+            &t,
+            r#"CatchException = { doNotApplyToFilesMatching = '.*\.gradle', severity = "info" }"#,
+        );
     }
 
     #[test]
@@ -2104,6 +2333,13 @@ mod tests {
         assert_eq!(im.bytes, cached(&im));
         assert!(im.insts.len() <= 2 * RULES.len());
         assert!(im.states()["DeadCode"]);
+        // each with a setting of its own: a bounded number is kept
+        let own: String = (0..5_000)
+            .map(|k| format!("    ruleset('one.groovy') {{ DeadCode {{ x = {k} }} }}\n"))
+            .collect();
+        let f = d.write("own.groovy", &format!("ruleset {{\n{own}}}\n"));
+        let im = import(&[f]).unwrap();
+        assert!(im.insts.len() <= 2 * RULES.len() + MAX_INSTANCES);
         // a diamond 30 levels deep, each level referencing the next twice: 2^30 paths
         for k in 0..30 {
             let next = if k == 29 {

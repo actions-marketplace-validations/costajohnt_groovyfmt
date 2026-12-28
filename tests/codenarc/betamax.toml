@@ -152,21 +152,29 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = true
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = true
+ClassStartsWithBlankLine = true
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = true
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = true
+NoTabCharacter = true
+TrailingComma = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (204):
+# Enabled in the source, no groovyfmt equivalent yet (190):
 #   AbcMetric, AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
-#   AssignCollectionUnique, BlankLineBeforePackage, BlockEndsWithBlankLine,
-#   BlockStartsWithBlankLine, BracesForClass, BracesForForLoop, BracesForIfElse,
-#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassEndsWithBlankLine,
-#   ClassName, ClassSize, ClassStartsWithBlankLine, CloseWithoutCloseable,
-#   ClosureAsLastMethodParameter, ClosureStatementOnOpeningLineOfMultipleLineClosure,
-#   CompileStatic, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
-#   CouldBeSwitchStatement, CoupledTestCase, CrapMetric, CyclomaticComplexity,
-#   DirectConnectionManagement, DuplicateListLiteral, DuplicateMapLiteral,
-#   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
+#   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
+#   BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassName, ClassSize,
+#   CloseWithoutCloseable, ClosureAsLastMethodParameter, CompileStatic, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, CrapMetric,
+#   CyclomaticComplexity, DirectConnectionManagement, DuplicateListLiteral,
+#   DuplicateMapLiteral, DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
 #   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
@@ -191,18 +199,15 @@ JUnitLostTest = true
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JdbcConnectionReference, JdbcResultSetReference, JdbcStatementReference, LineLength,
 #   MethodCount, MethodName, MethodParameterTypeRequired, MethodReturnTypeRequired,
-#   MethodSize, MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
-#   MissingBlankLineBeforeAnnotatedField, NestedBlockDepth, NestedForLoop, NoDef,
-#   NoDouble, NoFloat, NoJavaUtilDate, NoScriptBindings, NoTabCharacter,
-#   NoWildcardImports, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
-#   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter, PackageName,
-#   PackageNameMatchesFilePath, ParameterCount, ParameterName, ParameterReassignment,
-#   Println, PrivateFieldCouldBeFinal, PropertyName, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
-#   SpaceAfterNotOperator, SpaceAfterSemicolon, SpaceAroundMapEntryColon, StatelessClass,
-#   StatelessSingleton, StaticFieldsBeforeInstanceFields,
+#   MethodSize, NestedBlockDepth, NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate,
+#   NoScriptBindings, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
+#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
+#   OptionalMethodParameter, PackageName, PackageNameMatchesFilePath, ParameterCount,
+#   ParameterName, ParameterReassignment, Println, PrivateFieldCouldBeFinal, PropertyName,
+#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
+#   RequiredString, StatelessClass, StatelessSingleton, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
-#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis, TrailingComma,
+#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
 #   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
@@ -226,7 +231,7 @@ JUnitLostTest = true
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass
 
-# Formatting rules groovyfmt's formatter covers (19):
+# Formatting rules groovyfmt's formatter covers (22):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   FileEndsWithoutNewline: files always end with one newline
 #   Indentation: every line is re-indented (indent, continuation_indent, use_tabs)
@@ -238,10 +243,13 @@ JUnitLostTest = true
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterMethodCallName: normalize_spacing = true
 #   SpaceAfterMethodDeclarationName: normalize_spacing = true
+#   SpaceAfterNotOperator: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing writes `key: value`, where the source asks for `key:value`
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true

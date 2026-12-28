@@ -1989,3 +1989,28 @@ pub const PRESETS: &[Preset] = &[
         ],
     ),
 ];
+
+/// The properties the presets set: the preset, the rule, the property and its value.
+pub const PRESET_PROPERTIES: &[(&str, &str, &str, &str)] = &[
+    (
+        "advanced",
+        "DuplicateNumberLiteral",
+        "ignoreNumbers",
+        "0,1,2,3,-1",
+    ),
+    ("advanced", "Indentation", "spacesPerIndentLevel", "4"),
+    (
+        "advanced",
+        "SpaceAroundMapEntryColon",
+        "characterAfterColonRegex",
+        "\\s",
+    ),
+    ("format", "Indentation", "spacesPerIndentLevel", "4"),
+    (
+        "jenkinsfile",
+        "NestedBlockDepth",
+        "maxNestedBlockDepth",
+        "10",
+    ),
+    ("jenkinsfile", "UnusedVariable", "ignoreVariableNames", "_"),
+];

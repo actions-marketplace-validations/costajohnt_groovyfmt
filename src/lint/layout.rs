@@ -7,6 +7,7 @@
 //! These rules look at lines, not only at nodes, so they have a pass of their own, which runs
 //! only when one of them is on.
 
+use super::options::{Opt, Options, Preset, RuleOptions};
 use super::themes::On;
 use super::{Edit, Rule, Violation};
 use crate::kind;
@@ -114,6 +115,60 @@ pub(super) const RULES: &[Rule] = &[
         bad: "def ports = [\n    http: 80,\n    https: 443\n]",
         good: "def ports = [\n    http: 80,\n    https: 443,\n]",
         fixable: true,
+    },
+];
+
+const BLANK_LINE: [Opt; 3] = [
+    Opt {
+        name: "blankLineRequired",
+        default: Preset::Bool(true),
+        about: "`false`: report a blank line there instead of a missing one",
+    },
+    Opt {
+        name: "ignoreInnerClasses",
+        default: Preset::Bool(false),
+        about: "leave classes in other classes alone, and those without a name",
+    },
+    Opt {
+        name: "ignoreSingleLineClasses",
+        default: Preset::Bool(true),
+        about: "`false`: with `blankLineRequired`, report classes on one line as well",
+    },
+];
+
+pub(super) const OPTIONS: &[RuleOptions] = &[
+    RuleOptions {
+        rule: "ClassEndsWithBlankLine",
+        options: &BLANK_LINE,
+    },
+    RuleOptions {
+        rule: "ClassStartsWithBlankLine",
+        options: &BLANK_LINE,
+    },
+    RuleOptions {
+        rule: "TrailingComma",
+        options: &[
+            Opt {
+                name: "checkList",
+                default: Preset::Bool(true),
+                about: "look at lists",
+            },
+            Opt {
+                name: "checkMap",
+                default: Preset::Bool(true),
+                about: "look at maps",
+            },
+            Opt {
+                name: "ignoreSingleElementList",
+                default: Preset::Bool(true),
+                about: "leave lists of one element alone",
+            },
+            Opt {
+                name: "ignoreSingleElementMap",
+                default: Preset::Bool(true),
+                about: "leave maps of one entry alone",
+            },
+        ],
     },
 ];
 
@@ -305,9 +360,17 @@ impl<'s, 't> Lines<'s, 't> {
     }
 }
 
+/// What the options of a rule on a class's first or last line say.
+struct BlankLine {
+    required: bool,
+    inner: bool,
+    single: bool,
+}
+
 /// `kinds`: the name of each node's kind, in the order of `lines.nodes`.
 pub(super) fn check<'t>(
     on: On,
+    options: &Options,
     lines: &Lines<'_, 't>,
     kinds: &[(&'static str, u16)],
     v: &mut Vec<Violation>,
@@ -316,17 +379,39 @@ pub(super) fn check<'t>(
     if !on.any(super::themes::LAYOUT_NODES) {
         return;
     }
+    let ends = ["ClassStartsWithBlankLine", "ClassEndsWithBlankLine"].map(|rule| BlankLine {
+        required: options.bool(rule, "blankLineRequired"),
+        inner: !options.bool(rule, "ignoreInnerClasses"),
+        single: !options.bool(rule, "ignoreSingleLineClasses"),
+    });
+    let comma = |name| options.bool("TrailingComma", name);
+    // whether to look at lists and at maps, and the fewest elements they have then
+    let commas = [
+        ("checkList", "ignoreSingleElementList"),
+        ("checkMap", "ignoreSingleElementMap"),
+    ]
+    .map(|(look, single)| comma(look).then(|| 1 + usize::from(comma(single))));
     // where the closures around the node end that ClosureStatement... reports
     let mut open = Vec::new();
+    // where the last declared class's body starts, and the outermost class around the node ends
+    let (mut declared, mut outer) = (None, 0);
     for (&n, (kind, _)) in lines.nodes.iter().zip(kinds) {
         match *kind {
-            "class_body" | "enum_body" => class(lines, n, v),
+            "class_body" | "enum_body" => {
+                let inner = n.start_byte() < outer || declared != Some(n.start_byte());
+                outer = outer.max(n.end_byte());
+                class(lines, n, inner, &ends, v);
+            }
             "block" | "switch_block" => block(lines, n, v),
             "closure" => {
                 block(lines, n, v);
                 closure(lines, n, &mut open, v);
             }
-            "list_literal" | "map_literal" => literal(n, v),
+            "list_literal" => literal(n, commas[0], v),
+            "map_literal" => literal(n, commas[1], v),
+            k if super::themes::is_type(k) => {
+                declared = n.child_by_field_name("body").map(|b| b.start_byte());
+            }
             _ => {}
         }
     }
@@ -389,10 +474,25 @@ fn file(lines: &Lines, kinds: &[(&'static str, u16)], v: &mut Vec<Violation>) {
     }
 }
 
-/// The rules on the first and last line of a class, and on its fields.
-fn class(lines: &Lines, body: Node, v: &mut Vec<Violation>) {
+/// The rules on the first and last line of a class, and on its fields. `inner`: it is in
+/// another one, or has no name.
+fn class(
+    lines: &Lines,
+    body: Node,
+    inner: bool,
+    [start, end]: &[BlankLine; 2],
+    v: &mut Vec<Violation>,
+) {
     let (open, close) = (body.start_position().row, body.end_position().row);
     if open == close {
+        for (rule, on) in [
+            ("ClassStartsWithBlankLine", start),
+            ("ClassEndsWithBlankLine", end),
+        ] {
+            if on.required && on.single && (on.inner || !inner) {
+                v.push(lines.on(open, rule, "The class is on a single line", None));
+            }
+        }
         return;
     }
     let mut c = body.walk();
@@ -404,28 +504,41 @@ fn class(lines: &Lines, body: Node, v: &mut Vec<Violation>) {
         }
         member |= !kind::is(n, kind::COMMENT);
     }
-    if !any {
-        return;
-    }
     // with a member on the line of the `{`, there is more to change than a blank line
     let apart = lines.ends_line(body.start_byte() + 1);
-    if !apart || !lines.blank(open + 1) {
+    let blank = apart && lines.blank(open + 1);
+    if (start.inner || !inner) && blank != start.required && (any || blank) {
         let row = open + usize::from(apart);
-        v.push(lines.on(
-            row,
-            "ClassStartsWithBlankLine",
-            "The class doesn't start with a blank line",
-            lines.insert(row).filter(|_| apart),
-        ));
+        let (message, fix) = if blank {
+            let filled = (row..close).find(|&r| !lines.blank(r));
+            (
+                "The class starts with a blank line",
+                lines.remove(row..filled.unwrap_or(close)),
+            )
+        } else {
+            (
+                "The class doesn't start with a blank line",
+                lines.insert(row).filter(|_| apart),
+            )
+        };
+        v.push(lines.on(row, "ClassStartsWithBlankLine", message, fix));
     }
     let alone = lines.first[close] == Some(body.end_byte() - 1);
-    if !alone || !lines.blank(close - 1) {
-        v.push(lines.on(
-            close,
-            "ClassEndsWithBlankLine",
-            "The class doesn't end with a blank line",
-            lines.insert(close).filter(|_| alone),
-        ));
+    let blank = alone && close > open + 1 && lines.blank(close - 1);
+    if (end.inner || !inner) && blank != end.required && (any || blank) {
+        let (message, fix) = if blank {
+            let filled = (open + 1..close).rev().find(|&r| !lines.blank(r));
+            (
+                "The class ends with a blank line",
+                lines.remove(filled.unwrap_or(open) + 1..close),
+            )
+        } else {
+            (
+                "The class doesn't end with a blank line",
+                lines.insert(close).filter(|_| alone),
+            )
+        };
+        v.push(lines.on(close, "ClassEndsWithBlankLine", message, fix));
     }
 }
 
@@ -550,8 +663,11 @@ fn closure(lines: &Lines, n: Node, open: &mut Vec<usize>, v: &mut Vec<Violation>
     });
 }
 
-/// TrailingComma.
-fn literal(n: Node, v: &mut Vec<Violation>) {
+/// TrailingComma. `fewest`: how many elements a list or map has that the rule looks at.
+fn literal(n: Node, fewest: Option<usize>, v: &mut Vec<Violation>) {
+    let Some(fewest) = fewest else {
+        return;
+    };
     if n.start_position().row == n.end_position().row {
         return;
     }
@@ -563,7 +679,7 @@ fn literal(n: Node, v: &mut Vec<Violation>) {
             last = Some(k);
         }
     }
-    if elements > 1
+    if elements >= fewest
         && let Some(last) = last.filter(|l| l.kind() != ",")
         && last.end_position().row < n.end_position().row
     {
@@ -591,7 +707,13 @@ pub(super) mod tests {
 
     /// `src` with what `rules` report fixed, `None` when none of it is.
     pub fn fixed(src: &str, rules: &[&str]) -> Option<String> {
-        let cx = crate::lint::Context::new(|_| None);
+        fixed_with("", src, rules)
+    }
+
+    /// The same with the lines `lint` in the config's `[lint]`.
+    pub fn fixed_with(lint: &str, src: &str, rules: &[&str]) -> Option<String> {
+        let cfg = crate::config::Config::parse(&format!("[lint]\n{lint}")).unwrap();
+        let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
         let wanted = |v: &crate::lint::Violation, _: &str| rules.contains(&v.rule);
         match fix(Path::new("A.groovy"), src, None, &cx, wanted) {
             Fix::Fixed(out, _) => Some(out),
@@ -615,6 +737,60 @@ pub(super) mod tests {
     const CLOSURE: &str = "ClosureStatementOnOpeningLineOfMultipleLineClosure";
     const FIELD: &str = "MissingBlankLineBeforeAnnotatedField";
     const COMMA: &str = "TrailingComma";
+
+    #[test]
+    fn options() {
+        let to = |rule: &str, option: &str, src: &str| {
+            fixed_with(&format!("{rule} = {{ {option} }}"), src, &[rule])
+        };
+        let no = "blankLineRequired = false";
+        let src = "class A {\n\n    int x\n\n\n}\nclass B {\n    int x\n}\nclass C {\n\n}\n";
+        assert_eq!(
+            to(START, no, src).as_deref(),
+            Some("class A {\n    int x\n\n\n}\nclass B {\n    int x\n}\nclass C {\n}\n")
+        );
+        assert_eq!(
+            to(END, no, src).as_deref(),
+            Some("class A {\n\n    int x\n}\nclass B {\n    int x\n}\nclass C {\n}\n")
+        );
+        let nested = "class A {\n\n    enum B {\n        C\n    }\n    def d = new E() {\n        int x\n    }\n\n}\n";
+        for rule in [START, END] {
+            assert!(to(rule, "", nested).is_some());
+            assert_eq!(to(rule, "ignoreInnerClasses = true", nested), None);
+            let own = "class A {\n    int x\n}\n";
+            assert!(to(rule, "ignoreInnerClasses = true", own).is_some());
+        }
+        let single = |option: &str| {
+            let cfg = format!("[lint]\n{START} = {{ {option} }}\n{END} = {{ {option} }}");
+            let cfg = crate::config::Config::parse(&cfg).unwrap();
+            let cx = crate::lint::Context::new(|_| None).with_options(&cfg.options);
+            let vs = crate::lint::lint_opt_in(Path::new("A.groovy"), "class A { }\n", None, &cx)
+                .unwrap();
+            vs.iter().filter(|v| [START, END].contains(&v.rule)).count()
+        };
+        assert_eq!(single(""), 0);
+        assert_eq!(single("ignoreSingleLineClasses = false"), 2);
+        assert_eq!(single(&format!("ignoreSingleLineClasses = false, {no}")), 0);
+
+        let (list, map) = ("a = [\n  1,\n  2\n]\n", "a = [\n  b: 1,\n  c: 2\n]\n");
+        for (option, src) in [("checkList", list), ("checkMap", map)] {
+            assert!(to(COMMA, "", src).is_some());
+            assert_eq!(to(COMMA, &format!("{option} = false"), src), None);
+        }
+        assert_eq!(
+            to(COMMA, "ignoreSingleElementList = false", "a = [\n  1\n]\n").as_deref(),
+            Some("a = [\n  1,\n]\n")
+        );
+        assert_eq!(
+            to(
+                COMMA,
+                "ignoreSingleElementMap = false",
+                "a = [\n  b: 1\n]\n"
+            )
+            .as_deref(),
+            Some("a = [\n  b: 1,\n]\n")
+        );
+    }
 
     /// Each rule's report of `src` on `line`, and the text once it is fixed.
     fn fixes(rule: &str, src: &str, line: usize, to: &str) {

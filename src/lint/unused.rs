@@ -8,6 +8,7 @@
 //! uses are found by binary search over the positions of its name.
 
 use super::ast::{Lazy, annotations, has_modifier, is_method};
+use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{Rule, Violation, at, words};
 use crate::text;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +42,32 @@ pub(super) const RULES: &[Rule] = &[
         bad: "def total(items) {\n    def count = items.size()\n    items.sum()\n}",
         good: "def total(items) {\n    items.sum()\n}",
         fixable: false,
+    },
+];
+
+pub(super) const OPTIONS: &[RuleOptions] = &[
+    RuleOptions {
+        rule: "UnusedPrivateField",
+        options: &[
+            Opt {
+                name: "ignoreFieldNames",
+                default: Preset::Names(""),
+                about: "fields to leave alone, besides `serialVersionUID` and `serialPersistentFields`",
+            },
+            Opt {
+                name: "ignoreClassesAnnotatedWithNames",
+                default: Preset::Names(""),
+                about: "annotations whose classes to leave alone, besides `Entity` and the others that read fields",
+            },
+        ],
+    },
+    RuleOptions {
+        rule: "UnusedVariable",
+        options: &[Opt {
+            name: "ignoreVariableNames",
+            default: Preset::Names(""),
+            about: "variables to leave alone, besides `_`, `ignore` and `ignored`",
+        }],
     },
 ];
 
@@ -275,11 +302,13 @@ fn operator_used(name: &str, class: Node) -> bool {
 
 /// Class annotations whose transforms read private fields (`includeFields`, JPA entities,
 /// builders), as CodeNarc ignores `@Entity` classes.
-fn reads_fields(src: &str, class: Node) -> bool {
+fn reads_fields(src: &str, options: &Options, class: Node) -> bool {
     let mut c = class.walk();
     class.children(&mut c).any(|a| {
         a.kind() == "annotation" && {
             let t = text(a, src);
+            let name = a.child_by_field_name("name").map_or("", |x| text(x, src));
+            let name = name.rsplit('.').next().unwrap_or(name);
             t.contains("includeFields")
                 || [
                     "Entity",
@@ -288,11 +317,12 @@ fn reads_fields(src: &str, class: Node) -> bool {
                     "Document",
                     "Builder",
                 ]
-                .iter()
-                .any(|n| {
-                    a.child_by_field_name("name")
-                        .is_some_and(|x| text(x, src).rsplit('.').next() == Some(n))
-                })
+                .contains(&name)
+                || options.names(
+                    "UnusedPrivateField",
+                    "ignoreClassesAnnotatedWithNames",
+                    name,
+                )
         }
     })
 }
@@ -305,6 +335,7 @@ pub(super) fn check(
     nodes: &[Node],
     leaves: &[Node],
     dynamic: &[Node],
+    options: &Options,
     v: &mut Vec<Violation>,
 ) {
     // declarations, and the scope of each local: the innermost enclosing block, closure,
@@ -397,7 +428,7 @@ pub(super) fn check(
                 if !has_modifier(d, "private")
                     || d.parent()
                         .and_then(|b| b.parent())
-                        .is_some_and(|c| reads_fields(src, c))
+                        .is_some_and(|c| reads_fields(src, options, c))
                 {
                     continue;
                 }
@@ -405,6 +436,7 @@ pub(super) fn check(
                     if !matches!(name, "serialVersionUID" | "serialPersistentFields")
                         && uses(&idx, name, all.clone(), at_node.start_byte()) == 0
                         && !maybe_dynamic(name)
+                        && !options.names("UnusedPrivateField", "ignoreFieldNames", name)
                     {
                         v.push(Violation {
                             owner: owner(src, tree, d),
@@ -455,7 +487,7 @@ pub(super) fn check(
             }
             _ => {
                 if let Some(&Some(end)) = scope_of.get(&d.id()) {
-                    local(src, &idx, d, end, returned.contains(&d.id()), v)
+                    local(src, &idx, d, end, returned.contains(&d.id()), options, v)
                 }
             }
         }
@@ -568,6 +600,7 @@ fn local(
     d: Node,
     end: usize,
     returned: bool,
+    options: &Options,
     v: &mut Vec<Violation>,
 ) {
     let names = declarators(src, d);
@@ -584,7 +617,10 @@ fn local(
         {
             continue;
         }
-        if uses(idx, name, n.end_byte()..end, usize::MAX) == 0 && !spock_thrown(src, n) {
+        if uses(idx, name, n.end_byte()..end, usize::MAX) == 0
+            && !spock_thrown(src, n)
+            && !options.names("UnusedVariable", "ignoreVariableNames", name)
+        {
             v.push(at(
                 n,
                 "UnusedVariable",

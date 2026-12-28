@@ -44,7 +44,7 @@ There is no preset for moving to Gradle 9. The rules that report Gradle 9 remova
 
 ## Severity and the exit status
 
-A rule in the `[lint]` table is `false`, `true`, or a severity, which also turns it on:
+A rule in the `[lint]` table is `false`, `true`, a severity, which also turns it on, or a table of [options](#options):
 
 ```toml
 [lint]
@@ -71,6 +71,60 @@ The text output marks an error or an info after the message and leaves a warning
 - A baseline holds a violation whatever its severity, and doesn't record the severity, so changing one doesn't make old violations new.
 - With `--strict`, skipped files and stale baseline entries fail the run whatever the level, `"none"` included.
 - A file that can't be read or written still exits 2.
+
+## Options
+
+A rule that takes settings has them in an inline table, with an optional `severity`. The table turns the rule on, as a severity does:
+
+```toml
+[lint]
+UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }
+EmptyCatchBlock = { ignoreRegex = 'ignored?|expected' }
+CatchException = { doNotApplyToClassNames = "*Spec,*Test" }
+```
+
+The names and their meaning are CodeNarc's. An option a rule doesn't have, a value of the wrong type and a regular expression that can't be read are config errors that name the rule and the option. `groovyfmt --explain <Rule>` lists a rule's options, and `--rules` ends the line of a rule that has any with what they are set to, defaults included.
+
+Every rule takes these:
+
+| Option | What it does |
+|---|---|
+| `applyToFileNames` | report only in files with these names; a list with a `/` in it is compared with the whole absolute path |
+| `doNotApplyToFileNames` | don't report in files with these names |
+| `applyToFilesMatching` | report only in files whose whole absolute path matches this regular expression |
+| `doNotApplyToFilesMatching` | don't report in files whose whole absolute path matches this one |
+| `applyToClassNames` | report only in classes with these names, with or without the package. A class in another is `Outer$Inner`, and code outside of any class is in the class of the script, which has the file's name |
+| `doNotApplyToClassNames` | don't report in classes with these names |
+| `violationMessage` | the message to report instead of the rule's own |
+
+Some rules leave out test files themselves (FileCreateTempFile, InsecureRandom, UnusedObject). These options leave out more, and don't bring those back.
+
+These rules have options of their own:
+
+| Rule | Option | Default | What it does |
+|---|---|---|---|
+| BuilderMethodWithSideEffects | `methodNameRegex` | `create.*\|make.*\|build.*` | the names, as a whole, of methods that read as if they returned something |
+| ClassEndsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
+| ClassEndsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
+| ClassEndsWithBlankLine | `ignoreSingleLineClasses` | `true` | `false`: with `blankLineRequired`, report classes on one line as well |
+| ClassStartsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
+| ClassStartsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
+| ClassStartsWithBlankLine | `ignoreSingleLineClasses` | `true` | `false`: with `blankLineRequired`, report classes on one line as well |
+| EmptyCatchBlock | `ignoreRegex` | `ignore\|ignored` | leave out a `catch` whose parameter's whole name matches |
+| TrailingComma | `checkList` | `true` | look at lists |
+| TrailingComma | `checkMap` | `true` | look at maps |
+| TrailingComma | `ignoreSingleElementList` | `true` | leave lists of one element alone |
+| TrailingComma | `ignoreSingleElementMap` | `true` | leave maps of one entry alone |
+| UnusedMethodParameter | `ignoreClassRegex` | `.*Category` | classes to leave alone, when the whole name matches |
+| UnusedMethodParameter | `ignoreRegex` | `ignore\|ignored` | parameters to leave alone, when some part of the name matches |
+| UnusedPrivateField | `ignoreClassesAnnotatedWithNames` | | annotations whose classes to leave alone, besides `Entity` and the others that read fields |
+| UnusedPrivateField | `ignoreFieldNames` | | fields to leave alone, besides `serialVersionUID` and `serialPersistentFields` |
+| UnusedPrivateMethodParameter | `ignoreRegex` | `ignore\|ignored` | parameters to leave alone, when some part of the name matches |
+| UnusedVariable | `ignoreVariableNames` | | variables to leave alone, besides `_`, `ignore` and `ignored` |
+
+A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
+
+Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which. `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
 
 ## Rules
 
@@ -390,7 +444,7 @@ These rules never keep the fix of another rule from being made: a last import ma
 
 Where these differ from CodeNarc on purpose:
 
-- ClassStartsWithBlankLine and ClassEndsWithBlankLine leave a class with nothing in it alone.
+- ClassStartsWithBlankLine and ClassEndsWithBlankLine don't ask for blank lines in a class with nothing in it, and find some that CodeNarc misses since it goes by where the class starts.
 - BlankLineBeforePackage reports a run of blank lines once.
 - The Block rules also look after a brace with a comment beside it, and at a block whose header takes several lines.
 - TrailingComma goes by where the last element ends, so `[a, {` ... `}]` isn't reported.
@@ -640,10 +694,12 @@ It reads these formats:
 
 - Ruleset XML: `<ruleset-ref>` with `<include>`, `<exclude>` and `<rule-config>`, and `<rule class="...">` with its properties.
 - Groovy rulesets: `ruleset { }` holding `ruleset('...') { }` with `exclude` and `include`, rule names, `RuleName { property = value }` and `RuleName(property: value)`.
-- `codenarc.properties`, whose `RuleName.enabled = false` lines turn rules off. Named with rulesets, it adjusts the rules they define, as in CodeNarc.
+- `codenarc.properties`, whose `RuleName.enabled = false` lines turn rules off. Named with rulesets, it adjusts the rules they define, as in CodeNarc; alone it doesn't say which rules run, so the properties of the others are only listed.
 - npm-groovy-lint's `.groovylintrc.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
 
 Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
+
+The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; groovyfmt takes the last, and says so.
 
 A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule the configuration sets no severity or priority for is a warning, though CodeNarc has a default priority for each rule and npm-groovy-lint shows that (`UnusedImport` has 3, info). `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line; its default is `info` too.
 
@@ -652,7 +708,7 @@ The report after the table lists, of the rules the configuration enables:
 - the rules groovyfmt has no equivalent for yet
 - the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time.
 - the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Eighteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterNotOperator, SpaceAfterOpeningBrace, SpaceAfterSemicolon, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundMapEntryColon, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. The settings these need (`normalize_spacing`, and `indent` from Indentation's `spacesPerIndentLevel`) are suggested as comments above `[lint]`, since they change how files are formatted. SpaceAroundMapEntryColon asks for `key:value` unless it is configured, and the formatter writes `key: value`, as most configurations of the rule ask; where the source doesn't, the list says so. CodeNarc's other formatting rules count as having no equivalent.
-- the properties set on the rules carried over (thresholds, `doNotApplyToFileNames` and the like), which groovyfmt ignores
+- the properties of the rules carried over that groovyfmt can't take, with why: it has no such option, the value is code (a variable of a Groovy ruleset) or the regular expression uses something it [doesn't support](#options)
 - whatever it couldn't interpret: custom rules, statements in a Groovy ruleset other than the forms above (a ruleset is code, and isn't run), rules CodeNarc doesn't know (renamed or removed ones), and referenced rulesets it can't or won't read
 
 With `-v` it also prints, on stderr, each ruleset read, each rule with whether it is on and where that comes from, and every property.

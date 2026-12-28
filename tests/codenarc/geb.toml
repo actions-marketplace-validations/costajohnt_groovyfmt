@@ -7,7 +7,7 @@
 [lint]
 UnusedImport = true
 DuplicateImport = true
-UnnecessarySemicolon = true
+UnnecessarySemicolon = { doNotApplyToFileNames = "PageOrientedSpec.groovy, StrongTypingSpec.groovy" }
 EmptyCatchBlock = false
 EmptyIfStatement = true
 EmptyElseBlock = true
@@ -21,7 +21,7 @@ AssignmentInConditional = true
 ComparisonWithSelf = true
 ConstantIfExpression = true
 UnnecessaryGString = false
-UnnecessaryGroovyImport = true
+UnnecessaryGroovyImport = { doNotApplyToFileNames = "ExceptionToPngConverter.groovy" }
 ImportFromSamePackage = true
 DeadCode = true
 DuplicateSetValue = true
@@ -121,8 +121,8 @@ ClassNameSameAsSuperclass = false
 CloneableWithoutClone = false
 CompareToWithoutComparable = false
 ConfusingMethodName = false
-EmptyClass = true
-EmptyMethod = true
+EmptyClass = { doNotApplyToFileNames = "GebTest.groovy, GebReportingTest.groovy" }
+EmptyMethod = { doNotApplyToClassNames = "UsingRuleWithoutTestManagerTest, UsingReportingRuleWithoutTestManagerTest, Configuration" }
 GroovyLangImmutable = true
 InterfaceNameSameAsSuperInterface = true
 ReturnsNullInsteadOfEmptyArray = false
@@ -152,14 +152,23 @@ UnusedArray = true
 UnusedObject = true
 VectorIsObsolete = true
 JUnitLostTest = false
+BlankLineBeforePackage = true
+BlockEndsWithBlankLine = true
+BlockStartsWithBlankLine = true
+ClassEndsWithBlankLine = false
+ClassStartsWithBlankLine = false
+ClosureStatementOnOpeningLineOfMultipleLineClosure = true
+MissingBlankLineAfterImports = { doNotApplyToFileNames = "ManualsMenuModule.groovy" }
+MissingBlankLineAfterPackage = true
+MissingBlankLineBeforeAnnotatedField = true
+NoTabCharacter = true
+TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (133):
+# Enabled in the source, no groovyfmt equivalent yet (122):
 #   AbstractClassName, AddEmptyString, AssignCollectionSort, AssignCollectionUnique,
-#   BlankLineBeforePackage, BlockEndsWithBlankLine, BlockStartsWithBlankLine,
 #   BracesForClass, BracesForForLoop, BracesForIfElse, BracesForMethod,
-#   BracesForTryCatchFinally, ClassName, ClosureAsLastMethodParameter,
-#   ClosureStatementOnOpeningLineOfMultipleLineClosure, ConfusingTernary,
+#   BracesForTryCatchFinally, ClassName, ClosureAsLastMethodParameter, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
 #   CouldBeSwitchStatement, DuplicateListLiteral, DuplicateMapLiteral,
 #   DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
@@ -178,21 +187,18 @@ JUnitLostTest = false
 #   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription, LineLength,
-#   MethodName, MisorderedStaticImports, MissingBlankLineAfterImports,
-#   MissingBlankLineAfterPackage, MissingBlankLineBeforeAnnotatedField, NoDouble, NoFloat,
-#   NoJavaUtilDate, NoTabCharacter, OneTopLevelClass, PackageName,
-#   PackageNameMatchesFilePath, ParameterName, ParameterReassignment, PropertyName,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
-#   SpaceAfterCommentDelimiter, SpaceAfterNotOperator, SpaceAfterSemicolon,
-#   SpaceAroundMapEntryColon, SpaceBeforeCommentDelimiter, StatelessClass,
-#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
-#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
-#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
-#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
+#   MethodName, MisorderedStaticImports, NoDouble, NoFloat, NoJavaUtilDate,
+#   OneTopLevelClass, PackageName, PackageNameMatchesFilePath, ParameterName,
+#   ParameterReassignment, PropertyName, PublicMethodsBeforeNonPublicMethods,
+#   RequiredRegex, RequiredString, SpaceAfterCommentDelimiter,
+#   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
+#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
+#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
+#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
+#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
 #   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
 #   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
 #   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
@@ -202,7 +208,7 @@ JUnitLostTest = false
 #   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
 #   UseCollectMany, UseCollectNested, VariableName, WhileStatementBraces
 
-# Formatting rules groovyfmt's formatter covers (17):
+# Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
 #   TrailingWhitespace: trailing whitespace is always removed
 #   SpaceAfterCatch: normalize_spacing = true
@@ -212,20 +218,19 @@ JUnitLostTest = false
 #   SpaceAfterIf: normalize_spacing = true
 #   SpaceAfterMethodCallName: normalize_spacing = true
 #   SpaceAfterMethodDeclarationName: normalize_spacing = true
+#   SpaceAfterNotOperator: normalize_spacing = true
 #   SpaceAfterOpeningBrace: normalize_spacing = true
+#   SpaceAfterSemicolon: normalize_spacing = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true
 #   SpaceInsideParentheses: normalize_spacing = true
 
-# Rule properties ignored (7):
-#   EmptyClass.doNotApplyToFileNames = GebTest.groovy, GebReportingTest.groovy
-#   EmptyMethod.doNotApplyToClassNames = UsingRuleWithoutTestManagerTest, UsingReportingRuleWithou...
+# Rule properties not carried over (3):
 #   SpaceAfterOpeningBrace.ignoreEmptyBlock = true
 #   SpaceBeforeClosingBrace.ignoreEmptyBlock = true
 #   SpaceBeforeOpeningBrace.doNotApplyToFileNames = InteractionsSupportSpec.groovy, WaitingSupportSpec.groovy
-#   UnnecessaryGroovyImport.doNotApplyToFileNames = ExceptionToPngConverter.groovy
-#   UnnecessarySemicolon.doNotApplyToFileNames = PageOrientedSpec.groovy, StrongTypingSpec.groovy

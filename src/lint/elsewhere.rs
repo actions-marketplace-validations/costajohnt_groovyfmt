@@ -153,6 +153,8 @@ pub struct Context<'a> {
     pub(super) gradle: Option<&'a super::gradle::Cache>,
     /// The themed rules to report; all of them unless `lint::run` says otherwise.
     pub(super) themes: super::themes::On,
+    /// What the config tells the rules.
+    pub(super) options: &'a Options,
 }
 
 impl<'a> Context<'a> {
@@ -163,10 +165,17 @@ impl<'a> Context<'a> {
             spec_base: Box::new(spec_base),
             gradle: None,
             themes: super::themes::On::ALL,
+            options: &options::NONE,
         }
+    }
+
+    /// The same with the options of a config.
+    pub fn with_options(self, options: &'a Options) -> Context<'a> {
+        Context { options, ..self }
     }
 }
 
+use super::options::{self, Options};
 use super::spock::Classes;
 
 /// The project's cell for `root` in `cache`, made the first time.
