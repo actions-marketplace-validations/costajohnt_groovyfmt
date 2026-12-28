@@ -348,7 +348,6 @@ pub(super) fn check(
     // the one returned. Not for Spock's feature (`def "adds"()`) and fixture methods, whose
     // value nothing reads.
     let mut returned = HashSet::new();
-    let mut parameters = HashSet::new();
     for n in nodes.iter().copied() {
         while scopes.last().is_some_and(|&end| end <= n.start_byte()) {
             scopes.pop();
@@ -375,9 +374,6 @@ pub(super) fn check(
             _ => None,
         };
         returned.extend(body.and_then(last_statement));
-        if n.kind() == "closure" {
-            parameters.extend(misparsed_parameters(n));
-        }
         match n.kind() {
             "field_declaration" | "method_declaration" => decls.push(n),
             "constructor_declaration" if is_method(src, n) => decls.push(n),
@@ -394,13 +390,12 @@ pub(super) fn check(
     // something reads it by reflection or a transform rewrites it
     decls.retain(|d| {
         (if d.kind() == "local_variable_declaration" {
-            scope_of.get(&d.id()).is_some_and(Option::is_some) && !parameters.contains(&d.id())
+            scope_of.get(&d.id()).is_some_and(Option::is_some)
         } else {
             has_modifier(*d, "private")
         }) && annotations(src, *d)
             .iter()
             .all(|a| matches!(*a, "SuppressWarnings" | "Deprecated"))
-            && !type_read_as_name(*d)
     });
     if decls.is_empty() {
         return;
@@ -515,25 +510,6 @@ fn owner(src: &str, tree: &Lazy, d: Node) -> Option<String> {
     None
 }
 
-/// `final ClassNode name` with no value: the grammar reads `ClassNode` as the declared
-/// name and `name` as a statement of its own on the same line (grails-core `AstUtils`), so
-/// the name this declaration has is not the variable's. Left alone.
-fn type_read_as_name(d: Node) -> bool {
-    let mut c = d.walk();
-    let no_value = d
-        .named_children(&mut c)
-        .filter(|x| x.kind() == "variable_declarator")
-        .all(|x| x.child_by_field_name("value").is_none())
-        && d.child_by_field_name("value").is_none();
-    no_value
-        && d.next_named_sibling().is_some_and(|s| {
-            s.kind() == "expression_statement"
-                && s.start_position().row == d.end_position().row
-                && s.named_child(0).is_some_and(|e| e.kind() == "identifier")
-                && s.named_child_count() == 1
-        })
-}
-
 /// The names the declarations could be used by: each name, and for `getX` / `isX` / `setX`
 /// the property `x` and `X`.
 fn wanted(src: &str, decls: &[Node]) -> Vec<String> {
@@ -635,19 +611,6 @@ fn local(
     }
 }
 
-/// `{ List<String> a, String b -> }` parses as the local `List<String> a, String` and the
-/// lambda `b -> ...` (#182): the id of that local, which holds `closure`'s parameters.
-fn misparsed_parameters(closure: Node) -> Option<usize> {
-    let d = closure.named_child(0)?;
-    (d.kind() == "local_variable_declaration"
-        && d.next_named_sibling().is_some_and(|s| {
-            s.kind() == "expression_statement"
-                && s.named_child(0)
-                    .is_some_and(|l| l.kind() == "lambda_expression")
-        }))
-    .then(|| d.id())
-}
-
 /// The id of the last statement of a body, comments aside.
 fn last_statement(body: Node) -> Option<usize> {
     let mut c = body.walk();
@@ -692,7 +655,7 @@ mod tests {
 
     #[test]
     fn closure_parameters_with_a_generic_type_are_not_locals() {
-        // #182: `{ List<String> ctx, String m -> }` parses as a local and a lambda
+        // #182: `{ List<String> ctx, String m -> }` parsed as a local and a lambda
         let src = "def f() {\n  def c = { List<String> ctx, String m -> m }\n  def d = { Map<String, Integer> ctx, String m, int k -> m }\n  def e = { List<String> ctx, m -> m }\n  [c, d, e]\n}\n";
         assert_eq!(rules(src, "UnusedVariable"), vec![] as Vec<usize>);
         // a real first local in a closure is still checked
@@ -742,15 +705,12 @@ mod tests {
     }
 
     #[test]
-    fn a_type_the_grammar_reads_as_the_name_is_never_reported() {
+    fn a_final_local_with_no_value() {
         // grails-core AstUtils: `final ClassNode placeHolderType`, assigned in each branch
         let src = "def f(t) {\n  final ClassNode placeHolderType\n  if (t) {\n    placeHolderType = g()\n  } else {\n    placeHolderType = h()\n  }\n  use(placeHolderType)\n}\n";
         assert_eq!(rules(src, "UnusedVariable"), vec![] as Vec<usize>);
-        // a value-less local that parses as itself is still judged
-        assert_eq!(
-            rules("def f() {\n  final x\n}\n", "UnusedVariable"),
-            vec![2]
-        );
+        let src = "def f() {\n  final x\n  final ClassNode y\n  final a.b.C z\n}\n";
+        assert_eq!(rules(src, "UnusedVariable"), vec![2, 3, 4]);
         // metaClass reaches members by name
         let src = "class A {\n  private int x\n  def f() { this.metaClass.y = { -> 1 } }\n}\n";
         assert_eq!(rules(src, "UnusedPrivateField"), vec![] as Vec<usize>);

@@ -2176,8 +2176,7 @@ pub(super) fn opt_in_compile(vs: &mut [Violation], src: &str, with: &str) {
     }
 }
 
-/// The call statement spanning exactly `r` (with an argument the grammar reads as the next
-/// statement, `api project(':x')`): its name, its arguments' kinds and texts, and its
+/// The call statement spanning exactly `r`: its name, its arguments' kinds and texts, and its
 /// closure's text.
 type CallText<'a> = (&'a str, Vec<(&'a str, &'a str)>, Option<&'a str>);
 
@@ -2190,10 +2189,7 @@ fn call_at<'a>(
     std::iter::successors(Some(n), |p| src.parent(*p))
         .take_while(|p| p.start_byte() == r.start && p.end_byte() <= r.end)
         .filter_map(|p| call(p, src))
-        .find(|c| {
-            let ends = c.args.iter().chain(&c.body).map(|a| a.end_byte());
-            ends.chain([c.node.end_byte()]).max() == Some(r.end)
-        })
+        .find(|c| c.node.end_byte() == r.end)
         .map(|c| {
             let args = c.args.iter().map(|a| (a.kind(), text(*a, src))).collect();
             (c.name, args, c.body.map(|b| text(b, src)))
