@@ -11,11 +11,16 @@ STEP is one or more of:
   gf       lint each with groovyfmt, into DIR/out
   compare  match the two by file, line and rule, and sort the differences into groups
 
-NODE_MODULES holds npm-groovy-lint (npm install --ignore-scripts npm-groovy-lint@19.0.3).
-Nothing of a project is run: only the .groovylintrc.json forms are used, a file with @ASTTest
-(which runs code while it compiles) is an error, and @Grab is switched off.
+NODE_MODULES holds npm-groovy-lint (npm install --ignore-scripts npm-groovy-lint@19.0.3). It,
+JAVA and BIN have to be inside DIR.
+
+Nothing of a project may run. CodeNarc and npm-groovy-lint compile the files they read, so before
+each run `check` refuses a checkout with ASTTest in it (that annotation runs code while it
+compiles), one with a link that leaves it, and any configuration but a plain .groovylintrc.json
+that extends npm-groovy-lint's own. @Grab is switched off, and the run has no network, no home
+directory and can only write to DIR/out (Linux, `unshare`).
 """
-import argparse, collections, json, os, re, subprocess, sys, time
+import argparse, collections, json, os, re, shutil, subprocess, sys, time
 
 # repository, commit, the directory to lint ("." is the root), the configuration if it isn't in it
 PROJECTS = [l.split() for l in '''
@@ -53,6 +58,61 @@ NGL_FILES = re.compile(r'(?:\.(?:groovy|gvy|gradle|nf)|^Jenkinsfile)$')
 # directories and files Ant leaves out by default
 ANT_SKIPS = {'.git', '.svn', '.hg', '.bzr', 'CVS', 'SCCS'}
 
+
+class Refused(Exception):
+    pass
+
+
+def read(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+def check_source(name, data):
+    """Refuse a file with ASTTest in it: Groovy runs the closure of @ASTTest while it compiles.
+    The name can be written with \\uXXXX escapes, and after `@` and a space."""
+    s = data.decode('utf-8', 'replace')
+    if 'ASTTest' in s or 'ASTTest' in re.sub(r'\\u+([0-9a-fA-F]{4})', lambda m: chr(int(m[1], 16)), s):
+        raise Refused(f'{name} has ASTTest, which runs code while it compiles')
+
+
+def check_config(root, path, own):
+    """Refuse a configuration that is not a plain JSON file of the checkout, or that loads another
+    file. `own`: the directory of npm-groovy-lint's configurations, the only ones to extend."""
+    if not re.fullmatch(r'\.groovylintrc(-[a-z-]+)?\.json', os.path.basename(path)) or os.path.islink(path) or not os.path.isfile(path):
+        raise Refused(f'{path} is not a .groovylintrc.json')
+    if not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
+        raise Refused(f'{path} is outside the checkout')
+    strings_or_comments = r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/'
+    c = json.loads(re.sub(strings_or_comments, lambda m: m[0] if m[0][0] == '"' else '', read(path).decode(), flags=re.S))
+    # codenarcRulesets names rule set files, and a Groovy one is a program
+    extra = set(c) - {'extends', 'rules', 'see-also'}
+    if extra:
+        raise Refused(f'{path} has {", ".join(sorted(extra))}')
+    e = c.get('extends', [])
+    for x in [e] if isinstance(e, str) else e:
+        if not re.fullmatch('[a-z-]+', x) or not os.path.isfile(f'{own}/.groovylintrc-{x}.json'):
+            raise Refused(f'{path} extends {x}')
+    # a rule can also be named by a class; only CodeNarc's rule names are let through
+    for r in c.get('rules', {}):
+        if not re.fullmatch(r'(\w+\.)?[A-Z]\w*', r):
+            raise Refused(f'{path} has the rule {r}')
+
+
+def check_tree(root):
+    for b, ds, fs in os.walk(root):
+        if '.git' in ds and b == root:
+            ds.remove('.git')
+        for f in ds + fs:
+            if os.path.islink(f'{b}/{f}') and not (os.path.realpath(f'{b}/{f}') + os.sep).startswith(os.path.realpath(root) + os.sep):
+                raise Refused(f'{b}/{f} is a link that leaves the checkout')
+        for f in fs:
+            if os.path.isfile(f'{b}/{f}'):
+                check_source(f'{b}/{f}', read(f'{b}/{f}'))
+
+
+if __name__ != '__main__':
+    raise SystemExit
 ap = argparse.ArgumentParser()
 ap.add_argument('--work', required=True)
 ap.add_argument('--groovyfmt')
@@ -61,7 +121,17 @@ ap.add_argument('--java')
 ap.add_argument('--only', default='', help='only projects whose name contains this')
 ap.add_argument('steps', nargs='+')
 A = ap.parse_args()
-W = os.path.abspath(A.work)
+W = os.path.realpath(A.work)
+
+
+def tool(x, below=True):
+    """The full path of a program or directory, settled before any project is touched."""
+    x = os.path.realpath(x) if x else sys.exit('--groovyfmt, --ngl and --java are needed')
+    return x if os.path.exists(x) and (not below or x.startswith(W + os.sep)) else sys.exit(f'{x} is missing, or not inside --work')
+
+
+NODE = tool(shutil.which('node') or '/usr/bin/node', below=False)
+A.groovyfmt, A.ngl, A.java = tool(A.groovyfmt), tool(A.ngl), tool(A.java)
 P = [p for p in PROJECTS if A.only in p[0]]
 JAVA_OPTIONS = '-Xms256m,-Xmx2g,-Dgroovy.grape.enable=false'
 
@@ -78,9 +148,43 @@ def where(p, base='repos'):
     return os.path.normpath(f'{W}/{base}/{name(p)}/{p[2]}')
 
 
-def ngl_args(p, d):
-    a = ['node', f'{A.ngl}/npm-groovy-lint/lib/index.js', '--javaexecutable', A.java, '--javaoptions=' + JAVA_OPTIONS]
-    return a + (['--config', f'{W}/repos/{name(p)}/{p[3]}'] if len(p) > 3 else [])
+def config(p):
+    return f'{W}/repos/{name(p)}/{p[3]}' if len(p) > 3 else where(p) + '/.groovylintrc.json'
+
+
+def check(p):
+    """Refuse a checkout that could run code, and move it to where no step looks."""
+    root = f'{W}/repos/{name(p)}'
+    try:
+        check_config(root, config(p), f'{A.ngl}/npm-groovy-lint/lib')
+        check_tree(root)
+    except (Refused, ValueError, OSError) as e:
+        os.makedirs(f'{W}/refused', exist_ok=True)
+        os.rename(root, f'{W}/refused/{name(p)}-{int(time.time())}')
+        sys.exit(f'refused, and moved to {W}/refused: {e}')
+
+
+# DIR read only but for DIR/out, and no network, other home directory, other process or variable
+SANDBOX = '''set -e
+mount --bind "$1" /mnt
+for d in /home /root /tmp; do mount -t tmpfs none $d; done
+mkdir -p "$1" /tmp/home
+mount --bind /mnt "$1"
+mount -o remount,ro,bind "$1"
+mount --bind "/mnt/$2" "$1/$2"
+umount -l /mnt
+cd "$3"
+shift 3
+exec env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 "$@"
+'''
+
+
+def sandboxed(writable, cwd, command):
+    return ['unshare', '-rnmpf', '--kill-child', '--mount-proc', 'bash', '-c', SANDBOX, 'sandbox', W, writable, cwd, *command]
+
+
+def ngl_args(p):
+    return [NODE, f'{A.ngl}/npm-groovy-lint/lib/index.js', '--javaexecutable', A.java, '--javaoptions=' + JAVA_OPTIONS, '--config', config(p)]
 
 
 def gf_args(p):
@@ -96,9 +200,7 @@ def fetch(p):
         g('init', '-q')
         g('fetch', '-q', '--depth', '1', 'https://github.com/' + p[0], p[1])
         g('checkout', '-q', 'FETCH_HEAD')
-    for f in ngl_files(where(p)):
-        if '@ASTTest' in open(f'{where(p)}/{f}', errors='replace').read():
-            sys.exit(f'{name(p)}/{f} has @ASTTest, which runs code while it compiles')
+    check(p)
 
 
 def ngl_files(d):
@@ -113,8 +215,9 @@ def ngl(p):
     d, o = where(p), out(p, 'ngl')
     if os.path.exists(o):
         os.remove(o)
+    check(p)
     t = time.monotonic()
-    r = subprocess.run([*ngl_args(p, d), '--noserver', '--failon', 'none', '--output', o], cwd=d, capture_output=True, text=True)
+    r = subprocess.run(sandboxed('out', d, [*ngl_args(p), '--noserver', '--failon', 'none', '--output', o]), capture_output=True, text=True)
     s = json.load(open(o))['summary'] if os.path.exists(o) else {}
     n = len(ngl_files(d))
     print(f'{p[0]}: ngl exit {r.returncode}, {time.monotonic() - t:.1f} s, {s.get("totalFilesLinted")} files (expected {n}), {s.get("totalFoundNumber")} reports', flush=True)
