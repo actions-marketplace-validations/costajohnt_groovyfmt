@@ -1028,7 +1028,7 @@ fn null_check_before_instanceof(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::config::Config;
     use crate::fix::{Fix, fix};
     use crate::lint::themes::tests::{lines, lines_in, walk};
@@ -1036,7 +1036,7 @@ mod tests {
     use std::path::Path;
 
     /// `src` as `--fix` leaves it with only `rule` on, and the lines `rule` still reports.
-    fn fixed(src: &str, rule: &str) -> (String, Vec<usize>) {
+    pub fn fixed(src: &str, rule: &str) -> (String, Vec<usize>) {
         let cfg = Config::parse(&format!("[lint]\nextends = []\n{rule} = true\n")).unwrap();
         let cx = Context::new(|_| None).for_config(&cfg);
         let wanted = |v: &Violation, _: &str| v.rule == rule;
@@ -1050,21 +1050,21 @@ mod tests {
     }
 
     /// Each is fixed to what follows it, and nothing is left to report.
-    fn fixes(rule: &str, all: &[(&str, &str)]) {
+    pub fn fixes(rule: &str, all: &[(&str, &str)]) {
         for (src, want) in all {
             assert_eq!(fixed(src, rule), (want.to_string(), vec![]), "{rule}");
         }
     }
 
     /// Each is reported once and left as it is.
-    fn reports_only(rule: &str, all: &[&str]) {
+    pub fn reports_only(rule: &str, all: &[&str]) {
         for src in all {
             assert_eq!(lines(src, rule).len(), 1, "{rule}: {src}");
             assert_eq!(fixed(src, rule).0, *src, "{rule}");
         }
     }
 
-    fn silent(rule: &str, all: &[&str]) {
+    pub fn silent(rule: &str, all: &[&str]) {
         for src in all {
             assert_eq!(lines(src, rule), [], "{rule}: {src}");
         }

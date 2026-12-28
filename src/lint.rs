@@ -108,6 +108,7 @@ const PARTS: &[&[Rule]] = &[
     calls::RULES,
     junit::RULES,
     unnecessary::RULES,
+    shorter::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -168,6 +169,7 @@ pub mod options;
 mod pattern;
 mod security;
 mod serialization;
+mod shorter;
 mod spock;
 mod suppress;
 mod themes;

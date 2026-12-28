@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 203 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 225 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -113,6 +113,10 @@ These rules have options of their own:
 | BuilderMethodWithSideEffects | `methodNameRegex` | `create.*\|make.*\|build.*` | the names, as a whole, of methods that read as if they returned something |
 | UnnecessaryConstructor | `ignoreAnnotations` | `true` | leave out a constructor with an annotation, such as `@Inject` |
 | UnnecessaryIfStatement | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
+| UnnecessaryGetter | `checkIsMethods` | `true` | also report `x.isY()` |
+| UnnecessaryGetter | `ignoreMethodNames` | | getters to leave alone |
+| UnnecessaryObjectReferences | `maxReferencesAllowed` | `5` | how many statements in a row may use the same variable |
+| UnnecessaryToString | `checkAssignments` | `true` | also report `String s = x.toString()` |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -431,6 +435,43 @@ Where these differ from CodeNarc on purpose:
 - UnnecessaryOverridingMethod leaves alone a method with an annotation other than `@Override`, one that is `synchronized` or `final`, and `clone`, which is protected in Object.
 - UnnecessaryNullCheck looks at the conditions of `if`, `while`, `?:`, `!` and `assert`. Elsewhere `x != null && x.y` is `false` for a null `x`, and `x?.y` is null.
 
+### Unnecessary calls and literals
+
+| Rule | Default | Flags |
+|---|---|---|
+| UnnecessaryBigDecimalInstantiation | off | `new BigDecimal(...)` of a string constant with a `.`, or of a double constant. Fixable |
+| UnnecessaryBigIntegerInstantiation | off | `new BigInteger(...)` of a string constant. Fixable |
+| UnnecessaryBooleanInstantiation | off | `new Boolean(...)`, or `Boolean.valueOf` of a constant. Fixable |
+| UnnecessaryCallForLastElement | off | `xs[xs.size() - 1]`, `xs.get(xs.size() - 1)` or `xs[xs.length - 1]`. Fixable |
+| UnnecessaryCallToSubstring | off | `s.substring(0)` |
+| UnnecessaryCast | off | a cast of a literal to the type it has (`(int) 1`, `[] as List`), or of `new X()` to `X`. Fixable |
+| UnnecessaryCollectCall | off | `xs.collect { it.y }` or `xs.collect { it.f(...) }` whose closure is only that |
+| UnnecessaryDotClass | off | `Foo.class`; not on a name in capitals that may be a constant, unless the file imports or declares it. Fixable |
+| UnnecessaryDoubleInstantiation | off | `new Double(...)` of a string or double constant. Fixable |
+| UnnecessaryFail | off | `fail()` without a message in a `catch`, in a test class |
+| UnnecessaryFloatInstantiation | off | `new Float(...)` of a string or float constant. Fixable |
+| UnnecessaryGetter | off | `x.getY()`, or `x.isY()`; not `getClass()`, `isEmpty()`, a call on `super`, or one in a class with a field `y`. Fixable |
+| UnnecessaryInstantiationToGetClass | off | `new X().getClass()` |
+| UnnecessaryIntegerInstantiation | off | `new Integer(...)` of a string or integer constant. Fixable |
+| UnnecessaryLongInstantiation | off | `new Long(...)` of a string or long constant. Fixable |
+| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it |
+| UnnecessaryPackageReference | off | a class with its package (`java.util.Date`) when Groovy imports the package by default or the file imports the class; not in a `.gradle` file, nor where another class of the same name is imported or declared. Fixable |
+| UnnecessaryParenthesesForMethodCallWithClosure | off | empty parentheses before the only argument, a closure: `xs.each() { }`. Fixable |
+| UnnecessarySafeNavigationOperator | off | `?.` after a literal, `new X()`, `this` or `super`. Fixable |
+| UnnecessarySetter | off | a statement `x.setY(z)`; not a call on `super`, one in a class with a field `y`, or one without a receiver in a closure or script |
+| UnnecessaryStringInstantiation | off | `new String(...)` of a constant. Fixable |
+| UnnecessaryToString | off | `toString()` on a string, on what is added to a string constant or interpolated in a string, or on the value of a String variable or field. Fixable |
+
+Where these differ from CodeNarc on purpose:
+
+- UnnecessaryDotClass leaves `FOO.class` alone, where `FOO` is probably a constant and this the class of its value, as well as a name the file declares as a variable.
+- UnnecessaryGetter leaves `isEmpty()` alone: `xs.empty` on a list reads `empty` of each element. It also leaves a call on `super` alone.
+- UnnecessarySetter reports a call in a closure too, where CodeNarc doesn't look, but not one without a receiver there or in a script, which may be the delegate's.
+- UnnecessaryPackageReference leaves alone a `.gradle` file, where Gradle imports classes of its own, and a class that has a namesake among the file's imports and classes, or may have one in another package imported whole.
+- UnnecessaryInstantiationToGetClass leaves `new X() { }.getClass()` alone, which is the anonymous class.
+- UnnecessaryObjectReferences leaves calls on a class (`Assert.f()`) alone.
+- UnnecessaryCollectCall also reports a closure with a `return`.
+
 ### JUnit tests
 
 | Rule | Default | Flags |
@@ -540,6 +581,15 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
   - `UnnecessaryConstructor`: the class is an inner one or has an annotation, or the constructor shares a line with other code or has an annotation or a comment before it
   - `UnnecessaryIfStatement` and `UnnecessaryTernaryExpression`: the condition isn't a comparison, `&&`, `||` or `!`, so its value may be another than `true` or `false`; or both answers are the same
   - `UnnecessaryNullCheck`: an argument of the call does more than read a name or a constant, since Groovy before 5 evaluates the arguments of `x?.f(g())` for a null `x` too
+- the rules on [unnecessary calls and literals](#unnecessary-calls-and-literals) (when turned on), with these limits:
+  - `new Integer('5')` and the like (`Unnecessary...Instantiation`): fixed for plain decimal digits, for `'true'` and `'false'`, and for a string. Not when the file asks whether two objects are the same one (`is`, `===`, `synchronized` and others), nor, for numbers and booleans, in a file with `@CompileStatic` or `@TypeChecked`, where `xs.remove(5)` takes an index, or when something is called on the object
+  - `UnnecessaryGetter`: only on a variable that the file declares as a File, URL, URI, Thread or Throwable, or as a class named `...Exception` or `...Error` outside of static compilation
+  - `UnnecessaryCallForLastElement`: only `xs[xs.size() - 1]`, on a variable the file declares as a List
+  - `UnnecessaryDotClass`: not before a further `.name` or `[`, nor in parentheses, where `(Foo) x` would be a cast
+  - `UnnecessaryCast`: not with type arguments, nor when something is called on the value
+  - `UnnecessaryPackageReference`: only for a class the file imports by name, or a common one of `java.lang`. A class of the file's own package comes before the others
+  - `UnnecessaryToString`: only on a string constant
+  - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
