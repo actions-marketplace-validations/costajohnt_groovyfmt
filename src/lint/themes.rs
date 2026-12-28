@@ -3,12 +3,10 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-#[cfg(test)]
-use super::Rule;
 use super::ast::{has_modifier, operator};
 use super::{
-    Violation, calls, concurrency, design, exceptions, import_has, import_name, junit, logging,
-    security, serialization,
+    Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
+    logging, security, serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -16,8 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::Node;
 
-/// Every theme's rules, for the tests that go over them.
-#[cfg(test)]
+/// Every theme's rules.
 pub(super) const PARTS: &[&[Rule]] = &[
     exceptions::RULES,
     concurrency::RULES,
@@ -34,6 +31,140 @@ pub(super) const PARTS: &[&[Rule]] = &[
 pub(super) fn themed(rule: &str) -> bool {
     PARTS.iter().copied().flatten().any(|r| r.name == rule)
 }
+
+/// The rules of `PARTS` that are on, a bit for each in order. What only rules that are off
+/// need isn't worked out: a rule that is off can be reported or not.
+#[derive(Clone, Copy)]
+pub(super) struct On(u128);
+
+const _: () = assert!(super::count(PARTS) <= 128);
+
+impl On {
+    pub const ALL: On = On(u128::MAX);
+
+    pub fn new(on: impl Fn(&Rule) -> bool) -> On {
+        let rules = PARTS.iter().copied().flatten();
+        On(rules
+            .enumerate()
+            .fold(0, |m, (i, r)| m | u128::from(on(r)) << i))
+    }
+
+    /// The rules with these names. A name that isn't in `PARTS`, or a rule past the last bit,
+    /// fails to compile.
+    const fn of(names: &[&str]) -> On {
+        let mut mask = 0;
+        let mut n = 0;
+        while n < names.len() {
+            let (mut part, mut i, mut bit) = (0, 0, 0);
+            loop {
+                if i == PARTS[part].len() {
+                    part += 1;
+                    i = 0;
+                } else if same(PARTS[part][i].name, names[n]) {
+                    mask |= 1 << bit;
+                    break;
+                } else {
+                    i += 1;
+                    bit += 1;
+                }
+            }
+            n += 1;
+        }
+        On(mask)
+    }
+
+    /// Every rule of one theme.
+    const fn theme(rules: &[Rule]) -> On {
+        let mut mask = 0;
+        let mut i = 0;
+        while i < rules.len() {
+            mask |= On::of(&[rules[i].name]).0;
+            i += 1;
+        }
+        On(mask)
+    }
+
+    /// Whether one of `rules` is on.
+    pub fn any(self, rules: On) -> bool {
+        self.0 & rules.0 != 0
+    }
+
+    /// Whether a rule is on that needs the nodes of `MORE_KINDS`.
+    pub fn needs_more(self) -> bool {
+        self.any(NEED_MORE)
+    }
+}
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while i < a.len() && i < b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    i == a.len() && i == b.len()
+}
+
+// the rules that each handler or pass of `check` works for, where it can be left out
+const EXCEPTIONS: On = On::theme(exceptions::RULES);
+const SECURITY: On = On::theme(security::RULES);
+const LOGGING: On = On::theme(logging::RULES);
+const NEW_THREADS: On = On::of(&["ThreadGroup", "ThisReferenceEscapesConstructor"]);
+const LOCKED_METHODS: On = On::of(&["SynchronizedMethod", "SynchronizedReadObjectMethod"]);
+/// The rules on fields that aren't static.
+pub(super) const OBJECT_FIELDS: On = On::of(&["VolatileArrayField", "ThreadLocalNotStaticFinal"]);
+pub(super) const ASSIGNMENTS: On = On::of(&["UnnecessarySelfAssignment", "LocaleSetDefault"]);
+const BUSY_WAIT: On = On::of(&["BusyWait"]);
+const SERIAL_CLASS: On = On::of(&["SerializableClassMustDefineSerialVersionUID"]);
+pub(super) const CLASS_SHAPE: On = On::of(&[
+    "InterfaceNameSameAsSuperInterface",
+    "ClassNameSameAsSuperclass",
+    "CloneableWithoutClone",
+    "EmptyClass",
+]);
+pub(super) const CONFUSING_NAMES: On = On::of(&["ConfusingMethodName"]);
+const METHOD_SHAPE: On = On::of(&["BuilderMethodWithSideEffects", "EmptyMethod"]);
+const PARAMETERS: On = On::of(&["UnusedMethodParameter", "UnusedPrivateMethodParameter"]);
+const STATIC_ASSIGNMENT: On = On::of(&["AssignmentToStaticFieldFromInstanceMethod"]);
+const RETURNS: On = On::of(&[
+    "BooleanMethodReturnsNull",
+    "ReturnsNullInsteadOfEmptyArray",
+    "ReturnsNullInsteadOfEmptyCollection",
+]);
+const NEW_OBJECTS: On = On::of(&[
+    "UnusedObject",
+    "SimpleDateFormatMissingLocale",
+    "HardCodedWindowsFileSeparator",
+    "HardCodedWindowsRootDirectory",
+]);
+const BOOLEANS: On = On::of(&["UnnecessaryBooleanExpression"]);
+const DISCARDED: On = On::of(&["UnusedArray", "UnusedObject"]);
+/// The rules on calls besides those that `may_call` knows the names for.
+const ANY_CALL: On = On(SECURITY.0
+    | LOGGING.0
+    | NEW_THREADS.0
+    | On::of(&[
+        "ThreadYield",
+        "UseOfNotifyMethod",
+        "BooleanGetBoolean",
+        "ClassForName",
+        "ExplicitGarbageCollection",
+        "LocaleSetDefault",
+    ])
+    .0);
+const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
+const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
+const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
+/// The rules for which `check` looks at `MORE_KINDS`.
+const NEED_MORE: On = On(RETURNS.0
+    | BOOLEANS.0
+    | DECLARATIONS.0
+    | On::of(&[
+        "MultipleUnaryOperators",
+        "GStringAsMapKey",
+        "GStringExpressionWithinString",
+        "LongLiteralWithLowerCaseL",
+    ])
+    .0);
 
 /// Rules CodeNarc doesn't run on `*Test.groovy`, `*Spec.groovy` and the like, and neither
 /// does groovyfmt.
@@ -63,13 +194,17 @@ pub(super) const KINDS: &[&str] = &[
     "command_chain",
     "object_creation_expression",
     "import_declaration",
-    "annotation",
-    "return_statement",
     "expression_statement",
     "assignment_expression",
+    "array_creation_expression",
+];
+
+/// Those it looks at only for rules that are off by default (`On::needs_more`).
+pub(super) const MORE_KINDS: &[&str] = &[
+    "annotation",
+    "return_statement",
     "binary_expression",
     "unary_expression",
-    "array_creation_expression",
     "local_variable_declaration",
     "map_entry",
     "named_argument",
@@ -80,6 +215,8 @@ pub(super) const KINDS: &[&str] = &[
 /// What the rules know about the node they look at besides the node.
 pub(super) struct Cx<'t, 'c> {
     pub src: &'t str,
+    /// The rules that are on.
+    pub on: On,
     /// The scopes around it, outermost first.
     around: &'c [Scope<'t>],
     nodes: &'c [Node<'t>],
@@ -156,8 +293,7 @@ impl<'t> Scope<'t> {
 #[derive(Default)]
 struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
-    /// The name each import gives, and whether it is of every class of a package.
-    imports: OnceCell<Vec<(String, bool)>>,
+    imports_a_package: OnceCell<bool>,
     /// Where each `throw` starts, in order.
     throws: OnceCell<Vec<usize>>,
     /// The fields of each class asked about, by the class's node id.
@@ -171,8 +307,11 @@ struct File<'t> {
     parameters: RefCell<HashMap<&'t str, Vec<bool>>>,
     /// Nodes that a node before them has something to say about, by id (`Cx::mark`).
     marked: RefCell<HashSet<usize>>,
-    /// The classes with a logger so far.
-    loggers: RefCell<HashSet<usize>>,
+    /// The classes a rule has seen something in, by the rule (`Cx::first`).
+    seen: RefCell<HashSet<(usize, &'static str)>>,
+    /// Whether the file imports something of JUnit 4 or later, and an `Immutable`.
+    junit: OnceCell<bool>,
+    immutable: OnceCell<bool>,
 }
 
 impl<'t> File<'t> {
@@ -333,10 +472,40 @@ impl<'t> Cx<'t, '_> {
         all.get(next).is_some_and(|&t| t < n.end_byte())
     }
 
+    /// Whether this is the first time `rule` asks about `class`.
+    pub fn first(&self, class: Node, rule: &'static str) -> bool {
+        self.file.seen.borrow_mut().insert((class.id(), rule))
+    }
+
     /// Notes that the class around the node has a logger; whether it had one before.
     pub fn another_logger(&self) -> bool {
         let class = self.classes().next().map_or(0, |c| c.id());
-        !self.file.loggers.borrow_mut().insert(class)
+        !self
+            .file
+            .seen
+            .borrow_mut()
+            .insert((class, "MultipleLoggers"))
+    }
+
+    /// Whether an import mentions `Immutable`, of any package.
+    pub fn imports_immutable(&self) -> bool {
+        *self.file.immutable.get_or_init(|| {
+            self.nodes.iter().any(|n| {
+                n.kind() == "import_declaration" && text(*n, self.src).contains("Immutable")
+            })
+        })
+    }
+
+    /// Whether the file imports something of JUnit 4 or later.
+    pub fn uses_junit(&self) -> bool {
+        // few files do, so the names are read only where the text has it
+        *self.file.junit.get_or_init(|| {
+            self.nodes.iter().any(|n| {
+                n.kind() == "import_declaration"
+                    && text(*n, self.src).contains("junit")
+                    && import_name(*n, self.src).0.starts_with("org.junit.")
+            })
+        })
     }
 
     /// Whether the file is one CodeNarc takes for a test by its name.
@@ -414,6 +583,11 @@ impl<'t> Cx<'t, '_> {
         self.file.filters.borrow_mut().insert(closure.id());
     }
 
+    /// Whether a closure `mark_filter` was told of may be around the node.
+    pub fn in_filter(&self) -> bool {
+        !self.file.parameters.borrow().is_empty()
+    }
+
     /// Whether `name` is here the parameter of a closure `mark_filter` was told of.
     pub fn filter_parameter(&self, name: &str) -> bool {
         let all = self.file.parameters.borrow();
@@ -425,33 +599,12 @@ impl<'t> Cx<'t, '_> {
         self.imported().get(name).map(String::as_str)
     }
 
-    /// What the file's imports name, and whether each is of every class of a package.
-    fn imports(&self) -> &[(String, bool)] {
-        self.file.imports.get_or_init(|| {
-            let all = self
-                .nodes
-                .iter()
-                .filter(|n| n.kind() == "import_declaration");
-            all.map(|n| {
-                (
-                    import_name(*n, self.src).0.to_string(),
-                    import_has(*n, ".*"),
-                )
-            })
-            .collect()
-        })
-    }
-
-    /// Whether the file imports something whose name starts with `package`.
-    pub fn imports_from(&self, package: &str) -> bool {
-        self.imports()
-            .iter()
-            .any(|(name, _)| name.starts_with(package))
-    }
-
     /// Whether the file imports every class of some package.
     pub fn imports_a_package(&self) -> bool {
-        self.imports().iter().any(|(_, all)| *all)
+        *self.file.imports_a_package.get_or_init(|| {
+            let mut all = self.nodes.iter();
+            all.any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
+        })
     }
 
     /// The class each simple name means by a single-class import.
@@ -502,6 +655,22 @@ pub(super) fn members<'t>(decl: Node<'t>) -> Vec<Node<'t>> {
         let mut c = b.walk();
         b.named_children(&mut c).collect()
     })
+}
+
+/// Whether a call can be of a method that a rule on by default looks for, by the last word
+/// before its arguments: cheaper than `called`, for the many that can't.
+fn may_call(src: &str, n: Node) -> bool {
+    let Some(f) = n.child(0) else { return false };
+    let t = text(f, src);
+    let start = t
+        .bytes()
+        .rposition(|b| !b.is_ascii_alphanumeric())
+        .map_or(0, |i| i + 1);
+    let name = &t.as_bytes()[start..];
+    matches!(
+        name,
+        b"wait" | b"collectAll" | b"containsAll" | b"retainAll"
+    ) || std::str::from_utf8(name).is_ok_and(calls::filters)
 }
 
 /// A method call: what it is called on, and its name. `None` for a call without a plain name.
@@ -558,10 +727,11 @@ pub(super) fn is_static(field: Node) -> bool {
 }
 
 /// `nodes`: the nodes of the kinds in `KINDS`, in preorder; `leaves`: those that can hold a
-/// name (`unused::LEAVES`).
+/// name (`unused::LEAVES`). Of `MORE_KINDS` they can be missing if no rule needs those.
 pub(super) fn check(
     path: &Path,
     src: &str,
+    on: On,
     nodes: &[Node],
     leaves: &[Node],
     v: &mut Vec<Violation>,
@@ -573,7 +743,16 @@ pub(super) fn check(
     let mut functions: Vec<(Node, Vec<Node>)> = Vec::new();
     let mut open: Vec<(Node, Option<usize>)> = Vec::new();
     let mut parameters = Vec::new();
+    // what the rules on a class find when the walk comes to one of its methods, and where it
+    // goes: before what the rules on methods find at the same place
+    let mut classes = Vec::new();
+    let start = v.len();
     for (at, &n) in nodes.iter().enumerate() {
+        let kind = n.kind();
+        // only there for `Cx::statement`
+        if kind == "expression_statement" {
+            continue;
+        }
         while let Some(s) = around.pop_if(|s| s.node.end_byte() <= n.start_byte()) {
             if returns(s.node.kind()) {
                 open.pop();
@@ -584,28 +763,45 @@ pub(super) fn check(
         }
         let cx = Cx {
             src,
+            on,
             around: &around,
             nodes,
             at,
             path,
             file: &file,
         };
-        let kind = n.kind();
         match kind {
             "method_invocation" | "command_chain" => {
-                calls::arguments_of(&cx, n);
-                if let Some((object, name)) = called(src, n) {
+                if on.any(BOOLEANS) {
+                    calls::arguments_of(&cx, n);
+                }
+                // most calls are of no interest to the rules on by default
+                if (on.any(ANY_CALL) || may_call(src, n))
+                    && let Some((object, name)) = called(src, n)
+                {
                     concurrency::call(&cx, n, object, name, v);
-                    security::call(&cx, n, object, name, v);
-                    logging::call(n, name, v);
+                    if on.any(SECURITY) {
+                        security::call(&cx, n, object, name, v);
+                    }
+                    if on.any(LOGGING) {
+                        logging::call(n, name, v);
+                    }
                     calls::call(&cx, n, object, name, v);
                 }
             }
             "object_creation_expression" => {
-                concurrency::new(&cx, n, v);
-                security::new(&cx, n, v);
-                calls::arguments_of(&cx, n);
-                calls::new(&cx, n, v);
+                if on.any(NEW_THREADS) {
+                    concurrency::new(&cx, n, v);
+                }
+                if on.any(SECURITY) {
+                    security::new(&cx, n, v);
+                }
+                if on.any(BOOLEANS) {
+                    calls::arguments_of(&cx, n);
+                }
+                if on.any(NEW_OBJECTS) {
+                    calls::new(&cx, n, v);
+                }
             }
             "interface_declaration"
             | "trait_declaration"
@@ -614,37 +810,74 @@ pub(super) fn check(
             "class_declaration" => {
                 design::types(&cx, n, v);
                 junit::class(&cx, n, v);
-                exceptions::class(&cx, n, v);
-                concurrency::class(&cx, n, v);
-                serialization::class(&cx, n, v);
+                if on.any(EXCEPTIONS) {
+                    exceptions::class(&cx, n, v);
+                }
+                if on.any(SERIAL_CLASS) {
+                    serialization::class(&cx, n, v);
+                }
             }
             "catch_clause" => {
-                exceptions::catch(&cx, n, v);
-                logging::catch(&cx, n, v);
+                if on.any(EXCEPTIONS) {
+                    exceptions::catch(&cx, n, v);
+                }
+                if on.any(LOGGING) {
+                    logging::catch(&cx, n, v);
+                }
             }
-            "throw_statement" => exceptions::throw(&cx, n, v),
+            "throw_statement" if on.any(EXCEPTIONS) => exceptions::throw(&cx, n, v),
             "field_declaration" => {
                 concurrency::field(&cx, n, v);
-                security::field(&cx, n, v);
+                if on.any(SECURITY) {
+                    security::field(&cx, n, v);
+                }
                 serialization::field(&cx, n, v);
-                logging::field(&cx, n, v);
-                calls::declaration(&cx, n, v);
+                if on.any(LOGGING) {
+                    logging::field(&cx, n, v);
+                }
+                if on.any(DECLARATIONS) {
+                    calls::declaration(&cx, n, v);
+                }
             }
             "method_declaration" | "constructor_declaration" => {
-                concurrency::method(&cx, n, v);
-                security::method(&cx, n, v);
+                if on.any(LOCKED_METHODS) {
+                    concurrency::method(&cx, n, v);
+                }
+                if on.any(SECURITY) {
+                    security::method(&cx, n, v);
+                }
                 serialization::method(&cx, n, v);
-                design::method(&cx, n, v);
-                design::parameters(&cx, n, &mut parameters);
+                let name = name_of(src, n);
+                if name == "compareTo" {
+                    design::compare_to(&cx, n, &mut classes);
+                } else if concurrency::guarded_property(&cx, name, n)
+                    && let Some(class) = cx.classes().next()
+                    && class.kind() == "class_declaration"
+                    && cx.first(class, "InconsistentPropertyLocking")
+                {
+                    concurrency::properties(&cx, class, &mut classes);
+                }
+                if on.any(METHOD_SHAPE) {
+                    design::method(&cx, n, v);
+                }
+                if on.any(PARAMETERS) {
+                    design::parameters(&cx, n, &mut parameters);
+                }
             }
             "synchronized_statement" => concurrency::synchronized(&cx, n, v),
-            "while_statement" | "for_statement" => concurrency::busy_wait(&cx, n, v),
+            "while_statement" | "for_statement" if on.any(BUSY_WAIT) => {
+                concurrency::busy_wait(&cx, n, v)
+            }
             "if_statement" => concurrency::double_checked(&cx, n, v),
-            "import_declaration" => calls::import(&cx, n, v),
+            "import_declaration" if on.any(IMPORTS) => calls::import(&cx, n, v),
             "local_variable_declaration" => calls::declaration(&cx, n, v),
             "assignment_expression" if operator(n) == "=" => {
-                security::assignment(&cx, n, v);
-                design::assignment(&cx, n, v);
+                if on.any(SECURITY) {
+                    security::assignment(&cx, n, v);
+                }
+                if on.any(STATIC_ASSIGNMENT) {
+                    design::assignment(&cx, n, v);
+                }
                 calls::assignment(&cx, n, v);
             }
             "binary_expression" => calls::binary(&cx, n, v),
@@ -653,7 +886,7 @@ pub(super) fn check(
             "map_entry" | "named_argument" => calls::entry(n, v),
             "number_literal" => calls::number(&cx, n, v),
             "string_literal" => calls::string(&cx, n, v),
-            "return_statement" => {
+            "return_statement" if on.any(RETURNS) => {
                 if let Some((f, at)) = open.last_mut() {
                     let at = *at.get_or_insert_with(|| {
                         functions.push((*f, Vec::new()));
@@ -664,10 +897,12 @@ pub(super) fn check(
             }
             _ => {}
         }
-        if matches!(
-            kind,
-            "if_statement" | "while_statement" | "do_while_statement" | "for_statement"
-        ) {
+        if on.any(DISCARDED)
+            && matches!(
+                kind,
+                "if_statement" | "while_statement" | "do_while_statement" | "for_statement"
+            )
+        {
             calls::bodies(&cx, n);
         }
         if opens_scope(kind) {
@@ -682,17 +917,23 @@ pub(super) fn check(
     }
     let cx = Cx {
         src,
+        on,
         around: &[],
         nodes,
         at: 0,
         path,
         file: &file,
     };
+    v.splice(start..start, classes);
     for (f, returned) in &functions {
         design::returns(&cx, *f, returned, v);
     }
-    calls::obsolete(&cx, leaves, v);
-    design::unused_parameters(src, &parameters, leaves, v);
+    if on.any(OBSOLETE) {
+        calls::obsolete(&cx, leaves, v);
+    }
+    if on.any(PARAMETERS) {
+        design::unused_parameters(src, &parameters, leaves, v);
+    }
 }
 
 #[cfg(test)]
@@ -715,6 +956,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_rule_on_alone_reports_what_it_does_among_all() {
+        // what is left out for the rules that are off must be what no rule that is on needs
+        let sources: Vec<&str> = crate::lint::RULES
+            .iter()
+            .flat_map(|r| [r.bad, r.good])
+            .collect();
+        let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
+            let mut cx = crate::lint::Context::new(|_| None);
+            cx.themes = on;
+            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|v| v.rule == rule)
+                .map(|v| (v.line, v.col, v.message))
+                .collect()
+        };
+        for rule in PARTS.iter().copied().flatten() {
+            let alone = On::new(|r| r.name == rule.name);
+            for src in &sources {
+                assert_eq!(
+                    found(src, alone, rule.name),
+                    found(src, On::ALL, rule.name),
+                    "{} in {src}",
+                    rule.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn themed_rules_are_linear_in_file_size() {
         // each scope reads the stack around it, and each class its members
         let run = |n: usize| {
@@ -732,7 +1003,7 @@ pub(super) mod tests {
             let tree = crate::parse(src);
             let (mut nodes, mut leaves) = (Vec::new(), Vec::new());
             crate::preorder(tree.root_node(), |n| {
-                if KINDS.contains(&n.kind()) {
+                if KINDS.contains(&n.kind()) || MORE_KINDS.contains(&n.kind()) {
                     nodes.push(n);
                 }
                 if crate::lint::unused::LEAVES.contains(&n.kind()) {
@@ -741,7 +1012,7 @@ pub(super) mod tests {
                 true
             });
             let mut v = Vec::new();
-            check(Path::new("A.groovy"), src, &nodes, &leaves, &mut v);
+            check(Path::new("A.groovy"), src, On::ALL, &nodes, &leaves, &mut v);
             std::hint::black_box(v);
         };
         // each `||` of a chain is a node inside the one before, up to `lint::MAX_DEPTH`

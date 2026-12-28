@@ -8,7 +8,8 @@
 
 use super::ast::{annotations, has_modifier, params, unparen};
 use super::themes::{
-    Cx, arguments, block_statements, called, is_static, members, name_of, named_types, type_name,
+    Cx, OBJECT_FIELDS, arguments, block_statements, called, is_static, members, name_of,
+    named_types, type_name,
 };
 use super::{Rule, Violation, at};
 use crate::text;
@@ -404,6 +405,9 @@ fn escapes(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 /// The rules on a field's type.
 pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    if !is_static(n) && !cx.on.any(OBJECT_FIELDS) {
+        return;
+    }
     let t = n.child_by_field_name("type");
     if t.is_some_and(|t| t.kind() == "array_type") && has_modifier(n, "volatile") {
         v.push(at(
@@ -620,10 +624,22 @@ pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether a method is a getter or setter with a lock of its own; only a class with one has
+/// something for `properties` to report.
+pub(super) fn guarded_property(cx: &Cx, name: &str, m: Node) -> bool {
+    ["get", "is", "set"].iter().any(|p| {
+        name.strip_prefix(p)
+            .is_some_and(|p| p.starts_with(char::is_uppercase))
+    }) && (has_modifier(m, "synchronized")
+        || annotations(cx.src, m)
+            .iter()
+            .any(|a| matches!(*a, "Synchronized" | "WithReadLock" | "WithWriteLock")))
+}
+
 /// InconsistentPropertyLocking and InconsistentPropertySynchronization. For the second,
 /// CodeNarc looks only at properties, not at a private field with a getter and a setter;
 /// groovyfmt looks at both, as CodeNarc does for the first.
-pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     /// How a getter or setter guards its access.
     struct Access<'t> {
         at: Node<'t>,

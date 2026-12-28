@@ -25,9 +25,9 @@ pub(super) const RULES: &[Rule] = &[
 /// also reports a class that extends another, which may be a JUnit 3 TestCase, one marked
 /// `@Ignore`, and a method marked `@RepeatedTest` or the like.
 pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if !named_types(cx.src, n, "superclass").is_empty()
+    if !cx.uses_junit()
+        || !named_types(cx.src, n, "superclass").is_empty()
         || !annotations(cx.src, n).is_empty()
-        || !cx.imports_from("org.junit.")
     {
         return;
     }
@@ -70,6 +70,7 @@ mod tests {
             found(&format!("import static org.junit.Assert.*\n{class}")),
             [4, 5]
         );
+        assert_eq!(found(&format!("import org . junit.Test\n{class}")), [4, 5]);
         // no JUnit 4 or later, a class that may be a TestCase, and one that is turned off
         assert_eq!(found(class), []);
         assert_eq!(found(&format!("import junit.framework.*\n{class}")), []);

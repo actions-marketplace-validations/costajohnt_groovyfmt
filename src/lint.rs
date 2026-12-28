@@ -248,13 +248,16 @@ pub fn run(
     let compile = cfg.gradle_compile_replacement.as_deref();
     // only the Spock rules ask about the project's classes, which take a scan of it to know,
     // and UnusedSuppression, which judges a suppression of a rule that is off too
-    let spock = cfg.rule_enabled("UnusedSuppression")
-        || spock::RULES.iter().any(|r| cfg.rule_enabled(r.name));
-    let cx = if spock {
+    let all = cfg.rule_enabled("UnusedSuppression");
+    let spock = all || spock::RULES.iter().any(|r| cfg.rule_enabled(r.name));
+    let mut cx = if spock {
         projects.spec_base(real)
     } else {
         projects.gradle_context()
     };
+    if !all {
+        cx.themes = themes::On::new(|r| cfg.on(r));
+    }
     let mut vs = lint_opt_in(path, src, compile, &cx)?;
     vs.retain(|v| cfg.rule_enabled(v.rule));
     projects.filter(real, src, &mut vs);
@@ -300,9 +303,13 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
     let mut by_module: [Vec<Node>; 7] = Default::default();
+    let more = base.themes.needs_more();
     for (i, (&n, &(kind, m))) in nodes.iter().zip(&about).enumerate() {
         if m == 0 {
             continue;
+        }
+        if m & MORE != 0 && more {
+            by_module[THEMED].push(n);
         }
         for (j, list) in by_module.iter_mut().enumerate() {
             if m & (1 << j) != 0 {
@@ -337,7 +344,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(src, &unused_nodes, &name_leaves, &dynamic, &mut v);
     imports::check(path, src, &import_nodes, &mut v);
-    themes::check(path, src, &themed, &name_leaves, &mut v);
+    themes::check(path, src, base.themes, &themed, &name_leaves, &mut v);
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
@@ -383,10 +390,13 @@ type Kind = (&'static str, u16);
 /// The bit of the kinds `general::node` looks at, and of comments.
 const GENERAL: u16 = 1 << 7;
 const COMMENT: u16 = 1 << 8;
+/// The bit of `themes::MORE_KINDS`, which go in the list of the themed rules too.
+const MORE: u16 = 1 << 9;
+const THEMED: usize = 6;
 
 /// By node kind id: the kind's name, and a bit for each list in [basic, unused, imports,
 /// unused's name leaves, unused's dynamic member access, suppressions, the themed rules] whose
-/// kinds include it, then `GENERAL` and `COMMENT`. Looking the name up here costs one call into
+/// kinds include it, then `GENERAL`, `COMMENT` and `MORE`. Looking the name up here costs one call into
 /// tree-sitter per node instead of two, and each module sees only its own nodes: a pass over
 /// every node per module cost 25% of `--lint`.
 fn kinds() -> &'static [Kind] {
@@ -416,7 +426,12 @@ fn kinds() -> &'static [Kind] {
                     .fold(0, |m, (i, _)| m | 1 << i);
                 let general = if general::looks_at(kind) { GENERAL } else { 0 };
                 let comment = if kind.contains("comment") { COMMENT } else { 0 };
-                (kind, bits | general | comment)
+                let more = if named && themes::MORE_KINDS.contains(&kind) {
+                    MORE
+                } else {
+                    0
+                };
+                (kind, bits | general | comment | more)
             })
             .collect()
     })

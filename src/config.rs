@@ -24,7 +24,7 @@
 //! ```
 
 use crate::format::Style;
-use crate::lint::{self, FailOn, PRESETS, RULES, Severity};
+use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -90,6 +90,14 @@ impl Config {
         self.severity(rule).is_some()
     }
 
+    /// `rule_enabled` for a rule of the table, without a search for it.
+    pub(crate) fn on(&self, rule: &Rule) -> bool {
+        match self.rules.get(rule.name) {
+            Some(set) => set.is_some(),
+            None => self.preset_with(rule).is_some(),
+        }
+    }
+
     /// The severity of `rule`'s violations; `None` when it is off.
     pub fn severity(&self, rule: &str) -> Option<Severity> {
         self.rules
@@ -100,7 +108,10 @@ impl Config {
 
     /// The first preset in play that holds `rule`.
     fn preset_of(&self, rule: &str) -> Option<&str> {
-        let rule = RULES.iter().find(|r| r.name == rule)?;
+        self.preset_with(RULES.iter().find(|r| r.name == rule)?)
+    }
+
+    fn preset_with(&self, rule: &Rule) -> Option<&str> {
         match &self.extends {
             None => rule.default.then_some("recommended"),
             Some(ps) => ps

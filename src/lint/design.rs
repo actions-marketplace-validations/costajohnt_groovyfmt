@@ -6,7 +6,7 @@
 //! otherwise the function's comment says so.
 
 use super::ast::{annotations, has_modifier, params, unparen};
-use super::themes::{Cx, members, name_of, named_types, type_name};
+use super::themes::{CLASS_SHAPE, CONFUSING_NAMES, Cx, members, name_of, named_types, type_name};
 use super::unused::{index, uses};
 use super::{Rule, Violation, at};
 use crate::text;
@@ -159,7 +159,49 @@ pub(super) fn types(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         return;
     };
     immutable(cx, n, v);
-    confusing_names(src, n, v);
+    if cx.on.any(CONFUSING_NAMES) {
+        confusing_names(src, n, v);
+    }
+    if cx.on.any(CLASS_SHAPE) {
+        shape(cx, n, id, v);
+    }
+}
+
+/// CompareToWithoutComparable, on a method: the first `int compareTo(x)` of a class.
+pub(super) fn compare_to(cx: &Cx, m: Node, v: &mut Vec<Violation>) {
+    let src = cx.src;
+    let Some(class) = cx.class().filter(|c| c.kind() == "class_declaration") else {
+        return;
+    };
+    if params(m).len() != 1
+        || m.child_by_field_name("return_type")
+            .is_none_or(|t| text(t, src) != "int")
+    {
+        return;
+    }
+    // a parent the file names may be a Comparable itself, which CodeNarc doesn't allow for
+    let alone = ["superclass", "super_interfaces"]
+        .iter()
+        .all(|c| named_types(src, class, c).is_empty());
+    if alone
+        && !annotations(src, class).contains(&"Sortable")
+        && cx.first(class, "CompareToWithoutComparable")
+    {
+        v.push(at(
+            m.child_by_field_name("name").unwrap_or(m),
+            "CompareToWithoutComparable",
+            format!(
+                "Nothing calls this unless {} implements Comparable",
+                name_of(src, class)
+            ),
+        ));
+    }
+}
+
+/// The rules on a type's name, parents and body: InterfaceNameSameAsSuperInterface,
+/// ClassNameSameAsSuperclass, CloneableWithoutClone and EmptyClass.
+fn shape(cx: &Cx, n: Node, id: Node, v: &mut Vec<Violation>) {
+    let src = cx.src;
     let name = text(id, src);
     let interface = n.kind() == "interface_declaration";
     let clause = if interface {
@@ -216,23 +258,6 @@ pub(super) fn types(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             format!("{name} has nothing in it; remove it, or finish it"),
         ));
     }
-    // a parent the file names may be a Comparable itself, which CodeNarc doesn't allow for
-    if alone
-        && !marks.contains(&"Sortable")
-        && let Some(m) = members(n).into_iter().find(|m| {
-            m.kind() == "method_declaration"
-                && name_of(src, *m) == "compareTo"
-                && params(*m).len() == 1
-                && m.child_by_field_name("return_type")
-                    .is_some_and(|t| text(t, src) == "int")
-        })
-    {
-        v.push(at(
-            m.child_by_field_name("name").unwrap_or(m),
-            "CompareToWithoutComparable",
-            format!("Nothing calls this unless {name} implements Comparable"),
-        ));
-    }
 }
 
 /// GroovyLangImmutable. An `@Immutable` that any star import, or an import of the name,
@@ -243,6 +268,10 @@ fn immutable(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         let Some(name) = a.child_by_field_name("name").map(|x| text(x, cx.src)) else {
             continue;
         };
+        // under its own name, or one an import gives it
+        if name.rsplit('.').next() != Some("Immutable") && !cx.imports_immutable() {
+            continue;
+        }
         let old = match cx.imported_as(name) {
             Some(full) => full == "groovy.lang.Immutable",
             None => {
