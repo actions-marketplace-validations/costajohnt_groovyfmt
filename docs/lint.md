@@ -320,6 +320,17 @@ A file that fails a check is left as it was and listed as `path not fixed: <why>
 
 `--lint --fix --diff` prints the fixes as a diff and writes nothing ([command line](usage.md#diffs)).
 
+### Choosing what to fix
+
+`--fix=RULE,...` fixes only the rules named, and `--fix=-RULE,...`, with a `-` before each, everything but them. The rest is reported as usual.
+
+```console
+$ groovyfmt --lint --fix=UnusedImport,DuplicateImport
+$ groovyfmt --lint --fix=-GradleSpaceAssignment
+```
+
+The rules go after `=`, since a separate word would be a path. A name that isn't a rule is an error, and so is a rule to fix that has no fix. Naming a rule doesn't turn it on: one that is off in a file's config is neither fixed nor reported there.
+
 ## Suppressing reports
 
 A comment can turn rules off for part of a file. Without a rule list it covers every rule. Rule names are separated by commas or spaces, and `//` and `/* */` comments both work.

@@ -5131,3 +5131,75 @@ fn presets_choose_the_rules_and_rules_says_so() {
         stderr(&o)
     );
 }
+
+#[test]
+fn fix_takes_the_rules_to_fix_or_to_leave() {
+    const SRC: &str = "import a.b.Unused\nimport a.b.C\nimport a.b.C\ndef a = 1;\nC c\n";
+    let fix = |args: &[&str]| {
+        let d = Dir::new("fix-rules");
+        d.write("A.groovy", SRC);
+        let o = run(&d.0, &[&["--lint"], args, &["A.groovy"]].concat(), None);
+        // what is left is still reported, and running it again changes nothing
+        let fixed = d.read("A.groovy");
+        run(&d.0, &[&["--lint"], args, &["A.groovy"]].concat(), None);
+        assert_eq!(d.read("A.groovy"), fixed, "{args:?}");
+        (fixed, o.status.code(), stdout(&o).lines().count())
+    };
+    let no_semi = SRC.replace(';', "");
+    let one_c = SRC.replacen("import a.b.C\n", "", 1);
+    let all = "import a.b.C\ndef a = 1\nC c\n".to_string();
+    assert_eq!(fix(&["--fix"]), (all.clone(), Some(0), 0));
+    assert_eq!(
+        fix(&["--fix=UnnecessarySemicolon"]),
+        (no_semi.clone(), Some(1), 2)
+    );
+    assert_eq!(
+        fix(&["--fix=UnnecessarySemicolon, UnusedImport,DuplicateImport"]),
+        (all, Some(0), 0)
+    );
+    assert_eq!(
+        fix(&["--fix=-UnusedImport,-DuplicateImport"]),
+        (no_semi.clone(), Some(1), 2)
+    );
+    // given twice, the lists add up; a rule with no fix may be left out of the fixing
+    assert_eq!(
+        fix(&[
+            "--fix=-UnusedImport",
+            "--fix=-UnnecessarySemicolon,-DeadCode"
+        ]),
+        (one_c, Some(1), 2)
+    );
+
+    let d = Dir::new("fix-rules-bad");
+    d.write("A.groovy", SRC);
+    d.write(".groovyfmt.toml", "[lint]\nUnnecessarySemicolon = false\n");
+    for (arg, msg) in [
+        (
+            "--fix=UnusedImports",
+            "--fix: unknown rule `UnusedImports` (did you mean `UnusedImport`?)",
+        ),
+        ("--fix=-unusedimport", "did you mean `UnusedImport`?"),
+        ("--fix=false", "unknown rule `false` (--rules lists them)"),
+        ("--fix=", "unknown rule ``"),
+        ("--fix=UnusedImport,", "unknown rule ``"),
+        ("--fix=DeadCode", "--fix: DeadCode has no automatic fix"),
+        ("--fix=UnusedImport,-DuplicateImport", "not both"),
+    ] {
+        let o = run(&d.0, &["--lint", arg], None);
+        assert_eq!(o.status.code(), Some(2), "{arg}");
+        assert!(stderr(&o).contains(msg), "{arg}: {}", stderr(&o));
+        assert_eq!(d.read("A.groovy"), SRC, "{arg}");
+    }
+    // naming a rule doesn't turn it on
+    let o = run(&d.0, &["--lint", "--fix=UnnecessarySemicolon"], None);
+    assert_eq!(d.read("A.groovy"), SRC);
+    assert!(
+        stderr(&o).starts_with("fixed 0 violations"),
+        "{}",
+        stderr(&o)
+    );
+    // --fix still takes no separate word: that is a path
+    let o = run(&d.0, &["--lint", "--fix", "UnusedImport"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(d.read("A.groovy"), SRC);
+}
