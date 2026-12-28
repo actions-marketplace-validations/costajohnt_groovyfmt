@@ -64,6 +64,7 @@ pub(super) const KINDS: &[&str] = &[
     "import_declaration",
     "annotation",
     "return_statement",
+    "expression_statement",
     "assignment_expression",
     "binary_expression",
     "unary_expression",
@@ -78,23 +79,137 @@ pub(super) const KINDS: &[&str] = &[
 /// What the rules know about the node they look at besides the node.
 pub(super) struct Cx<'t, 'c> {
     pub src: &'t str,
-    /// The nodes around it that open a scope (`opens_scope`), outermost first.
-    pub around: &'c [Node<'t>],
+    /// The scopes around it, outermost first.
+    around: &'c [Scope<'t>],
     nodes: &'c [Node<'t>],
+    /// Where the node is in `nodes`.
+    at: usize,
     path: &'c Path,
     file: &'c File<'t>,
+}
+
+/// A node that opens a scope (`opens_scope`), with what the rules ask of the scopes around
+/// it. Each is worked out from the scope around it, so that no rule goes over the stack for
+/// every node.
+#[derive(Clone, Copy)]
+struct Scope<'t> {
+    node: Node<'t>,
+    /// The innermost class, an anonymous one included: its place on the stack.
+    class: Option<usize>,
+    /// The innermost declaration.
+    declaration: Option<Node<'t>>,
+    /// The closure, lambda, method or class whose code this runs with.
+    frame: Option<Node<'t>>,
+    /// Whether that code is here in a `synchronized` block, and in a loop.
+    locked: bool,
+    looped: bool,
+    /// Whether this is in a constructor of the innermost class.
+    constructor: bool,
+    annotation: bool,
+}
+
+impl<'t> Scope<'t> {
+    fn new(src: &str, node: Node<'t>, stack: &[Scope<'t>]) -> Scope<'t> {
+        let kind = node.kind();
+        let mut s = stack.last().copied().unwrap_or(Scope {
+            node,
+            class: None,
+            declaration: None,
+            frame: None,
+            locked: false,
+            looped: false,
+            constructor: false,
+            annotation: false,
+        });
+        s.node = node;
+        let anonymous =
+            kind == "object_creation_expression" && node.child_by_field_name("body").is_some();
+        if is_function(kind) && !s.constructor {
+            s.constructor = s.class.is_some_and(|c| {
+                is_type(stack[c].node.kind()) && name_of(src, stack[c].node) == name_of(src, node)
+            });
+        }
+        if is_type(kind) || anonymous {
+            s.class = Some(stack.len());
+            s.constructor = false;
+        }
+        if is_type(kind) || is_function(kind) {
+            s.declaration = Some(node);
+        }
+        if is_type(kind) || returns(kind) {
+            s.frame = Some(node);
+            s.locked = false;
+            s.looped = false;
+        }
+        s.locked |= kind == "synchronized_statement";
+        s.looped |= matches!(
+            kind,
+            "while_statement" | "do_while_statement" | "for_statement"
+        );
+        s.annotation |= kind == "annotation";
+        s
+    }
 }
 
 /// What the rules look up more than once in a file, worked out the first time.
 #[derive(Default)]
 struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
+    imports_a_package: OnceCell<bool>,
+    /// Where each `throw` starts, in order.
+    throws: OnceCell<Vec<usize>>,
     /// The fields of each class asked about, by the class's node id.
     fields: RefCell<HashMap<usize, HashMap<&'t str, Node<'t>>>>,
     /// The parameters and variables of each method asked about, by its node id.
     locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
     /// The closures seen so far that a filtering method such as `findAll` calls.
     filters: RefCell<HashSet<usize>>,
+    /// For each parameter of the closures around the node, from the first one in `filters`
+    /// on, whether its closure is in `filters`; the innermost closure's last.
+    parameters: RefCell<HashMap<&'t str, Vec<bool>>>,
+    /// Nodes that a node before them has something to say about, by id (`Cx::mark`).
+    marked: RefCell<HashSet<usize>>,
+    /// The classes with a logger so far.
+    loggers: RefCell<HashSet<usize>>,
+}
+
+impl<'t> File<'t> {
+    /// Notes the parameters of a closure that the walk goes into.
+    fn enter(&self, src: &'t str, closure: Node<'t>) {
+        let filters = self.filters.borrow();
+        if filters.is_empty() {
+            return;
+        }
+        let filter = filters.contains(&closure.id());
+        let mut all = self.parameters.borrow_mut();
+        for name in closure_parameters(src, closure) {
+            all.entry(name).or_default().push(filter);
+        }
+    }
+
+    /// Drops the parameters of a closure that the walk has left.
+    fn leave(&self, src: &'t str, closure: Node<'t>) {
+        let mut all = self.parameters.borrow_mut();
+        if all.is_empty() {
+            return;
+        }
+        for name in closure_parameters(src, closure) {
+            if let Some(ps) = all.get_mut(name) {
+                ps.pop();
+            }
+        }
+    }
+}
+
+/// The names of a closure's parameters, `it` when it lists none.
+fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
+    let mut c = closure.walk();
+    let list = closure
+        .named_children(&mut c)
+        .find(|k| k.kind() == "closure_parameters");
+    let Some(ps) = list else { return vec!["it"] };
+    let mut c = ps.walk();
+    ps.named_children(&mut c).map(|p| name_of(src, p)).collect()
 }
 
 fn is_type(kind: &str) -> bool {
@@ -137,16 +252,89 @@ fn returns(kind: &str) -> bool {
 impl<'t> Cx<'t, '_> {
     /// The innermost type declaration around the node, unless an anonymous class is closer.
     pub fn class(&self) -> Option<Node<'t>> {
-        self.around
-            .iter()
-            .rev()
-            .find(|n| {
-                is_type(n.kind())
-                    || (n.kind() == "object_creation_expression"
-                        && n.child_by_field_name("body").is_some())
-            })
+        self.classes().next().filter(|n| is_type(n.kind()))
+    }
+
+    /// The classes around the node, anonymous ones included, innermost first.
+    pub fn classes(&self) -> impl Iterator<Item = Node<'t>> + '_ {
+        let of = |i: usize| self.around[..i].last().and_then(|s| s.class);
+        std::iter::successors(of(self.around.len()), move |&c| of(c)).map(|c| self.around[c].node)
+    }
+
+    /// Whether any scope is around the node.
+    pub fn nested(&self) -> bool {
+        !self.around.is_empty()
+    }
+
+    /// The innermost type, method or constructor declaration around the node.
+    pub fn declaration(&self) -> Option<Node<'t>> {
+        self.around.last()?.declaration
+    }
+
+    /// The closure, lambda, method or class that the node runs with.
+    pub fn frame(&self) -> Option<Node<'t>> {
+        self.around.last()?.frame
+    }
+
+    /// Whether the node is in a `synchronized` block of its frame.
+    pub fn locked(&self) -> bool {
+        self.around.last().is_some_and(|s| s.locked)
+    }
+
+    /// Whether the node is in a loop of its frame.
+    pub fn looped(&self) -> bool {
+        self.around.last().is_some_and(|s| s.looped)
+    }
+
+    /// Whether the node is in a constructor of the class it is in.
+    pub fn in_constructor(&self) -> bool {
+        self.around.last().is_some_and(|s| s.constructor)
+    }
+
+    /// Whether the node is in an annotation.
+    pub fn in_annotation(&self) -> bool {
+        self.around.last().is_some_and(|s| s.annotation)
+    }
+
+    /// The statement that `n`, the node looked at, is all of.
+    pub fn statement(&self, n: Node) -> Option<Node<'t>> {
+        let s = *self.nodes[..self.at].last()?;
+        (s.kind() == "expression_statement"
+            && s.start_byte() == n.start_byte()
+            && matches!(self.src[n.end_byte()..s.end_byte()].trim(), "" | ";"))
+        .then_some(s)
+    }
+
+    /// The first of `nodes` after the one looked at that starts at `from` or later.
+    pub fn node_after(&self, from: usize) -> Option<Node<'t>> {
+        let rest = &self.nodes[self.at + 1..];
+        rest.get(rest.partition_point(|n| n.start_byte() < from))
             .copied()
-            .filter(|n| is_type(n.kind()))
+    }
+
+    /// Leaves a mark on a node that comes later.
+    pub fn mark(&self, n: Node) {
+        self.file.marked.borrow_mut().insert(n.id());
+    }
+
+    pub fn is_marked(&self, n: Node) -> bool {
+        self.file.marked.borrow().contains(&n.id())
+    }
+
+    /// Whether `n` has a `throw` in it.
+    pub fn throws(&self, n: Node) -> bool {
+        let all = self.file.throws.get_or_init(|| {
+            let throws = self.nodes.iter().filter(|n| n.kind() == "throw_statement");
+            throws.map(|n| n.start_byte()).collect()
+        });
+        let next = all.partition_point(|&t| t < n.start_byte());
+        all.get(next).is_some_and(|&t| t < n.end_byte())
+    }
+
+    /// Notes that the class around the node has a logger; whether it had one before.
+    pub fn another_logger(&self) -> bool {
+        let class = self.classes().next().map_or(0, |c| c.id());
+        !self.file.loggers.borrow_mut().insert(class)
     }
 
     /// Whether the file is one CodeNarc takes for a test by its name.
@@ -162,56 +350,36 @@ impl<'t> Cx<'t, '_> {
             })
     }
 
-    /// The scopes around the node that run with it: up to the closure, lambda, method or
-    /// class it is in, that one included, innermost first.
-    pub fn frame(&self) -> impl Iterator<Item = Node<'t>> + '_ {
-        let mut done = false;
-        self.around.iter().rev().copied().take_while(move |n| {
-            let go = !done;
-            done |= is_type(n.kind())
-                || is_function(n.kind())
-                || matches!(n.kind(), "closure" | "lambda_expression");
-            go
-        })
-    }
-
     /// Whether `t`, a type as written, is the JDK class `package.name`: by its full name, or
     /// by its simple name when the file doesn't import another class of that name.
     pub fn is_jdk(&self, t: &str, package: &str, name: &str) -> bool {
-        match t.rsplit_once('.') {
-            Some((p, n)) => n == name && p == package,
-            None => {
-                t == name
-                    && self
-                        .imported()
-                        .get(name)
-                        .is_none_or(|full| full.rsplit_once('.').is_some_and(|(p, _)| p == package))
-            }
+        if t == name {
+            let other = self.imported().get(name);
+            return other
+                .is_none_or(|full| full.rsplit_once('.').is_some_and(|(p, _)| p == package));
         }
+        // `t` can be a long expression, so no search in it
+        t.strip_suffix(name).and_then(|p| p.strip_suffix('.')) == Some(package)
     }
 
     /// The declaration of the field or property `name` that the name means where the node
     /// is, if no local hides it: of the class it is in, or of one around that.
     pub fn field(&self, name: &str) -> Option<Node<'t>> {
         let mut all = self.file.fields.borrow_mut();
-        self.around
-            .iter()
-            .rev()
-            .filter(|n| is_type(n.kind()) || n.kind() == "object_creation_expression")
-            .find_map(|class| {
-                let fields = all.entry(class.id()).or_insert_with(|| {
-                    members(*class)
-                        .into_iter()
-                        .filter(|m| m.kind() == "field_declaration")
-                        .flat_map(|m| {
-                            super::unused::declarators(self.src, m)
-                                .into_iter()
-                                .map(move |(name, _)| (name, m))
-                        })
-                        .collect()
-                });
-                fields.get(name).copied()
-            })
+        self.classes().find_map(|class| {
+            let fields = all.entry(class.id()).or_insert_with(|| {
+                members(class)
+                    .into_iter()
+                    .filter(|m| m.kind() == "field_declaration")
+                    .flat_map(|m| {
+                        super::unused::declarators(self.src, m)
+                            .into_iter()
+                            .map(move |(name, _)| (name, m))
+                    })
+                    .collect()
+            });
+            fields.get(name).copied()
+        })
     }
 
     /// Whether `method` has a parameter or variable `name` anywhere in it.
@@ -228,6 +396,8 @@ impl<'t> Cx<'t, '_> {
                     "formal_parameter" | "closure_parameter" => {
                         names.insert(name_of(self.src, x));
                     }
+                    // has its own
+                    "method_declaration" if x != method => return false,
                     _ => {}
                 }
                 true
@@ -244,27 +414,8 @@ impl<'t> Cx<'t, '_> {
 
     /// Whether `name` is here the parameter of a closure `mark_filter` was told of.
     pub fn filter_parameter(&self, name: &str) -> bool {
-        let filters = self.file.filters.borrow();
-        if filters.is_empty() {
-            return false;
-        }
-        let owner = self.around.iter().rev().find(|a| {
-            a.kind() == "closure" && {
-                let mut c = a.walk();
-                let params = a
-                    .named_children(&mut c)
-                    .find(|k| k.kind() == "closure_parameters");
-                match params {
-                    None => name == "it",
-                    Some(ps) => {
-                        let mut c = ps.walk();
-                        ps.named_children(&mut c)
-                            .any(|p| name_of(self.src, p) == name)
-                    }
-                }
-            }
-        });
-        owner.is_some_and(|c| filters.contains(&c.id()))
+        let all = self.file.parameters.borrow();
+        all.get(name).is_some_and(|ps| ps.last() == Some(&true))
     }
 
     /// The full name of the class the file imports as `name`.
@@ -274,9 +425,10 @@ impl<'t> Cx<'t, '_> {
 
     /// Whether the file imports every class of some package.
     pub fn imports_a_package(&self) -> bool {
-        self.nodes
-            .iter()
-            .any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
+        *self.file.imports_a_package.get_or_init(|| {
+            let mut all = self.nodes.iter();
+            all.any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
+        })
     }
 
     /// The class each simple name means by a single-class import.
@@ -392,31 +544,33 @@ pub(super) fn check(
     v: &mut Vec<Violation>,
 ) {
     let file = File::default();
-    let mut around: Vec<Node> = Vec::new();
+    let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
     // them (if it is there yet) each method or closure around the node is
     let mut functions: Vec<(Node, Vec<Node>)> = Vec::new();
     let mut open: Vec<(Node, Option<usize>)> = Vec::new();
     let mut parameters = Vec::new();
-    for &n in nodes {
-        while around
-            .last()
-            .is_some_and(|a| a.end_byte() <= n.start_byte())
-        {
-            if around.pop().is_some_and(|a| returns(a.kind())) {
+    for (at, &n) in nodes.iter().enumerate() {
+        while let Some(s) = around.pop_if(|s| s.node.end_byte() <= n.start_byte()) {
+            if returns(s.node.kind()) {
                 open.pop();
+            }
+            if s.node.kind() == "closure" {
+                file.leave(src, s.node);
             }
         }
         let cx = Cx {
             src,
             around: &around,
             nodes,
+            at,
             path,
             file: &file,
         };
         let kind = n.kind();
         match kind {
             "method_invocation" | "command_chain" => {
+                calls::arguments_of(&cx, n);
                 if let Some((object, name)) = called(src, n) {
                     concurrency::call(&cx, n, object, name, v);
                     security::call(&cx, n, object, name, v);
@@ -427,6 +581,7 @@ pub(super) fn check(
             "object_creation_expression" => {
                 concurrency::new(&cx, n, v);
                 security::new(&cx, n, v);
+                calls::arguments_of(&cx, n);
                 calls::new(&cx, n, v);
             }
             "interface_declaration"
@@ -468,8 +623,8 @@ pub(super) fn check(
                 design::assignment(&cx, n, v);
                 calls::assignment(&cx, n, v);
             }
-            "binary_expression" => calls::binary(n, v),
-            "unary_expression" => calls::unary(n, v),
+            "binary_expression" => calls::binary(&cx, n, v),
+            "unary_expression" => calls::unary(&cx, n, v),
             "array_creation_expression" => calls::array(&cx, n, v),
             "map_entry" | "named_argument" => calls::entry(n, v),
             "number_literal" => calls::number(&cx, n, v),
@@ -485,8 +640,17 @@ pub(super) fn check(
             }
             _ => {}
         }
+        if matches!(
+            kind,
+            "if_statement" | "while_statement" | "do_while_statement" | "for_statement"
+        ) {
+            calls::bodies(&cx, n);
+        }
         if opens_scope(kind) {
-            around.push(n);
+            around.push(Scope::new(src, n, &around));
+            if kind == "closure" {
+                file.enter(src, n);
+            }
             if returns(kind) {
                 open.push((n, None));
             }
@@ -496,6 +660,7 @@ pub(super) fn check(
         src,
         around: &[],
         nodes,
+        at: 0,
         path,
         file: &file,
     };
@@ -534,5 +699,49 @@ pub(super) mod tests {
             std::hint::black_box(crate::lint::lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("members of a class", run, 250, 16_000, 4, 8);
+    }
+
+    #[test]
+    fn themed_rules_are_linear_in_one_expression_or_block() {
+        // these rules alone: others climb from each operand of a chain
+        let lint = |src: &str| {
+            let tree = crate::parse(src);
+            let (mut nodes, mut leaves) = (Vec::new(), Vec::new());
+            crate::preorder(tree.root_node(), |n| {
+                if KINDS.contains(&n.kind()) {
+                    nodes.push(n);
+                }
+                if crate::lint::unused::LEAVES.contains(&n.kind()) {
+                    leaves.push(n);
+                }
+                true
+            });
+            let mut v = Vec::new();
+            check(Path::new("A.groovy"), src, &nodes, &leaves, &mut v);
+            std::hint::black_box(v);
+        };
+        // each `||` of a chain is a node inside the one before, up to `lint::MAX_DEPTH`
+        let chain = |n: usize| lint(&format!("x = a{}\n", " || 1".repeat(n)));
+        crate::scaling::assert_scales_up_to("a chain of ||", chain, 250, 4_800, 4, 8);
+        // the same as a statement, which is a row of a Spock table
+        let row = |n: usize| lint(&format!("a{}\nb\n", " || 1".repeat(n)));
+        crate::scaling::assert_scales_up_to("a row of ||", row, 250, 4_800, 4, 8);
+        let closures = |n: usize| {
+            let (open, close) = (
+                "a { synchronized (b) { c = d(this)\n".repeat(n),
+                "} }".repeat(n),
+            );
+            lint(&format!("class A {{\nA() {{\n{open}{close}\n}}\n}}\n"));
+        };
+        crate::scaling::assert_scales_up_to("closures in closures", closures, 50, 800, 4, 8);
+        let arrays = |n: usize| lint(&format!("def f() {{\n{}}}\n", "  new int[1]\n".repeat(n)));
+        crate::scaling::assert_scales_up_to("arrays in a block", arrays, 250, 16_000, 4, 8);
+        let signs = |n: usize| lint(&format!("f({}1)\n", "- -1, ".repeat(n)));
+        crate::scaling::assert_scales_up_to("signs in a call", signs, 250, 16_000, 4, 8);
+        let loggers = |n: usize| {
+            let f = "  private static final Logger a = LoggerFactory.getLogger(A)\n";
+            lint(&format!("class A {{\n{}}}\n", f.repeat(n)));
+        };
+        crate::scaling::assert_scales_up_to("loggers in a class", loggers, 250, 16_000, 4, 8);
     }
 }

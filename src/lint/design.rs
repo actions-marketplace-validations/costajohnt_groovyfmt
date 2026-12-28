@@ -7,7 +7,7 @@
 
 use super::ast::{annotations, has_modifier, params, unparen};
 use super::themes::{Cx, members, name_of, named_types, type_name};
-use super::unused::{declarators, index, uses};
+use super::unused::{index, uses};
 use super::{Rule, Violation, at};
 use crate::text;
 use std::collections::{HashMap, HashSet};
@@ -265,12 +265,20 @@ fn confusing_names(src: &str, n: Node, v: &mut Vec<Violation>) {
     let all = members(n);
     let (mut fields, mut closures) = (HashMap::new(), HashSet::new());
     for f in all.iter().filter(|m| m.kind() == "field_declaration") {
-        for (name, id) in declarators(src, *f) {
-            let closure = f
-                .child_by_field_name("type")
-                .is_some_and(|t| type_name(src, t) == "Closure")
-                || id
-                    .next_named_sibling()
+        let typed = f
+            .child_by_field_name("type")
+            .is_some_and(|t| type_name(src, t) == "Closure");
+        let mut c = f.walk();
+        for d in f
+            .named_children(&mut c)
+            .filter(|d| d.kind() == "variable_declarator")
+        {
+            let Some(id) = d.child_by_field_name("name") else {
+                continue;
+            };
+            let name = text(id, src);
+            let closure = typed
+                || d.child_by_field_name("value")
                     .is_some_and(|x| x.kind() == "closure");
             if !closure {
                 fields.insert(name.to_lowercase(), name);
@@ -376,7 +384,7 @@ pub(super) fn parameters<'t>(cx: &Cx<'t, '_>, n: Node<'t>, all: &mut Vec<Paramet
     }
     let fixed = match cx.class() {
         Some(c) => name_of(cx.src, c).ends_with("Category"),
-        None => !cx.around.is_empty(),
+        None => cx.nested(),
     };
     if fixed && !has_modifier(n, "private") {
         return;
@@ -435,15 +443,12 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         return;
     };
     let Some(method) = cx
-        .around
-        .iter()
-        .rev()
-        .find(|a| a.kind().ends_with("_declaration"))
-        .filter(|m| m.kind() == "method_declaration" && !has_modifier(**m, "static"))
+        .declaration()
+        .filter(|m| m.kind() == "method_declaration" && !has_modifier(*m, "static"))
     else {
         return;
     };
-    if cx.field(name).is_some_and(|f| has_modifier(f, "static")) && !cx.declares(*method, name) {
+    if cx.field(name).is_some_and(|f| has_modifier(f, "static")) && !cx.declares(method, name) {
         v.push(at(
             n,
             "AssignmentToStaticFieldFromInstanceMethod",

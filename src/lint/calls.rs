@@ -4,7 +4,7 @@
 //! Types are judged by name, as CodeNarc does before it resolves them. Where a rule differs
 //! otherwise the function's comment says so.
 
-use super::ast::{is_path, next_statement, operator, unparen};
+use super::ast::{is_path, operator, unparen};
 use super::themes::{Cx, arguments, type_name};
 use super::{Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal};
 use crate::text;
@@ -282,7 +282,7 @@ const LOCALE: &str = "This changes the locale of the whole JVM; pass one to the 
 
 /// The rules on what a `new` creates.
 pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if !cx.in_test_file() && discarded(cx.src, n) {
+    if !cx.in_test_file() && discarded(cx, n) {
         v.push(at(
             n,
             "UnusedObject",
@@ -336,32 +336,60 @@ pub(super) fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
+/// Marks the bodies without braces of an `if` or a loop, which `discarded` leaves alone.
+pub(super) fn bodies(cx: &Cx, n: Node) {
+    let mut c = n.walk();
+    for k in n.named_children(&mut c) {
+        if k.kind() == "expression_statement" {
+            cx.mark(k);
+        }
+    }
+}
+
 /// Whether an expression is a statement whose value nothing gets: not the last of its block,
 /// which may be what the block returns.
-fn discarded(src: &str, n: Node) -> bool {
-    // most are part of a larger expression on the same line, which the text shows without
-    // asking tree-sitter for the parent
-    let before = src[..n.start_byte()].trim_end_matches([' ', '\t']);
-    if !(before.is_empty() || before.ends_with(['\n', ';', '{', '>', ':', '/'])) {
+fn discarded(cx: &Cx, n: Node) -> bool {
+    let Some(s) = cx.statement(n).filter(|s| !cx.is_marked(*s)) else {
         return false;
-    }
-    n.parent()
-        .filter(|p| p.kind() == "expression_statement")
-        .is_some_and(|s| {
-            next_statement(s).is_some_and(|x| {
-                !x.kind().ends_with("_declaration") || x.kind().starts_with("local")
-            }) && s.parent().is_some_and(|b| {
-                matches!(
-                    b.kind(),
-                    "block" | "closure" | "source_file" | "switch_case"
-                )
-            })
+    };
+    let next = skip_blank(cx.src, s.end_byte());
+    let rest = &cx.src[next..];
+    let word = rest
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    !rest.is_empty()
+        && !rest.starts_with('}')
+        && !matches!(word, Some("case" | "default" | "else"))
+        // a script's last statement, before its methods
+        && cx.node_after(next).is_none_or(|d| {
+            d.start_byte() != next
+                || d.kind().starts_with("local")
+                || !d.kind().ends_with("_declaration")
         })
+}
+
+/// Where the first thing after `i` that isn't a blank, a `;` or a comment starts.
+fn skip_blank(src: &str, mut i: usize) -> usize {
+    loop {
+        let rest = &src[i..];
+        let end = if rest.starts_with("//") {
+            rest.find('\n')
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map(|e| e + 2)
+        } else {
+            let blank = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
+            match rest.len() - blank.len() {
+                0 => return i,
+                n => Some(n),
+            }
+        };
+        i += end.unwrap_or(rest.len());
+    }
 }
 
 /// UnusedArray.
 pub(super) fn array(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if discarded(cx.src, n) {
+    if discarded(cx, n) {
         v.push(at(
             n,
             "UnusedArray",
@@ -412,7 +440,19 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 /// UnnecessaryBooleanExpression on `&&` and `||`. A row of a Spock table (`1 || 2`) is a
 /// statement of its own and isn't reported; CodeNarc does.
-pub(super) fn binary(n: Node, v: &mut Vec<Violation>) {
+pub(super) fn binary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    // the operands of a row are marked, for when the walk comes to them
+    if cx.is_marked(n) || cx.statement(n).is_some() {
+        for x in ["left", "right"] {
+            if let Some(x) = n
+                .child_by_field_name(x)
+                .filter(|x| x.kind() == "binary_expression")
+            {
+                cx.mark(x);
+            }
+        }
+        return;
+    }
     if !matches!(operator(n), "&&" | "||") {
         return;
     }
@@ -424,16 +464,6 @@ pub(super) fn binary(n: Node, v: &mut Vec<Violation>) {
     if !constant {
         return;
     }
-    let mut top = n;
-    while let Some(p) = top.parent() {
-        if p.kind() == "expression_statement" {
-            return;
-        }
-        if p.kind() != "binary_expression" {
-            break;
-        }
-        top = p;
-    }
     v.push(at(
         n,
         "UnnecessaryBooleanExpression",
@@ -441,10 +471,19 @@ pub(super) fn binary(n: Node, v: &mut Vec<Violation>) {
     ));
 }
 
+/// Marks the arguments that `unary` leaves alone.
+pub(super) fn arguments_of(cx: &Cx, n: Node) {
+    for a in arguments(n) {
+        if a.kind() == "unary_expression" {
+            cx.mark(a);
+        }
+    }
+}
+
 /// MultipleUnaryOperators, and UnnecessaryBooleanExpression on `!`. Not `~-x` and `-~x`, which
 /// are x - 1 and x + 1, and not `f(!null)`, which is how a Spock interaction says that an
 /// argument is something else.
-pub(super) fn unary(n: Node, v: &mut Vec<Violation>) {
+pub(super) fn unary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let Some(x) = n.child_by_field_name("operand") else {
         return;
     };
@@ -461,7 +500,7 @@ pub(super) fn unary(n: Node, v: &mut Vec<Violation>) {
     let x = unparen(x);
     if outer == "!"
         && (is_literal(x) || matches!(x.kind(), "list_literal" | "map_literal"))
-        && n.parent().is_none_or(|p| p.kind() != "argument_list")
+        && !cx.is_marked(n)
     {
         v.push(at(
             n,
@@ -509,7 +548,7 @@ pub(super) fn string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if t.starts_with('\'')
         && t.find("${")
             .is_some_and(|i| t[i..].lines().next().is_some_and(|l| l.contains('}')))
-        && !cx.around.iter().any(|a| a.kind() == "annotation")
+        && !cx.in_annotation()
     {
         v.push(at(
             n,
@@ -664,6 +703,11 @@ mod tests {
         let src = "def f() {\n  new A()\n  new String[1]\n  g(new A())\n  def x = new A()\n  xs.each { new A() }\n  new A().g()\n  new A()\n}\nx =\n  new A()\nnew A()\nh()\n";
         assert_eq!(lines(src, "UnusedObject"), vec![2, 12]);
         assert_eq!(lines(src, "UnusedArray"), vec![3]);
+        // the body of an `if` or a loop, the last of a `case` or before a script's methods
+        let src = "if (a) new A()\nif (a) new A()\nelse new A()\nwhile (a) new A()\nswitch (a) {\n  case 1: new A()\n  case 2:\n    new A() // b\n    /* } */\n    c()\n}\nnew A()\nvoid m() { }\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![8]);
+        let src = "new A()\ndefault_a()\n";
+        assert_eq!(lines(src, "UnusedObject"), vec![1]);
         assert_eq!(lines_in("ATest.groovy", src, "UnusedObject"), vec![]);
         // a script's last statement, before its methods
         assert_eq!(lines("new A()\ndef f() { 1 }\n", "UnusedObject"), vec![]);
