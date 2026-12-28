@@ -228,7 +228,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "WaitOutsideOfWhileLoop",
         default: true,
-        description: "`wait()` that isn't in a loop",
+        description: "`if (...) wait()` in a `synchronized` block or method: not in a loop, nor in a closure or a method the file calls, which may be called from one",
         why: "A thread can wake without a `notify`, or after another thread has already taken what it waited for, so the condition has to be checked again.",
         bad: "synchronized (lock) {\n    if (!ready) {\n        lock.wait()\n    }\n}",
         good: "synchronized (lock) {\n    while (!ready) {\n        lock.wait()\n    }\n}",
@@ -377,7 +377,7 @@ pub(super) fn call(cx: &Cx, n: Node, object: Option<Node>, name: &str, v: &mut V
             "notify() may wake a thread that waits for something else; use notifyAll()".into(),
         )),
         "getThreadGroup" if arguments(n).is_empty() => thread_group(n, v),
-        "wait" if arguments(n).is_empty() && !cx.looped() => {
+        "wait" if cx.is_marked(n) && !cx.looped() && !checked_again(cx) => {
             v.push(at(
                 n,
                 "WaitOutsideOfWhileLoop",
@@ -387,6 +387,39 @@ pub(super) fn call(cx: &Cx, n: Node, object: Option<Node>, name: &str, v: &mut V
         _ => {}
     }
     escapes(cx, n, v);
+}
+
+/// Marks the `wait()` calls that are statements of an `if`, for when the walk comes to them.
+pub(super) fn waits(cx: &Cx, n: Node) {
+    let Some(body) = n.child_by_field_name("consequence") else {
+        return;
+    };
+    let mark = |s: Node| {
+        if text(s, cx.src).trim_end_matches(';').ends_with("wait()") {
+            cx.mark(expression(s));
+        }
+    };
+    if body.kind() == "block" {
+        block_statements(body).into_iter().for_each(mark);
+    } else {
+        mark(body);
+    }
+}
+
+/// Whether what calls the code around a `wait()` may check the condition again: a closure's
+/// caller isn't known, nor that of a method the file calls. Also where nothing shows that the
+/// thread holds the lock, as `Object.wait()` needs.
+fn checked_again(cx: &Cx) -> bool {
+    let Some(f) = cx.frame() else {
+        return !cx.locked();
+    };
+    if matches!(f.kind(), "closure" | "lambda_expression") {
+        return true;
+    }
+    let locked = cx.locked()
+        || has_modifier(f, "synchronized")
+        || annotations(cx.src, f).contains(&"Synchronized");
+    !locked || cx.is_called(name_of(cx.src, f))
 }
 
 fn thread_group(n: Node, v: &mut Vec<Violation>) {
@@ -1101,7 +1134,31 @@ mod tests {
 
     #[test]
     fn wait_without_a_loop() {
-        let src = "x.wait()\nwhile (a) { if (b) { x.wait() } }\ndo { x.wait() } while (a)\nfor (;;) { wait() }\nwhile (a) { f { wait() } }\nx.wait(10)\nif (a) wait()\n";
-        assert_eq!(lines(src, "WaitOutsideOfWhileLoop"), vec![1, 5, 7]);
+        let found = |src: &str| lines(src, "WaitOutsideOfWhileLoop").len();
+        for src in [
+            "synchronized (x) { if (a) { x.wait() } }",
+            "synchronized (x) { if (a) wait(); }",
+            "class A { synchronized f() { if (a) { b(); wait() } } }",
+            "class A { @Synchronized f() { if (a) wait() } }",
+            "while (a) { new B() { synchronized f() { if (a) wait() } } }",
+        ] {
+            assert_eq!(found(src), 1, "{src}");
+        }
+        for src in [
+            "synchronized (x) { while (a) { x.wait() } }",
+            "synchronized (x) { while (a) { if (b) x.wait() } }",
+            "synchronized (x) { do { if (b) x.wait() } while (a) }",
+            "synchronized (x) { while (!done) { x.with { wait() } } }",
+            "synchronized (x) { while (!done) { x.with { if (b) wait() } } }",
+            // something else checks, or there is nothing to check
+            "def w = { synchronized (x) { if (a) x.wait() } }\nwhile (a) w()",
+            "class A { synchronized f() { if (a) wait() }\ndef g() { while (a) f() } }",
+            "synchronized (x) { x.wait() }",
+            "synchronized (x) { if (a) x.wait(10) }",
+            // another `wait`
+            "if (a) process.wait()",
+        ] {
+            assert_eq!(found(src), 0, "{src}");
+        }
     }
 }

@@ -1029,7 +1029,10 @@ pub(super) fn check(
             "while_statement" | "for_statement" if on.any(BUSY_WAIT) => {
                 concurrency::busy_wait(&cx, n, v)
             }
-            "if_statement" => concurrency::double_checked(&cx, n, v),
+            "if_statement" => {
+                concurrency::waits(&cx, n);
+                concurrency::double_checked(&cx, n, v);
+            }
             "import_declaration" if on.any(IMPORTS) => calls::import(&cx, n, v),
             "local_variable_declaration" => calls::declaration(&cx, n, v),
             "assignment_expression" if operator(n) == "=" => {

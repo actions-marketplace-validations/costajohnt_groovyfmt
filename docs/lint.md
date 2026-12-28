@@ -243,7 +243,7 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 | ThreadYield | off | `Thread.yield()` |
 | UseOfNotifyMethod | off | `notify()` |
 | VolatileArrayField | off | a `volatile` array field |
-| WaitOutsideOfWhileLoop | on | `wait()` that isn't in a loop |
+| WaitOutsideOfWhileLoop | on | `if (...) wait()` in a `synchronized` block or method: not in a loop, nor in a closure or a method the file calls, which may be called from one |
 
 Where these differ from CodeNarc on purpose:
 
