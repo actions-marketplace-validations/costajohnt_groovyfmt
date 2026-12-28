@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- A lint rule can have a severity: `DeadCode = "error"`, `"warning"` (what `true` means) or `"info"` in `[lint]`. It shows in every output format and in editors. `--fail-on error|warning|info|none`, or `fail_on` in `[lint]`, sets which severities make `--lint` exit 1; by default any violation does, as before. `--import-codenarc` carries over npm-groovy-lint severities and CodeNarc priorities.
+
 ### Fixed
 
 - GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.

@@ -18,6 +18,69 @@ pub struct Rule {
     pub fixable: bool,
 }
 
+/// How serious a rule's violations are: `[lint] Rule = "error"`, and `warning` for `true` and
+/// for a rule the config doesn't name. Ordered, so a fail level is a comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// `--fail-on` and `[lint] fail_on`: violations of this severity or a higher one fail the run;
+/// with `None`, none do.
+pub type FailOn = Option<Severity>;
+
+impl Severity {
+    /// As the config, the text output and JSON name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Severity> {
+        [Severity::Info, Severity::Warning, Severity::Error]
+            .into_iter()
+            .find(|v| v.name() == s)
+    }
+
+    /// A fail level by name: a severity or `none`.
+    pub fn parse_fail_on(s: &str) -> Option<FailOn> {
+        match s {
+            "none" => Some(None),
+            s => Severity::parse(s).map(Some),
+        }
+    }
+
+    /// SARIF's `level`.
+    pub fn sarif(self) -> &'static str {
+        match self {
+            Severity::Info => "note",
+            s => s.name(),
+        }
+    }
+
+    /// GitHub's workflow command for an annotation.
+    pub fn github(self) -> &'static str {
+        match self {
+            Severity::Info => "notice",
+            s => s.name(),
+        }
+    }
+
+    /// The Language Server Protocol's DiagnosticSeverity.
+    pub fn lsp(self) -> u8 {
+        match self {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Info => 3,
+        }
+    }
+}
+
 /// Rules with `fixable: false` whose reports `--lint --fix` fixes only in some cases.
 pub const PARTLY_FIXABLE: &[&str] = &["GradleRemovedApi"];
 

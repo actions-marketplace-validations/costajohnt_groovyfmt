@@ -17,11 +17,13 @@
 //! [lint]                      # rule name = on/off; omitted rules use their default
 //! UnnecessaryGString = true
 //! UnusedImport = false
+//! DeadCode = "error"          # on, with a severity: "error", "warning" (true) or "info"
+//! fail_on = "warning"         # exit 1 only from this severity up, or "none" (default: "info")
 //! gradle_compile_replacement = "implementation" # or "api": lets --fix replace `compile`
 //! ```
 
 use crate::format::Style;
-use crate::lint::RULES;
+use crate::lint::{FailOn, RULES, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -55,7 +57,10 @@ pub const FILE_NAMES: [&str; 2] = [".groovyfmt.toml", "groovyfmt.toml"];
 pub struct Config {
     pub style: Style,
     /// Explicit rule settings from the file; rules not listed use `lint::RULES` defaults.
-    pub rules: BTreeMap<String, bool>,
+    /// `None` is off.
+    pub rules: BTreeMap<String, Option<Severity>>,
+    /// The lowest severity that fails the run, if the file sets one.
+    pub fail_on: Option<FailOn>,
     /// Glob patterns of files and directories to skip, relative to `root`.
     pub exclude: Vec<String>,
     /// The config file's directory, absolute; set by `load`.
@@ -71,11 +76,16 @@ pub struct Config {
 
 impl Config {
     pub fn rule_enabled(&self, rule: &str) -> bool {
+        self.severity(rule).is_some()
+    }
+
+    /// The severity of `rule`'s violations; `None` when it is off.
+    pub fn severity(&self, rule: &str) -> Option<Severity> {
         self.rules.get(rule).copied().unwrap_or_else(|| {
             RULES
                 .iter()
-                .find(|r| r.name == rule)
-                .is_some_and(|r| r.default)
+                .find(|r| r.name == rule && r.default)
+                .map(|_| Severity::Warning)
         })
     }
 
@@ -137,13 +147,20 @@ impl Config {
                             }
                             continue;
                         }
+                        if rule == "fail_on" {
+                            let level = on.as_str().and_then(Severity::parse_fail_on);
+                            cfg.fail_on = Some(level.ok_or(
+                                "`lint.fail_on` must be \"error\", \"warning\", \"info\" or \"none\"",
+                            )?);
+                            continue;
+                        }
                         if !RULES.iter().any(|r| r.name == rule) {
                             // `UNUSEDIMPORT` and `unused_import` are typos too
                             let norm = |s: &str| s.to_lowercase().replace('_', "");
                             if let Some(near) = RULES
                                 .iter()
                                 .map(|r| r.name)
-                                .chain(["gradle_compile_replacement"])
+                                .chain(["gradle_compile_replacement", "fail_on"])
                                 .find(|r| edits(&norm(r), &norm(rule)) <= 2)
                             {
                                 return Err(format!(
@@ -160,13 +177,22 @@ impl Config {
                             ignored.push(rule.clone());
                             continue;
                         }
-                        let Some(on) = on.as_bool() else {
-                            return Err(format!("`lint.{rule}` must be true or false"));
+                        let state = match on {
+                            toml::Value::Boolean(on) => Some(on.then_some(Severity::Warning)),
+                            toml::Value::String(s) => Severity::parse(s).map(Some),
+                            _ => None,
                         };
-                        cfg.rules.insert(rule.clone(), on);
+                        let Some(state) = state else {
+                            return Err(format!(
+                                "`lint.{rule}` must be true, false, \"error\", \"warning\" or \"info\""
+                            ));
+                        };
+                        cfg.rules.insert(rule.clone(), state);
                     }
                 }
-                ("lint", _) => return Err("`lint` must be a table of rule = true/false".into()),
+                ("lint", _) => {
+                    return Err("`lint` must be a table of rule = true, false or a severity".into());
+                }
                 ("exclude", toml::Value::Array(pats)) if pats.iter().all(|p| p.is_str()) => {
                     cfg.exclude = pats
                         .iter()
@@ -597,6 +623,43 @@ mod tests {
     }
 
     #[test]
+    fn severities_and_the_fail_level() {
+        let c = Config::parse(
+            "[lint]\nUnusedImport = \"error\"\nUnnecessaryGString = \"info\"\nDeadCode = \"warning\"\nEmptyCatchBlock = false\nDuplicateImport = true\nfail_on = \"error\"\n",
+        )
+        .unwrap();
+        for (rule, want) in [
+            ("UnusedImport", Some(Severity::Error)),
+            // a severity turns on a rule that is off by default
+            ("UnnecessaryGString", Some(Severity::Info)),
+            ("DeadCode", Some(Severity::Warning)),
+            ("DuplicateImport", Some(Severity::Warning)),
+            ("EmptyCatchBlock", None),
+            ("EmptyIfStatement", Some(Severity::Warning)),
+            ("ComparisonWithSelf", None),
+        ] {
+            assert_eq!(c.severity(rule), want, "{rule}");
+            assert_eq!(c.rule_enabled(rule), want.is_some(), "{rule}");
+        }
+        assert_eq!(c.fail_on, Some(Some(Severity::Error)));
+        assert_eq!(Config::default().fail_on, None);
+        assert_eq!(
+            Config::parse("[lint]\nfail_on = \"none\"").unwrap().fail_on,
+            Some(None)
+        );
+        for bad in ["\"off\"", "true", "1"] {
+            let e = Config::parse(&format!("[lint]\nfail_on = {bad}")).unwrap_err();
+            assert!(e.contains("`lint.fail_on` must be"), "{e}");
+        }
+        assert!(
+            Config::parse("[lint]\nfailon = \"error\"")
+                .unwrap_err()
+                .contains("did you mean `fail_on`?")
+        );
+        assert!(Severity::Info < Severity::Warning && Severity::Warning < Severity::Error);
+    }
+
+    #[test]
     fn baseline_paths_stay_inside_the_config_directory() {
         for ok in ["b.json", "./ci/b.json", "a/b/c.json"] {
             let cfg = Config::parse(&format!("baseline = \"{ok}\"")).unwrap();
@@ -646,7 +709,10 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown lint rule")
         );
-        assert!(Config::parse("[lint]\nUnusedImport = 1").is_err());
+        for bad in ["1", "\"off\"", "\"Error\"", "[\"error\"]"] {
+            let e = Config::parse(&format!("[lint]\nUnusedImport = {bad}")).unwrap_err();
+            assert!(e.contains("must be true, false, \"error\""), "{bad}: {e}");
+        }
         // a name far from every rule is one a newer groovyfmt has: ignored, not an error
         let (cfg, ignored) = Config::parse_noting("[lint]\nSomeFutureRule = true").unwrap();
         assert_eq!(
