@@ -8,7 +8,7 @@
 
 use super::ast::{annotations, has_modifier, params, unparen};
 use super::themes::{
-    Cx, OBJECT_FIELDS, arguments, block_statements, called, is_static, members, name_of,
+    Cx, Field, OBJECT_FIELDS, arguments, block_statements, called, is_static, members, name_of,
     named_types, type_name,
 };
 use super::{Rule, Violation, at};
@@ -345,8 +345,8 @@ pub(super) fn double_checked(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         });
     let shared = || {
         cx.field(x).is_some_and(|f| {
-            let t = f.child_by_field_name("type").map(|t| type_name(cx.src, t));
-            !has_modifier(f, "volatile") && !t.is_some_and(|t| is_safe_to_publish(cx, &t))
+            let t = f.of_type.map(|t| type_name(cx.src, t));
+            !f.is_volatile && !t.is_some_and(|t| is_safe_to_publish(cx, &t))
         })
     };
     if let Some(a) = assigned.filter(|_| x == y && shared()) {
@@ -563,30 +563,25 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// The type of the object that a lock field holds: as declared, or else that of the literal a
 /// final field is set from. `None` for one set from a `new` (`new String('lock')`), which is
 /// an object of its own, and for a `String` not set from a literal, which may be one.
-fn lock_type(cx: &Cx, f: Node) -> Option<String> {
-    let mut c = f.walk();
-    let value = f
-        .named_children(&mut c)
-        .find_map(|d| d.child_by_field_name("value"));
-    let literal = value.and_then(|x| match x.kind() {
+fn lock_type(cx: &Cx, f: Field) -> Option<String> {
+    let literal = f.value.and_then(|x| match x.kind() {
         "string_literal" if !super::has_interpolation(x) => Some("String"),
         "boolean_literal" => Some("Boolean"),
         "number_literal" => Some("Integer"),
         _ => None,
     });
     let declared = f
-        .child_by_field_name("type")
+        .of_type
         .map(|t| type_name(cx.src, t))
         .filter(|t| t != "def");
     let Some(t) = declared else {
-        return literal
-            .filter(|_| has_modifier(f, "final"))
-            .map(String::from);
+        return literal.filter(|_| f.is_final).map(String::from);
     };
     let own = if cx.is_jdk(&t, "java.lang", "String") {
         literal.is_none()
     } else {
-        value.is_some_and(|x| x.kind() == "object_creation_expression")
+        f.value
+            .is_some_and(|x| x.kind() == "object_creation_expression")
             && !cx.is_jdk(&t, LOCKS, "ReentrantLock")
     };
     (!own).then_some(t)
@@ -936,6 +931,7 @@ mod tests {
             // it may be one, or become one
             ("final String x", lock),
             ("def x = 1", lock),
+            ("String y = 'y', x", lock),
             // only used as a monitor
             ("ReentrantLock x", lock),
         ] {

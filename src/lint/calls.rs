@@ -421,12 +421,9 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             .strip_suffix("return")
             .is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c)))
     };
-    let Some(parameters) = cx
-        .filter_parameters()
-        .filter(|_| cx.is_marked(n) || returned())
-    else {
+    if !cx.in_filter() || !(cx.is_marked(n) || returned()) {
         return;
-    };
+    }
     // the variable whose property this sets
     let mut root = l;
     while matches!(
@@ -438,9 +435,7 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         };
         root = o;
     }
-    if root.kind() == "identifier"
-        && parameters.contains(&text(root, cx.src))
-        && !depends_on(cx.src, r, &parameters)
+    if root.kind() == "identifier" && cx.filter_parameter(text(root, cx.src)) && !depends_on(cx, r)
     {
         v.push(at(
             n,
@@ -452,7 +447,7 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 /// Whether a value assigned in a filter may differ from element to element, so that the
 /// filter can work by it: `{ it.ok = check(it) }`. `{ it.name = 'a' && it.b }` can't be meant.
-fn depends_on(src: &str, value: Node, parameters: &[&str]) -> bool {
+fn depends_on(cx: &Cx, value: Node) -> bool {
     let mut x = unparen(value);
     let mut first = false;
     while x.kind() == "binary_expression" && matches!(operator(x), "&&" | "||") {
@@ -465,8 +460,8 @@ fn depends_on(src: &str, value: Node, parameters: &[&str]) -> bool {
     if is_literal(x) && !has_interpolation(x) {
         return false;
     }
-    let root = text(x, src).split('.').next().unwrap_or("").trim();
-    first || !is_path(x) || parameters.contains(&root)
+    let root = text(x, cx.src).split('.').next().unwrap_or("").trim();
+    first || !is_path(x) || cx.filter_parameter(root)
 }
 
 /// UnnecessarySelfAssignment, and LocaleSetDefault on `Locale.default = x`.

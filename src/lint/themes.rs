@@ -304,8 +304,9 @@ struct File<'t> {
     /// The parameters and variables of each method or other member asked about, by its node
     /// id.
     locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
-    /// The closures seen so far that a filtering method such as `findAll` calls.
-    filters: RefCell<HashSet<usize>>,
+    /// The closures seen so far that a filtering method such as `findAll` calls, each with
+    /// its parameters.
+    filters: RefCell<HashMap<usize, HashSet<&'t str>>>,
     /// Nodes that a node before them has something to say about, by id (`Cx::mark`).
     marked: RefCell<HashSet<usize>>,
     /// The classes a rule has seen something in, by the rule (`Cx::first`).
@@ -315,11 +316,23 @@ struct File<'t> {
     immutable: OnceCell<bool>,
 }
 
+/// A field, with what the rules ask of it: worked out once, as one declaration can be of
+/// many fields.
+#[derive(Clone, Copy)]
+pub(super) struct Field<'t> {
+    pub declaration: Node<'t>,
+    pub of_type: Option<Node<'t>>,
+    pub value: Option<Node<'t>>,
+    pub is_static: bool,
+    pub is_final: bool,
+    pub is_volatile: bool,
+}
+
 /// What `Cx::field` asks of a class, or of a script's own code.
 struct Type<'t> {
     /// In order.
     members: Vec<Node<'t>>,
-    fields: HashMap<&'t str, Node<'t>>,
+    fields: HashMap<&'t str, Field<'t>>,
     /// Whether it extends or implements something, as an anonymous class always does.
     has_parent: bool,
 }
@@ -360,8 +373,24 @@ impl<'t> Type<'t> {
     ) -> Type<'t> {
         let mut fields = HashMap::new();
         for m in members.iter().copied().filter(is_field) {
-            let all = super::unused::declarators(src, m);
-            fields.extend(all.into_iter().map(|(name, _)| (name, m)));
+            let field = Field {
+                declaration: m,
+                of_type: m.child_by_field_name("type"),
+                value: m.child_by_field_name("value"),
+                is_static: is_static(m),
+                is_final: has_modifier(m, "final"),
+                is_volatile: has_modifier(m, "volatile"),
+            };
+            if m.child_by_field_name("name").is_some() {
+                fields.insert(name_of(src, m), field);
+            }
+            let mut c = m.walk();
+            for d in m.named_children(&mut c) {
+                if d.kind() == "variable_declarator" {
+                    let value = d.child_by_field_name("value");
+                    fields.insert(name_of(src, d), Field { value, ..field });
+                }
+            }
         }
         Type {
             members,
@@ -576,7 +605,7 @@ impl<'t> Cx<'t, '_> {
     /// can't be told from the file: when the method or closure declares the name anywhere,
     /// or a class on the way has a parent, which may have a field of that name. So `None`
     /// doesn't mean that there is no such field.
-    pub fn field(&self, name: &str) -> Option<Node<'t>> {
+    pub fn field(&self, name: &str) -> Option<Field<'t>> {
         let at = self.nodes[self.at];
         for scope in self.around.iter().rev().map(|s| s.node) {
             let kind = scope.kind();
@@ -592,8 +621,10 @@ impl<'t> Cx<'t, '_> {
             let class = all
                 .entry(scope.id())
                 .or_insert_with(|| Type::new(self.src, scope));
-            // a closure that a field is set to, or an initializer
-            if class.member_at(at).is_some_and(|m| self.declares(m, name)) {
+            // a closure that a field is set to, or an initializer; of a class in this one
+            // the scopes were looked at above
+            let member = class.member_at(at).filter(|m| !is_type(m.kind()));
+            if member.is_some_and(|m| self.declares(m, name)) {
                 return None;
             }
             if let Some(f) = class.fields.get(name) {
@@ -649,18 +680,24 @@ impl<'t> Cx<'t, '_> {
     }
 
     /// Notes that a filtering method such as `findAll` calls `closure`.
-    pub fn mark_filter(&self, closure: Node) {
-        self.file.filters.borrow_mut().insert(closure.id());
+    pub fn mark_filter(&self, closure: Node<'t>) {
+        let parameters = closure_parameters(self.src, closure);
+        let mut all = self.file.filters.borrow_mut();
+        all.insert(closure.id(), parameters.into_iter().collect());
     }
 
-    /// The parameters of the closure that the node runs in, if `mark_filter` was told of it.
-    pub fn filter_parameters(&self) -> Option<Vec<&'t str>> {
-        let filters = self.file.filters.borrow();
-        if filters.is_empty() {
-            return None;
-        }
-        let closure = self.frame().filter(|f| filters.contains(&f.id()))?;
-        Some(closure_parameters(self.src, closure))
+    /// Whether the node runs in a closure that `mark_filter` was told of.
+    pub fn in_filter(&self) -> bool {
+        let all = self.file.filters.borrow();
+        !all.is_empty() && self.frame().is_some_and(|f| all.contains_key(&f.id()))
+    }
+
+    /// Whether `name` is a parameter of that closure.
+    pub fn filter_parameter(&self, name: &str) -> bool {
+        let all = self.file.filters.borrow();
+        self.frame()
+            .and_then(|f| all.get(&f.id()))
+            .is_some_and(|ps| ps.contains(name))
     }
 
     /// Whether the file calls `name.lock()`, `name.tryLock()` or the like.
@@ -1121,5 +1158,65 @@ pub(super) mod tests {
             lint(&format!("class A {{\n{}}}\n", f.repeat(n)));
         };
         crate::scaling::assert_scales_up_to("loggers in a class", loggers, 250, 16_000, 4, 8);
+        for one in [
+            "  a = 1\n",
+            "  return a = 1\n",
+            "  it.b = 1\n",
+            "  return it.b = 1\n",
+        ] {
+            let filter = |n: usize| lint(&format!("xs.find {{\n{}}}\n", one.repeat(n)));
+            crate::scaling::assert_scales_up_to(one, filter, 250, 16_000, 4, 8);
+        }
+        let parameters = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let sets: String = names
+                .iter()
+                .map(|a| format!("  return {a}.b = 1\n"))
+                .collect();
+            lint(&format!("xs.find {{ {} ->\n{sets}}}\n", names.join(", ")));
+        };
+        crate::scaling::assert_scales_up_to("parameters", parameters, 250, 8_000, 4, 8);
+    }
+
+    #[test]
+    fn looking_up_a_name_is_linear() {
+        let lint = |src: String| {
+            std::hint::black_box(crate::lint::lint(&src).expect("parses"));
+        };
+        let lock = "if (a == null) { synchronized (a) { if (a == null) { a = f() } } }\n";
+        // in one method, in a method each, and in a script
+        let one = |n: usize| {
+            lint(format!(
+                "class A {{\n  def a\n  def f() {{\n{}}}\n}}\n",
+                lock.repeat(n)
+            ))
+        };
+        crate::scaling::assert_scales_up_to("locks in a method", one, 250, 8_000, 4, 8);
+        let each = |n: usize| {
+            let methods = format!("  def f() {{ {lock} }}\n").repeat(n);
+            lint(format!("class A {{\n  def a\n{methods}}}\n"))
+        };
+        crate::scaling::assert_scales_up_to("methods with a lock", each, 250, 8_000, 4, 8);
+        let script = |n: usize| lint(format!("@Field def a\n{}", lock.repeat(n)));
+        crate::scaling::assert_scales_up_to("locks in a script", script, 250, 8_000, 4, 8);
+        // fields of one declaration
+        let fields = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let locks: String = names
+                .iter()
+                .map(|a| format!("synchronized ({a}) {{ }}\n"))
+                .collect();
+            lint(format!(
+                "class A {{\n  def {}\n  def f() {{\n{locks}}}\n}}\n",
+                names.join(", ")
+            ))
+        };
+        crate::scaling::assert_scales_up_to("fields", fields, 250, 8_000, 4, 8);
+        // classes in classes, none of which has the field
+        let nested = |n: usize| {
+            let (open, close) = ("class A {\n".repeat(n), "}\n".repeat(n));
+            lint(format!("{open}def f = {{ {lock} }}\n{close}"))
+        };
+        crate::scaling::assert_scales_up_to("classes in classes", nested, 50, 800, 4, 8);
     }
 }
