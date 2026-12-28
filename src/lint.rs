@@ -286,8 +286,9 @@ const COMMENT: u16 = 1 << 7;
 
 /// By node kind id: the kind's name, and a bit for each list in [basic, unused, imports,
 /// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it,
-/// then `GENERAL` and `COMMENT`. Looking the name up here costs one call into tree-sitter per node instead of two, and each module
-/// sees only its own nodes: a pass over every node per module cost 25% of `--lint`.
+/// then `GENERAL` and `COMMENT`. Looking the name up here costs one call into tree-sitter per
+/// node instead of two, and each module sees only its own nodes: a pass over every node per
+/// module cost 25% of `--lint`.
 fn kinds() -> &'static [Kind] {
     // the names borrow from the language, so it lives as long as the table
     static LANGUAGE: std::sync::OnceLock<tree_sitter::Language> = std::sync::OnceLock::new();

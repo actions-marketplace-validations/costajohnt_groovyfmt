@@ -157,3 +157,42 @@ pub fn whitespace_only(
         && same_tokens((src, tree), (out, out_tree))
         && (!same_shape || shape(tree, &[]) == shape(out_tree, &[]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The side-by-side comparison answers as comparing the two lists of tokens does.
+    #[test]
+    fn same_tokens_is_the_lists_compared() {
+        let texts = [
+            "",
+            "\n",
+            "a",
+            "a b",
+            "a b\n",
+            "a( b )",
+            "a(b) // c",
+            "a(b) // c  \n",
+            "a(b) // d",
+            "a(b) /* c */",
+            "a(b)\nc",
+            "def x = 'a'",
+            "def x = 'a '",
+            "def x = \"a${b}\"",
+            "class A { int x; def f() { [1, 2] } }",
+            "class A {\n    int x\n    def f() { [1, 2] }\n}",
+            "class A {\n  int x\n  def f() {\n    [1, 2]\n  }\n}",
+        ];
+        for a in texts {
+            for b in texts {
+                let (x, y) = (crate::parse(a), crate::parse(b));
+                assert_eq!(
+                    same_tokens((a, &x), (b, &y)),
+                    tokens(a, &x, &[], true) == tokens(b, &y, &[], true),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
+}

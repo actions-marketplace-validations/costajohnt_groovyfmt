@@ -795,6 +795,29 @@ pub(crate) mod scaling {
 
 #[cfg(test)]
 mod tests {
+    /// `kind::is` says what searching the kind's name would.
+    #[test]
+    fn kinds_by_name() {
+        use super::kind::{COMMENT, MODIFIER, STRING, is};
+        let src = "/** d */\n@A private x = \"a${b}\" + 'c' // e\n/* f */ def ) }";
+        let tree = super::parse(src);
+        let mut seen = 0;
+        super::preorder(tree.root_node(), |n| {
+            let k = n.kind();
+            let string = k.contains("string");
+            let comment = k.contains("comment") || k.contains("doc");
+            let modifier = k.contains("annotation") || k.contains("modifier");
+            assert_eq!(is(n, STRING), string, "{k}");
+            assert_eq!(is(n, COMMENT), comment, "{k}");
+            assert_eq!(is(n, MODIFIER), modifier, "{k}");
+            assert_eq!(is(n, STRING | COMMENT), string || comment, "{k}");
+            seen |= u8::from(string) | u8::from(comment) << 1 | u8::from(modifier) << 2;
+            seen |= u8::from(n.is_error()) << 3;
+            true
+        });
+        assert_eq!(seen, 15, "a kind of each, and an error");
+    }
+
     /// The scanner's lookaheads past a `{…}` or `(…)` stop after a fixed number of steps, so
     /// lines that each start one and never close it (or hide its close in a slashy string,
     /// which the lookahead doesn't know) parse in linear time, not quadratic.

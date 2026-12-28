@@ -986,3 +986,22 @@ fn in_where_query(n: Node, src: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quick check turns away only words that aren't one of the names.
+    #[test]
+    fn used_marks_the_names_seen() {
+        let long = "x".repeat(64);
+        let names = ["Foo", "Bar", "Été", &long, ""];
+        let mut used = Used::of(names.iter().map(|n| n.to_string()));
+        // the length and first letter of a name, a length 64 off, a first byte shared
+        used.extend(["Fob", "Fo", "", "xx", "Ève", "bar"]);
+        assert!(names.iter().all(|n| !used.contains(n)));
+        used.extend(["Foo", "Été", long.as_str()]);
+        assert!(["Foo", "Été", &long].iter().all(|n| used.contains(n)));
+        assert!(!used.contains("Bar") && !used.contains("Fob"));
+    }
+}

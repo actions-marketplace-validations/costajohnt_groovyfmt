@@ -572,6 +572,17 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn type_arguments_at_a_lines_end() {
+        let found = |src: &str| split_type_arguments(src, crate::parse(src).root_node()).len();
+        for end in ["\n", " \t\n", "\r\n", " // why\n", " /* why */\n"] {
+            assert_eq!(found(&format!("def x = A.<T>{end}foo\n")), 1, "{end:?}");
+        }
+        assert_eq!(found("def x = A.<List<T>>\nfoo\n"), 1);
+        assert_eq!(found("def x = A.<T>foo\n"), 0);
+        assert_eq!(found("def x = { a -> \n a >\n b }\n"), 0);
+    }
+
     fn checked(src: &str) -> Vec<String> {
         check(src)
             .0
