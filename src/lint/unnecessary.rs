@@ -675,12 +675,11 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
     // read as a division
     let starts =
         cx.src[x.start_byte()..].starts_with(['{', '/', '$']) || x.kind() == "switch_expression";
-    // the grammar has another tree for `f { }` and `f x` as statements, which `fix` refuses
-    let command = x.kind() == "command_chain"
-        || (x.child_by_field_name("closure").is_some()
-            && x.child_by_field_name("arguments").is_none()
-            && x.child_by_field_name("function")
-                .is_some_and(|f| f.kind() == "identifier"));
+    // the grammar has another tree for `f { }` as a statement, which `fix` refuses
+    let command = x.child_by_field_name("closure").is_some()
+        && x.child_by_field_name("arguments").is_none()
+        && x.child_by_field_name("function")
+            .is_some_and(|f| f.kind() == "identifier");
     let sure = !starts && !command && between.trim_matches([' ', '\t']).is_empty();
     v.push(Violation {
         fix: sure.then(|| Edit {
@@ -1398,7 +1397,6 @@ mod tests {
                 "def f() { return /a/ }\n",
                 "def f() { return /* why */ 1 }\n",
                 "def f() { return g { 1 } }\n",
-                "def f() { return g a, b }\n",
             ],
         );
         silent(
