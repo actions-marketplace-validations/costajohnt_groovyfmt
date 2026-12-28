@@ -97,6 +97,23 @@ ThreadYield = false
 UseOfNotifyMethod = false
 VolatileArrayField = false
 WaitOutsideOfWhileLoop = false
+FileCreateTempFile = false
+GrailsMassAssignment = false
+InsecureRandom = false
+NonFinalPublicField = false
+ObjectFinalize = false
+PublicFinalizeMethod = false
+SystemExit = false
+UnsafeArrayDeclaration = false
+EnumCustomSerializationIgnored = false
+SerialPersistentFields = false
+SerialVersionUID = false
+SerializableClassMustDefineSerialVersionUID = false
+LoggerForDifferentClass = false
+LoggerWithWrongModifiers = false
+LoggingSwallowsStacktrace = false
+MultipleLoggers = false
+PrintStackTrace = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (159):

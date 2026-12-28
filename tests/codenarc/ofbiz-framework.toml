@@ -97,9 +97,26 @@ ThreadYield = true
 UseOfNotifyMethod = true
 VolatileArrayField = true
 WaitOutsideOfWhileLoop = true
+FileCreateTempFile = true
+GrailsMassAssignment = true
+InsecureRandom = true
+NonFinalPublicField = true
+ObjectFinalize = true
+PublicFinalizeMethod = true
+SystemExit = true
+UnsafeArrayDeclaration = true
+EnumCustomSerializationIgnored = true
+SerialPersistentFields = true
+SerialVersionUID = true
+SerializableClassMustDefineSerialVersionUID = true
+LoggerForDifferentClass = true
+LoggerWithWrongModifiers = true
+LoggingSwallowsStacktrace = true
+MultipleLoggers = true
+PrintStackTrace = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (248):
+# Enabled in the source, no groovyfmt equivalent yet (231):
 #   AbstractClassName, AbstractClassWithPublicConstructor,
 #   AbstractClassWithoutAbstractMethod, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, AssignmentToStaticFieldFromInstanceMethod,
@@ -114,8 +131,7 @@ WaitOutsideOfWhileLoop = true
 #   ConfusingTernary, ConsecutiveLiteralAppends, ConsecutiveStringConcatenation,
 #   ConstantsOnlyInterface, CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase,
 #   DirectConnectionManagement, ElseBlockBraces, EmptyClass, EmptyMethod,
-#   EmptyMethodInAbstractClass, EnumCustomSerializationIgnored,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -124,17 +140,16 @@ WaitOutsideOfWhileLoop = true
 #   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
 #   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldName,
-#   FieldTypeRequired, FileCreateTempFile, FinalClassWithProtectedMember,
-#   ForStatementBraces, GStringAsMapKey, GStringExpressionWithinString,
-#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
-#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
-#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
-#   GrailsMassAssignment, GrailsPublicControllerMethod, GrailsServletContextReference,
-#   GrailsStatelessService, GroovyLangImmutable, HardCodedWindowsFileSeparator,
-#   HardCodedWindowsRootDirectory, HashtableIsObsolete, IfStatementBraces,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   ImplementationAsType, ImportFromSunPackages, InsecureRandom, InterfaceName,
+#   FieldTypeRequired, FinalClassWithProtectedMember, ForStatementBraces, GStringAsMapKey,
+#   GStringExpressionWithinString, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
+#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
+#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
+#   GrailsServletContextReference, GrailsStatelessService, GroovyLangImmutable,
+#   HardCodedWindowsFileSeparator, HardCodedWindowsRootDirectory, HashtableIsObsolete,
+#   IfStatementBraces, IfStatementCouldBeTernary, IllegalClassMember,
+#   IllegalClassReference, IllegalPackageReference, IllegalRegex, IllegalString,
+#   IllegalSubclass, ImplementationAsType, ImportFromSunPackages, InterfaceName,
 #   InterfaceNameSameAsSuperInterface, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
 #   JUnitLostTest, JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty,
@@ -146,22 +161,19 @@ WaitOutsideOfWhileLoop = true
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
 #   JdbcConnectionReference, JdbcStatementReference, LineLength, LocaleSetDefault,
-#   LoggerForDifferentClass, LoggerWithWrongModifiers, LoggingSwallowsStacktrace,
 #   LongLiteralWithLowerCaseL, MethodCount, MethodName, MethodParameterTypeRequired,
 #   MethodReturnTypeRequired, MisorderedStaticImports, MissingBlankLineAfterImports,
-#   MissingBlankLineAfterPackage, MultipleLoggers, MultipleUnaryOperators, NestedForLoop,
-#   NoDef, NoDouble, NoFloat, NoJavaUtilDate, NoTabCharacter, NoWildcardImports,
-#   NonFinalPublicField, NonFinalSubclassOfSensitiveInterface, ObjectFinalize,
-#   PackageName, PackageNameMatchesFilePath, ParameterName, PrintStackTrace, Println,
-#   PrivateFieldCouldBeFinal, PropertyName, PublicFinalizeMethod, PublicInstanceField,
+#   MissingBlankLineAfterPackage, MultipleUnaryOperators, NestedForLoop, NoDef, NoDouble,
+#   NoFloat, NoJavaUtilDate, NoTabCharacter, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, PackageName, PackageNameMatchesFilePath,
+#   ParameterName, Println, PrivateFieldCouldBeFinal, PropertyName, PublicInstanceField,
 #   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString,
 #   ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
-#   SerialPersistentFields, SerialVersionUID, SerializableClassMustDefineSerialVersionUID,
 #   SimpleDateFormatMissingLocale, SpaceAfterSemicolon, SpaceAroundMapEntryColon,
 #   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
 #   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   SwallowThreadDeath, SystemErrPrint, SystemExit, SystemOutPrint,
-#   SystemRunFinalizersOnExit, TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
+#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
+#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
 #   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanExpression,
 #   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
 #   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
@@ -177,13 +189,13 @@ WaitOutsideOfWhileLoop = true
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
 #   UnnecessarySafeNavigationOperator, UnnecessarySelfAssignment,
 #   UnnecessaryStringInstantiation, UnnecessaryTernaryExpression, UnnecessaryToString,
-#   UnnecessaryTransientModifier, UnsafeArrayDeclaration, UnusedArray,
-#   UnusedMethodParameter, UnusedObject, UnusedPrivateMethodParameter,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VariableName, VariableTypeRequired, VectorIsObsolete,
-#   VolatileLongOrDoubleField, WhileStatementBraces
+#   UnnecessaryTransientModifier, UnusedArray, UnusedMethodParameter, UnusedObject,
+#   UnusedPrivateMethodParameter, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, VariableName,
+#   VariableTypeRequired, VectorIsObsolete, VolatileLongOrDoubleField,
+#   WhileStatementBraces
 
 # Formatting rules groovyfmt's formatter covers (16):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

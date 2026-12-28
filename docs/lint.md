@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 133 rules, 81 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 150 rules, 84 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -251,6 +251,44 @@ Where these differ from CodeNarc on purpose:
 - DoubleCheckedLocking leaves a `volatile` field alone.
 - The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
 - VolatileLongOrDoubleField has no counterpart: a `volatile` `long` or `double` is atomic since Java 5.
+
+### Security
+
+| Rule | Default | Flags |
+|---|---|---|
+| FileCreateTempFile | off | `File.createTempFile(...)`, outside test files |
+| GrailsMassAssignment | off | a Grails object filled from a request: `new Book(params)` or `book.properties = params` |
+| InsecureRandom | off | `new Random()` or `Math.random()`, outside test files |
+| NonFinalPublicField | off | a field declared `public` and not `final` |
+| ObjectFinalize | off | a call to `finalize()` (not `super.finalize()`) |
+| PublicFinalizeMethod | off | a `finalize()` method that isn't `protected` |
+| SystemExit | off | `System.exit(...)` |
+| UnsafeArrayDeclaration | off | a `public static final` array field |
+
+CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which is gone) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
+
+### Serialization
+
+| Rule | Default | Flags |
+|---|---|---|
+| EnumCustomSerializationIgnored | on | an enum that declares `serialVersionUID`, `serialPersistentFields`, `writeObject` or `writeReplace` |
+| SerialPersistentFields | on | a `serialPersistentFields` of a Serializable class that isn't a `private static final ObjectStreamField[]`, or a misspelled one |
+| SerialVersionUID | on | a `serialVersionUID` that isn't `static`, `final` and `long` |
+| SerializableClassMustDefineSerialVersionUID | off | a class that implements `Serializable` and has no `serialVersionUID` |
+
+SerialVersionUID doesn't ask for `private`, which the JVM doesn't need. A class that imports another `Serializable` isn't taken for a `java.io.Serializable`.
+
+### Logging
+
+| Rule | Default | Flags |
+|---|---|---|
+| LoggerForDifferentClass | off | a logger made for another class than the one it is in, or one around it (`LoggerFactory.getLogger(Other)`) |
+| LoggerWithWrongModifiers | off | a logger that isn't `private static final` |
+| LoggingSwallowsStacktrace | off | `log.error(x)` with one argument in a `catch` that doesn't throw, where `log` is a logger the class declares |
+| MultipleLoggers | off | a class with more than one logger |
+| PrintStackTrace | off | `e.printStackTrace()` or `StackTraceUtils.printSanitizedStackTrace(e)` |
+
+Unlike CodeNarc, LoggerForDifferentClass accepts the class around a nested one, and LoggingSwallowsStacktrace leaves a `catch` that throws alone.
 
 ### Jenkinsfiles
 

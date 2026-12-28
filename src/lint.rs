@@ -101,6 +101,9 @@ const PARTS: &[&[Rule]] = &[
     basic::LATE_RULES,
     exceptions::RULES,
     concurrency::RULES,
+    security::RULES,
+    serialization::RULES,
+    logging::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -153,6 +156,9 @@ mod general;
 mod gradle;
 mod imports;
 mod jenkins;
+mod logging;
+mod security;
+mod serialization;
 mod spock;
 mod suppress;
 mod themes;

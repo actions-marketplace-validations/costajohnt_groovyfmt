@@ -97,9 +97,26 @@ ThreadYield = true
 UseOfNotifyMethod = true
 VolatileArrayField = true
 WaitOutsideOfWhileLoop = true
+FileCreateTempFile = false
+GrailsMassAssignment = false
+InsecureRandom = true
+NonFinalPublicField = false
+ObjectFinalize = true
+PublicFinalizeMethod = true
+SystemExit = true
+UnsafeArrayDeclaration = true
+EnumCustomSerializationIgnored = true
+SerialPersistentFields = true
+SerialVersionUID = true
+SerializableClassMustDefineSerialVersionUID = false
+LoggerForDifferentClass = true
+LoggerWithWrongModifiers = true
+LoggingSwallowsStacktrace = true
+MultipleLoggers = true
+PrintStackTrace = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (201):
+# Enabled in the source, no groovyfmt equivalent yet (188):
 #   AbstractClassName, AbstractClassWithPublicConstructor, AddEmptyString,
 #   AssignCollectionSort, AssignCollectionUnique,
 #   AssignmentToStaticFieldFromInstanceMethod, BlankLineBeforePackage,
@@ -112,62 +129,58 @@ WaitOutsideOfWhileLoop = true
 #   CompareToWithoutComparable, ConfusingMultipleReturns, ConfusingTernary,
 #   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
 #   CouldBeElvis, CoupledTestCase, ElseBlockBraces, EmptyClass, EmptyMethod,
-#   EnumCustomSerializationIgnored, ExplicitArrayListInstantiation,
-#   ExplicitCallToAndMethod, ExplicitCallToDivMethod, ExplicitCallToGetAtMethod,
-#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod, ExplicitCallToModMethod,
-#   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
-#   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
-#   ExplicitCallToXorMethod, ExplicitGarbageCollection, ExplicitHashMapInstantiation,
-#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
-#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FieldName, FieldTypeRequired,
-#   FinalClassWithProtectedMember, ForStatementBraces, GStringAsMapKey,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod, ExplicitCallToDivMethod,
+#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
+#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
+#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
+#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitGarbageCollection,
+#   ExplicitHashMapInstantiation, ExplicitHashSetInstantiation,
+#   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
+#   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldName,
+#   FieldTypeRequired, FinalClassWithProtectedMember, ForStatementBraces, GStringAsMapKey,
 #   GetterMethodCouldBeProperty, GroovyLangImmutable, HardCodedWindowsFileSeparator,
 #   HardCodedWindowsRootDirectory, HashtableIsObsolete, IfStatementBraces,
 #   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
 #   IllegalString, IllegalSubclass, ImplementationAsType, ImportFromSunPackages,
-#   InsecureRandom, InterfaceName, InterfaceNameSameAsSuperInterface, InvertedCondition,
-#   InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
-#   JUnitFailWithoutMessage, JUnitLostTest, JUnitPublicField, JUnitPublicProperty,
-#   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
-#   JUnitUnnecessaryThrowsException, LineLength, LocaleSetDefault,
-#   LoggerForDifferentClass, LoggerWithWrongModifiers, LoggingSwallowsStacktrace,
-#   LongLiteralWithLowerCaseL, MisorderedStaticImports, MissingBlankLineAfterImports,
-#   MissingBlankLineAfterPackage, MissingBlankLineBeforeAnnotatedField, MultipleLoggers,
-#   MultipleUnaryOperators, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
-#   NoTabCharacter, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
-#   ObjectFinalize, OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, PackageName, PackageNameMatchesFilePath,
-#   ParameterAssignmentInFilterClosure, ParameterName, ParameterReassignment,
-#   PrintStackTrace, Println, PrivateFieldCouldBeFinal, PropertyName,
-#   PublicFinalizeMethod, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
-#   SerialPersistentFields, SerialVersionUID, SimpleDateFormatMissingLocale,
+#   InterfaceName, InterfaceNameSameAsSuperInterface, InvertedCondition, InvertedIfElse,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitLostTest, JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
+#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   LineLength, LocaleSetDefault, LongLiteralWithLowerCaseL, MisorderedStaticImports,
+#   MissingBlankLineAfterImports, MissingBlankLineAfterPackage,
+#   MissingBlankLineBeforeAnnotatedField, MultipleUnaryOperators, NestedForLoop,
+#   NoJavaUtilDate, NoScriptBindings, NoTabCharacter, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
+#   OptionalField, OptionalMethodParameter, PackageName, PackageNameMatchesFilePath,
+#   ParameterAssignmentInFilterClosure, ParameterName, ParameterReassignment, Println,
+#   PrivateFieldCouldBeFinal, PropertyName, PublicMethodsBeforeNonPublicMethods,
+#   RequiredRegex, RequiredString, ReturnsNullInsteadOfEmptyArray,
+#   ReturnsNullInsteadOfEmptyCollection, SimpleDateFormatMissingLocale,
 #   SpaceAfterNotOperator, SpaceAfterSemicolon, SpaceAroundMapEntryColon, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
-#   SystemErrPrint, SystemExit, SystemOutPrint, SystemRunFinalizersOnExit,
-#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryCollectionCall,
-#   UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
-#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
-#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
-#   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
-#   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
-#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,
+#   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
+#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
+#   UnnecessaryCollectCall, UnnecessaryCollectionCall, UnnecessaryConstructor,
+#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
+#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
+#   UnnecessaryDoubleInstantiation, UnnecessaryFail, UnnecessaryFinalOnPrivateMethod,
+#   UnnecessaryFloatInstantiation, UnnecessaryIfStatement,
+#   UnnecessaryInstantiationToGetClass, UnnecessaryIntegerInstantiation,
+#   UnnecessaryLongInstantiation, UnnecessaryNullCheck,
 #   UnnecessaryNullCheckBeforeInstanceOf, UnnecessaryPackageReference,
 #   UnnecessaryParenthesesForMethodCallWithClosure, UnnecessaryPublicModifier,
 #   UnnecessaryReturnKeyword, UnnecessarySafeNavigationOperator,
 #   UnnecessarySelfAssignment, UnnecessarySetter, UnnecessaryStringInstantiation,
 #   UnnecessaryTernaryExpression, UnnecessaryToString, UnnecessaryTransientModifier,
-#   UnsafeArrayDeclaration, UnusedArray, UnusedMethodParameter,
-#   UnusedPrivateMethodParameter, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested, VariableName,
-#   VectorIsObsolete, VolatileLongOrDoubleField, WhileStatementBraces
+#   UnusedArray, UnusedMethodParameter, UnusedPrivateMethodParameter,
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
+#   UseCollectNested, VariableName, VectorIsObsolete, VolatileLongOrDoubleField,
+#   WhileStatementBraces
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass
