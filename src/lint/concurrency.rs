@@ -84,7 +84,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "StaticDateFormatField",
         default: true,
-        description: "a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like, outside test files, and not where the file takes a lock around it or has a `main` method",
+        description: "a static field set from `DateFormat.getDateInstance()` and the like, or a `DateFormat` one set from `new SimpleDateFormat(...)`, outside test files, and not where the file takes a lock around it or has a `main` method",
         why: "Every thread shares a static field, and a `DateFormat` used by two threads at once gives wrong dates or fails at random. `DateTimeFormatter` is safe to share.",
         bad: "class Report {\n    static final DateFormat FORMAT = DateFormat.getDateInstance()\n}",
         good: "class Report {\n    static final DateTimeFormatter FORMAT = DateTimeFormatter.ISO_DATE\n}",
@@ -530,6 +530,7 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let made = |package: &str, class: &str| {
         values.iter().any(|x| {
             x.kind() == "object_creation_expression"
+                && x.child_by_field_name("body").is_none()
                 && x.child_by_field_name("type")
                     .is_some_and(|t| cx.is_jdk(&type_name(cx.src, t), package, class))
         })
@@ -543,7 +544,8 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         (
             "StaticDateFormatField",
             "DateFormat",
-            is("java.text", "DateFormat")
+            // another subclass may be safe to share
+            (is("java.text", "DateFormat") && made("java.text", "SimpleDateFormat"))
                 || from(
                     "java.text",
                     "DateFormat",
@@ -1058,6 +1060,15 @@ mod tests {
             "static main(args) { println F.format(new Date()) }",
         ] {
             assert_eq!(lines(&f(rest), rule), [], "{rest}");
+        }
+        for field in [
+            "DateFormat F = new IsoFormat()",
+            "DateFormat F",
+            "F = new SimpleDateFormat('y') { synchronized format(d) { super.format(d) } }",
+        ] {
+            let src = format!("class A {{\n  static {field}\n}}\n");
+            assert_eq!(lines(&src, "StaticDateFormatField"), [], "{field}");
+            assert_eq!(lines(&src, rule), [], "{field}");
         }
         let src = f("def f(d) { F.format(d) }");
         assert_eq!(lines_in("DateTest.groovy", &src, rule), []);

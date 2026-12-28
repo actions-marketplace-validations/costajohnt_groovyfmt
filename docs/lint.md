@@ -227,7 +227,7 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 | NestedSynchronization | off | a `synchronized` block inside another |
 | StaticCalendarField | off | a static `Calendar` field, or one set from `Calendar.getInstance()` |
 | StaticConnection | off | a static `java.sql.Connection` field |
-| StaticDateFormatField | on | a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like, outside test files, and not where the file takes a lock around it or has a `main` method |
+| StaticDateFormatField | on | a static field set from `DateFormat.getDateInstance()` and the like, or a `DateFormat` one set from `new SimpleDateFormat(...)`, outside test files, and not where the file takes a lock around it or has a `main` method |
 | StaticMatcherField | off | a static `Matcher` field |
 | StaticSimpleDateFormatField | on | a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`), outside test files, and not where the file takes a lock around it or has a `main` method |
 | SynchronizedMethod | off | a `synchronized` method |
