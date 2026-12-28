@@ -3,7 +3,7 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{has_modifier, operator};
+use super::ast::{annotations, has_modifier, operator};
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
     logging, security, serialization,
@@ -296,9 +296,13 @@ struct File<'t> {
     imports_a_package: OnceCell<bool>,
     /// Where each `throw` starts, in order.
     throws: OnceCell<Vec<usize>>,
-    /// The fields of each class asked about, by the class's node id.
-    fields: RefCell<HashMap<usize, HashMap<&'t str, Node<'t>>>>,
-    /// The parameters and variables of each method asked about, by its node id.
+    /// Each class asked about, by its node id, and the script.
+    types: RefCell<HashMap<usize, Type<'t>>>,
+    script: OnceCell<Type<'t>>,
+    /// What the file calls `lock()` or the like on.
+    locks: OnceCell<HashSet<&'t str>>,
+    /// The parameters and variables of each method or other member asked about, by its node
+    /// id.
     locals: RefCell<HashMap<usize, HashSet<&'t str>>>,
     /// The closures seen so far that a filtering method such as `findAll` calls.
     filters: RefCell<HashSet<usize>>,
@@ -312,6 +316,71 @@ struct File<'t> {
     /// Whether the file imports something of JUnit 4 or later, and an `Immutable`.
     junit: OnceCell<bool>,
     immutable: OnceCell<bool>,
+}
+
+/// What `Cx::field` asks of a class, or of a script's own code.
+struct Type<'t> {
+    /// In order.
+    members: Vec<Node<'t>>,
+    fields: HashMap<&'t str, Node<'t>>,
+    /// Whether it extends or implements something, as an anonymous class always does.
+    has_parent: bool,
+}
+
+impl<'t> Type<'t> {
+    fn new(src: &'t str, n: Node<'t>) -> Type<'t> {
+        let mut c = n.walk();
+        let has_parent = !is_type(n.kind())
+            || n.children(&mut c).any(|k| {
+                matches!(
+                    k.kind(),
+                    "superclass" | "super_interfaces" | "extends_interfaces"
+                )
+            });
+        Type::of(src, members(n), has_parent, |m| {
+            m.kind() == "field_declaration"
+        })
+    }
+
+    /// The script that `n` is in, whose fields are the variables marked `@Field`.
+    fn script(src: &'t str, n: Node<'t>) -> Type<'t> {
+        let mut root = n;
+        while let Some(p) = root.parent() {
+            root = p;
+        }
+        let mut c = root.walk();
+        let members = root.named_children(&mut c).collect();
+        Type::of(src, members, false, |m| {
+            m.kind().ends_with("_declaration") && annotations(src, *m).contains(&"Field")
+        })
+    }
+
+    fn of(
+        src: &'t str,
+        members: Vec<Node<'t>>,
+        has_parent: bool,
+        is_field: impl Fn(&Node<'t>) -> bool,
+    ) -> Type<'t> {
+        let mut fields = HashMap::new();
+        for m in members.iter().copied().filter(is_field) {
+            let all = super::unused::declarators(src, m);
+            fields.extend(all.into_iter().map(|(name, _)| (name, m)));
+        }
+        Type {
+            members,
+            fields,
+            has_parent,
+        }
+    }
+
+    /// The member that `n` is in.
+    fn member_at(&self, n: Node) -> Option<Node<'t>> {
+        let next = self
+            .members
+            .partition_point(|m| m.start_byte() <= n.start_byte());
+        let m = *self.members[..next].last()?;
+        (n.end_byte() <= m.end_byte()).then_some(m)
+    }
 }
 
 impl<'t> File<'t> {
@@ -533,42 +602,74 @@ impl<'t> Cx<'t, '_> {
         t.strip_suffix(name).and_then(|p| p.strip_suffix('.')) == Some(package)
     }
 
-    /// The declaration of the field or property `name` that the name means where the node
-    /// is, if no local hides it: of the class it is in, or of one around that.
+    /// The declaration of the field or property that `name` means where the node is: of the
+    /// class it is in, of one around that, or a script's `@Field`. `None` also when that
+    /// can't be told from the file: when the method or closure declares the name anywhere,
+    /// or a class on the way has a parent, which may have a field of that name. So `None`
+    /// doesn't mean that there is no such field.
     pub fn field(&self, name: &str) -> Option<Node<'t>> {
-        let mut all = self.file.fields.borrow_mut();
-        self.classes().find_map(|class| {
-            let fields = all.entry(class.id()).or_insert_with(|| {
-                members(class)
-                    .into_iter()
-                    .filter(|m| m.kind() == "field_declaration")
-                    .flat_map(|m| {
-                        super::unused::declarators(self.src, m)
-                            .into_iter()
-                            .map(move |(name, _)| (name, m))
-                    })
-                    .collect()
-            });
-            fields.get(name).copied()
-        })
+        let at = self.nodes[self.at];
+        for scope in self.around.iter().rev().map(|s| s.node) {
+            let kind = scope.kind();
+            if is_function(kind) && self.declares(scope, name) {
+                return None;
+            }
+            let anonymous =
+                kind == "object_creation_expression" && scope.child_by_field_name("body").is_some();
+            if !is_type(kind) && !anonymous {
+                continue;
+            }
+            let mut all = self.file.types.borrow_mut();
+            let class = all
+                .entry(scope.id())
+                .or_insert_with(|| Type::new(self.src, scope));
+            // a closure that a field is set to, or an initializer
+            if class.member_at(at).is_some_and(|m| self.declares(m, name)) {
+                return None;
+            }
+            if let Some(f) = class.fields.get(name) {
+                return Some(*f);
+            }
+            if class.has_parent {
+                return None;
+            }
+        }
+        if self.classes().next().is_some() {
+            return None; // a class doesn't see the variables of the script it is in
+        }
+        let script = self.file.script.get_or_init(|| Type::script(self.src, at));
+        if script.member_at(at).is_some_and(|m| self.declares(m, name)) {
+            return None;
+        }
+        script.fields.get(name).copied()
     }
 
-    /// Whether `method` has a parameter or variable `name` anywhere in it.
-    pub fn declares(&self, method: Node<'t>, name: &str) -> bool {
+    /// Whether `n` declares a parameter or variable `name` anywhere in it, the methods in it
+    /// left out.
+    fn declares(&self, n: Node<'t>, name: &str) -> bool {
         let mut all = self.file.locals.borrow_mut();
-        let names = all.entry(method.id()).or_insert_with(|| {
+        let names = all.entry(n.id()).or_insert_with(|| {
             let mut names = HashSet::new();
-            crate::preorder(method, |x| {
+            crate::preorder(n, |x| {
                 match x.kind() {
                     "local_variable_declaration" | "multi_assignment_declaration" => {
                         let all = super::unused::declarators(self.src, x);
                         names.extend(all.into_iter().map(|(name, _)| name));
                     }
-                    "formal_parameter" | "closure_parameter" => {
+                    "formal_parameter"
+                    | "closure_parameter"
+                    | "catch_formal_parameter"
+                    | "resource"
+                    | "type_pattern"
+                    | "instanceof_expression" => {
                         names.insert(name_of(self.src, x));
                     }
+                    "for_in_statement" => {
+                        let all = ["variable", "index"].map(|f| x.child_by_field_name(f));
+                        names.extend(all.into_iter().flatten().map(|v| text(v, self.src)));
+                    }
                     // has its own
-                    "method_declaration" if x != method => return false,
+                    "method_declaration" if x != n => return false,
                     _ => {}
                 }
                 true
@@ -592,6 +693,26 @@ impl<'t> Cx<'t, '_> {
     pub fn filter_parameter(&self, name: &str) -> bool {
         let all = self.file.parameters.borrow();
         all.get(name).is_some_and(|ps| ps.last() == Some(&true))
+    }
+
+    /// Whether the file calls `name.lock()`, `name.tryLock()` or the like.
+    pub fn taken_as_lock(&self, name: &str) -> bool {
+        let all = self.file.locks.get_or_init(|| {
+            self.calls()
+                .filter(|(_, f)| f.to_ascii_lowercase().contains("lock"))
+                .filter_map(|(o, _)| o.map(|o| text(o, self.src).trim_start_matches("this.")))
+                .collect()
+        });
+        all.contains(name)
+    }
+
+    /// The method calls of the whole file.
+    fn calls(&self) -> impl Iterator<Item = (Option<Node<'t>>, &'t str)> + '_ {
+        let calls = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind(), "method_invocation" | "command_chain"));
+        calls.filter_map(|n| called(self.src, *n))
     }
 
     /// The full name of the class the file imports as `name`.

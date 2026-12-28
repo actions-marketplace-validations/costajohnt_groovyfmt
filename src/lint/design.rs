@@ -471,13 +471,10 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     else {
         return;
     };
-    let Some(method) = cx
+    let in_method = cx
         .declaration()
-        .filter(|m| m.kind() == "method_declaration" && !has_modifier(*m, "static"))
-    else {
-        return;
-    };
-    if cx.field(name).is_some_and(|f| has_modifier(f, "static")) && !cx.declares(method, name) {
+        .is_some_and(|m| m.kind() == "method_declaration" && !has_modifier(m, "static"));
+    if in_method && cx.field(name).is_some_and(|f| has_modifier(f, "static")) {
         v.push(at(
             n,
             "AssignmentToStaticFieldFromInstanceMethod",

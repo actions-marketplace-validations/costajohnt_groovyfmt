@@ -233,8 +233,8 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 | SynchronizedMethod | off | a `synchronized` method |
 | SynchronizedOnBoxedPrimitive | on | `synchronized` on a field of a boxed type (`Integer`, `Boolean`, ...) |
 | SynchronizedOnGetClass | on | `synchronized (getClass())` |
-| SynchronizedOnReentrantLock | on | `synchronized` on a `ReentrantLock` field |
-| SynchronizedOnString | on | `synchronized` on a `String` field |
+| SynchronizedOnReentrantLock | on | `synchronized` on a `ReentrantLock` field that the file also calls `lock()` or the like on |
+| SynchronizedOnString | on | `synchronized` on a field set to a string literal |
 | SynchronizedOnThis | off | `synchronized (this)` |
 | SynchronizedReadObjectMethod | off | a private `readObject(ObjectInputStream)` of a Serializable class that is `synchronized`, or whose whole body is |
 | ThisReferenceEscapesConstructor | off | a constructor that passes `this` to a call |

@@ -138,16 +138,16 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "SynchronizedOnReentrantLock",
         default: true,
-        description: "`synchronized` on a `ReentrantLock` field",
+        description: "`synchronized` on a `ReentrantLock` field that the file also calls `lock()` or the like on",
         why: "It takes the object's own monitor, not the lock: a thread that called `lock()` doesn't keep this one out.",
-        bad: "class Stats {\n    private final ReentrantLock lock = new ReentrantLock()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
+        bad: "class Stats {\n    private final ReentrantLock lock = new ReentrantLock()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n    void reset() {\n        lock.lock()\n        try { n = 0 } finally { lock.unlock() }\n    }\n}",
         good: "class Stats {\n    private final ReentrantLock lock = new ReentrantLock()\n    void add() {\n        lock.lock()\n        try { n++ } finally { lock.unlock() }\n    }\n}",
         fixable: false,
     },
     Rule {
         name: "SynchronizedOnString",
         default: true,
-        description: "`synchronized` on a `String` field",
+        description: "`synchronized` on a field set to a string literal",
         why: "The JVM keeps one object for each string constant, so code that has nothing to do with this can hold the same lock.",
         bad: "class Stats {\n    private final String lock = 'lock'\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
         good: "class Stats {\n    private final Object lock = new Object()\n    void add() {\n        synchronized (lock) { n++ }\n    }\n}",
@@ -295,8 +295,30 @@ fn null_checked<'t>(src: &'t str, n: Node<'t>) -> Option<&'t str> {
     (var.kind() == "identifier").then(|| text(var, src))
 }
 
-/// DoubleCheckedLocking. CodeNarc reports it on a `volatile` field too, where the pattern is
-/// correct; groovyfmt doesn't.
+/// The boxed types.
+const BOXED: &[&str] = &[
+    "Byte",
+    "Short",
+    "Integer",
+    "Long",
+    "Float",
+    "Double",
+    "Character",
+    "Boolean",
+];
+
+/// Whether no thread can see a value of type `t` half made: a primitive, a boxed one, or a
+/// String, whose own fields are final (JLS 17.5).
+fn is_safe_to_publish(cx: &Cx, t: &str) -> bool {
+    matches!(
+        t,
+        "byte" | "short" | "int" | "long" | "float" | "double" | "char" | "boolean"
+    ) || cx.is_jdk(t, "java.lang", "String")
+        || BOXED.iter().any(|b| cx.is_jdk(t, "java.lang", b))
+}
+
+/// DoubleCheckedLocking, on a field the file declares. CodeNarc reports it on a `volatile`
+/// field and on a local variable too, where the pattern is correct; groovyfmt doesn't.
 pub(super) fn double_checked(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let Some(inner) = n
         .child_by_field_name("consequence")
@@ -321,8 +343,13 @@ pub(super) fn double_checked(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                 && a.child_by_field_name("left")
                     .is_some_and(|l| text(l, cx.src) == x)
         });
-    let volatile = cx.field(x).is_some_and(|f| has_modifier(f, "volatile"));
-    if let Some(a) = assigned.filter(|_| x == y && !volatile) {
+    let shared = || {
+        cx.field(x).is_some_and(|f| {
+            let t = f.child_by_field_name("type").map(|t| type_name(cx.src, t));
+            !has_modifier(f, "volatile") && !t.is_some_and(|t| is_safe_to_publish(cx, &t))
+        })
+    };
+    if let Some(a) = assigned.filter(|_| x == y && shared()) {
         v.push(at(
             a,
             "DoubleCheckedLocking",
@@ -533,25 +560,39 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// The type of a field: as declared, or else that of the literal it is set from.
-fn field_type(src: &str, f: Node) -> Option<String> {
-    if let Some(t) = f.child_by_field_name("type").map(|t| type_name(src, t))
-        && t != "def"
-    {
-        return Some(t);
-    }
+/// The type of the object that a lock field holds: as declared, or else that of the literal a
+/// final field is set from. `None` for one set from a `new` (`new String('lock')`), which is
+/// an object of its own, and for a `String` not set from a literal, which may be one.
+fn lock_type(cx: &Cx, f: Node) -> Option<String> {
     let mut c = f.walk();
     let value = f
         .named_children(&mut c)
-        .find_map(|d| d.child_by_field_name("value"))?;
-    let t = match value.kind() {
-        "string_literal" if !super::has_interpolation(value) => "String",
-        "boolean_literal" => "Boolean",
-        "number_literal" => "Integer",
-        _ => return None,
+        .find_map(|d| d.child_by_field_name("value"));
+    let literal = value.and_then(|x| match x.kind() {
+        "string_literal" if !super::has_interpolation(x) => Some("String"),
+        "boolean_literal" => Some("Boolean"),
+        "number_literal" => Some("Integer"),
+        _ => None,
+    });
+    let declared = f
+        .child_by_field_name("type")
+        .map(|t| type_name(cx.src, t))
+        .filter(|t| t != "def");
+    let Some(t) = declared else {
+        return literal
+            .filter(|_| has_modifier(f, "final"))
+            .map(String::from);
     };
-    Some(t.into())
+    let own = if cx.is_jdk(&t, "java.lang", "String") {
+        literal.is_none()
+    } else {
+        value.is_some_and(|x| x.kind() == "object_creation_expression")
+            && !cx.is_jdk(&t, LOCKS, "ReentrantLock")
+    };
+    (!own).then_some(t)
 }
+
+const LOCKS: &str = "java.util.concurrent.locks";
 
 /// The rules on what a `synchronized` block locks, and on where it is.
 pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
@@ -588,10 +629,14 @@ pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         ));
         return;
     }
-    let Some(t) = cx.field(name).and_then(|f| field_type(cx.src, f)) else {
+    let Some(t) = cx.field(name).and_then(|f| lock_type(cx, f)) else {
         return;
     };
-    if cx.is_jdk(&t, "java.util.concurrent.locks", "ReentrantLock") {
+    if cx.is_jdk(&t, LOCKS, "ReentrantLock") {
+        // only a monitor, if nothing takes it as a lock
+        if !cx.taken_as_lock(name) {
+            return;
+        }
         v.push(at(
             n,
             "SynchronizedOnReentrantLock",
@@ -603,19 +648,7 @@ pub(super) fn synchronized(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "SynchronizedOnString",
             format!("Equal string constants are one object, so other code can hold the lock {name}; lock an Object"),
         ));
-    } else if [
-        "Byte",
-        "Short",
-        "Integer",
-        "Long",
-        "Float",
-        "Double",
-        "Character",
-        "Boolean",
-    ]
-    .iter()
-    .any(|b| cx.is_jdk(&t, "java.lang", b))
-    {
+    } else if BOXED.iter().any(|b| cx.is_jdk(&t, "java.lang", b)) {
         v.push(at(
             n,
             "SynchronizedOnBoxedPrimitive",
@@ -758,7 +791,14 @@ mod tests {
         let inner = "if (null == x) { x = g() }";
         assert_eq!(f("static x", inner), vec![6]);
         assert_eq!(f("static x", "if (!x) x = g()"), vec![6]);
+        assert_eq!(f("Map x", inner), vec![6]);
         for (field, inner) in [
+            // every thread sees these whole
+            ("boolean x", "if (!x) x = g()"),
+            ("private String x", inner),
+            ("java.lang.Integer x", inner),
+            // a field of a parent, or none at all
+            ("def y", inner),
             ("static volatile x", inner),
             ("static x", "if (y == null) { x = g() }"),
             ("static x", "if (x == null) { y = g() }"),
@@ -766,6 +806,36 @@ mod tests {
             ("static x", "x = g()"),
         ] {
             assert_eq!(f(field, inner), Vec::<usize>::new(), "{field} {inner}");
+        }
+    }
+
+    #[test]
+    fn double_checked_locking_on_something_else() {
+        let found = |src: &str| lines(src, "DoubleCheckedLocking");
+        let lock = "if (x == null) { synchronized (l) { if (x == null) { x = g() } } }";
+        // a script's field
+        assert_eq!(found(&format!("@Field Map x\ndef f() {{ {lock} }}\n")), [2]);
+        assert_eq!(
+            found(&format!("@Field volatile Map x\ndef f() {{ {lock} }}\n")),
+            []
+        );
+        // variables of a method, a closure and a script
+        for src in [
+            format!("def x = c[k]\n{lock}\n"),
+            format!("class A {{\n  def x\n  def f(x) {{ {lock} }}\n}}\n"),
+            format!("class A {{\n  def x\n  def f() {{ def x = c[k]; {lock} }}\n}}\n"),
+            format!("class A {{\n  def x\n  def f() {{ c.each {{ x -> {lock} }} }}\n}}\n"),
+            format!("class A {{\n  def x\n  def f() {{ for (x in c) {{ {lock} }} }}\n}}\n"),
+            format!("class A {{\n  def x\n  def f = {{ x -> {lock} }}\n}}\n"),
+            format!("class A {{\n  def x\n  {{ def x = c[k]; {lock} }}\n}}\n"),
+            // what a parent has, which hides a field of the class around
+            format!("class A {{ volatile x }}\nclass B extends A {{\n  def f() {{ {lock} }}\n}}\n"),
+            format!("class A {{\n  def x\n  class B extends C {{ def f() {{ {lock} }} }}\n}}\n"),
+            format!("class A {{\n  def x\n  def r = new C() {{ def f() {{ {lock} }} }}\n}}\n"),
+            // a script's field isn't a class's
+            format!("@Field Map x\nclass A {{ def f() {{ {lock} }} }}\n"),
+        ] {
+            assert_eq!(found(&src), [], "{src}");
         }
     }
 
@@ -795,7 +865,7 @@ mod tests {
 
     #[test]
     fn synchronized_locks() {
-        let src = "class A {\n  Integer a; String b; ReentrantLock c; Object d\n  synchronized f() {\n    synchronized (a) { }\n    synchronized (b) { }\n    synchronized (c) { }\n    synchronized (d) { }\n    synchronized (getClass()) { }\n    synchronized (this) {\n      synchronized (d) { }\n      g { synchronized (d) { } }\n    }\n    synchronized (A) { }\n    synchronized (d.getClass()) { }\n  }\n}\n";
+        let src = "class A {\n  Integer a; String b = 'b'; ReentrantLock c; Object d\n  synchronized f() {\n    synchronized (a) { }\n    synchronized (b) { }\n    synchronized (c) { }\n    synchronized (d) { }\n    synchronized (getClass()) { }\n    synchronized (this) {\n      synchronized (d) { }\n      g { synchronized (d) { } }\n    }\n    synchronized (A) { }\n    synchronized (d.getClass()) { }\n    c.lock()\n  }\n}\n";
         for (rule, at) in [
             ("SynchronizedMethod", vec![3]),
             ("SynchronizedOnBoxedPrimitive", vec![4]),
@@ -814,6 +884,63 @@ mod tests {
         let src = "class A {\n  final a = 'x'\n  static final b = 1\n  final c = new Object()\n  class B {\n    def c\n    def f() {\n      synchronized (a) { }\n      synchronized (b) { }\n      synchronized (c) { }\n    }\n  }\n}\n";
         assert_eq!(lines(src, "SynchronizedOnString"), vec![8]);
         assert_eq!(lines(src, "SynchronizedOnBoxedPrimitive"), vec![9]);
+    }
+
+    #[test]
+    fn locks_of_another_kind() {
+        let f = |field: &str, method: &str| {
+            let src = format!("class A {{\n  {field}\n  {method}\n}}\n");
+            let v = crate::lint::lint(&src).expect("parses").into_iter();
+            v.filter(|v| v.rule.starts_with("SynchronizedOn") && v.rule != "SynchronizedOnThis")
+                .count()
+        };
+        let lock = "def f() { synchronized (x) { } }";
+        assert_eq!(f("String x = 'x'", lock), 1);
+        assert_eq!(f("Integer x", lock), 1);
+        assert_eq!(
+            f(
+                "ReentrantLock x",
+                "def f() { synchronized (x) { x.lock() } }"
+            ),
+            1
+        );
+        assert_eq!(
+            f(
+                "ReentrantLock x",
+                "def f() { synchronized (x) { this.x.tryLock() } }"
+            ),
+            1
+        );
+        for (field, method) in [
+            // another variable of the name
+            ("String x = 'x'", "def f(Object x) { synchronized (x) { } }"),
+            (
+                "Integer x",
+                "def f() { def x = new Object(); synchronized (x) { } }",
+            ),
+            (
+                "Integer x",
+                "def f() { xs.each { x -> synchronized (x) { } } }",
+            ),
+            (
+                "Integer x",
+                "def f() { for (x in xs) { synchronized (x) { } } }",
+            ),
+            (
+                "Integer x",
+                "def f() { try { } catch (Exception x) { synchronized (x) { } } }",
+            ),
+            // an object of its own
+            ("final String x = new String('x')", lock),
+            ("final Integer x = new Integer(1)", lock),
+            // it may be one, or become one
+            ("final String x", lock),
+            ("def x = 1", lock),
+            // only used as a monitor
+            ("ReentrantLock x", lock),
+        ] {
+            assert_eq!(f(field, method), 0, "{field} {method}");
+        }
     }
 
     #[test]
