@@ -58,16 +58,25 @@ const FORMATTER: &[(&str, &str)] = &[
     ("SpaceAfterIf", SPACING),
     ("SpaceAfterMethodCallName", SPACING),
     ("SpaceAfterMethodDeclarationName", SPACING),
+    ("SpaceAfterNotOperator", SPACING),
     ("SpaceAfterOpeningBrace", SPACING),
+    ("SpaceAfterSemicolon", SPACING),
     ("SpaceAfterSwitch", SPACING),
     ("SpaceAfterWhile", SPACING),
     ("SpaceAroundClosureArrow", SPACING),
+    (MAP_COLON, SPACING),
     ("SpaceAroundOperator", SPACING),
     ("SpaceBeforeClosingBrace", SPACING),
     ("SpaceBeforeOpeningBrace", SPACING),
     ("SpaceInsideParentheses", SPACING),
 ];
 const SPACING: &str = "normalize_spacing = true";
+/// The rule on the spaces around a map entry's colon. Out of the box it asks for `key:value`;
+/// nearly every configuration that has it on sets it to `key: value`, which is what the
+/// formatter writes.
+const MAP_COLON: &str = "SpaceAroundMapEntryColon";
+const MAP_COLON_DIFFERS: &str =
+    "normalize_spacing writes `key: value`, where the source asks for `key:value`";
 
 /// A rule as CodeNarc would hold it after reading the configuration: CodeNarc runs each
 /// instance, so a rule is on when any instance of it is.
@@ -1039,6 +1048,15 @@ impl Import {
             .unwrap_or(Severity::Warning)
     }
 
+    /// Whether the configuration asks for a space after a map entry's colon.
+    fn spaced_colon(&self) -> bool {
+        let after = self
+            .props
+            .iter()
+            .rfind(|(r, p, _)| r == MAP_COLON && p == "characterAfterColonRegex");
+        after.is_some_and(|(_, _, v)| v.contains("\\s") || v.contains(' '))
+    }
+
     /// The `.groovyfmt.toml` text: suggested formatter settings, the `[lint]` table, and
     /// the report of what isn't carried over, as comments.
     pub fn toml(&self) -> String {
@@ -1051,7 +1069,10 @@ impl Import {
         let fmt: Vec<(&str, &str)> = FORMATTER
             .iter()
             .filter(|(n, _)| states.get(n) == Some(&true))
-            .copied()
+            .map(|&(n, how)| match n {
+                MAP_COLON if !self.spaced_colon() => (n, MAP_COLON_DIFFERS),
+                _ => (n, how),
+            })
             .collect();
         let typed: Vec<&str> = on.iter().copied().filter(|n| needs_types(n)).collect();
         let missing: Vec<&str> = on
@@ -1127,7 +1148,7 @@ impl Import {
             "Rule properties ignored",
             self.props
                 .iter()
-                .filter(|(r, _, _)| kept(r))
+                .filter(|(r, _, _)| kept(r) && !(r == MAP_COLON && self.spaced_colon()))
                 .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v)))
                 .collect(),
         );
@@ -1992,6 +2013,22 @@ mod tests {
         let b = import(&[f]).unwrap().toml();
         assert_eq!(a, b);
         assert!(a.contains("# normalize_spacing = true\n"), "{a}");
+    }
+
+    #[test]
+    fn a_map_entrys_colon_is_the_formatters_when_a_space_follows() {
+        let d = Dir::new("colon");
+        for (after, theirs) in [("", false), (r"characterAfterColonRegex = /\s/", true)] {
+            let f = d.write(
+                "c.groovy",
+                &format!("ruleset {{\n    SpaceAroundMapEntryColon {{\n{after}\n    }}\n}}\n"),
+            );
+            let t = import(&[f]).unwrap().toml().replace("\n# ", " ");
+            let list = |s: &str| t.contains(&format!("SpaceAroundMapEntryColon: {s}"));
+            assert_eq!(list(SPACING), theirs, "{t}");
+            assert_eq!(list(MAP_COLON_DIFFERS), !theirs, "{t}");
+            assert!(!t.contains("characterAfterColonRegex"), "{t}");
+        }
     }
 
     #[test]

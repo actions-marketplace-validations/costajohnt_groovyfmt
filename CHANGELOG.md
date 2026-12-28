@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- 11 CodeNarc rules on layout, all off by default: `ClassStartsWithBlankLine`, `BlockEndsWithBlankLine`, `MissingBlankLineAfterImports`, `TrailingComma` and others. `--fix` fixes all but `NoTabCharacter`, and never against the formatter: after either has run, the other changes nothing back.
+- `--import-codenarc` lists SpaceAfterNotOperator, SpaceAfterSemicolon and SpaceAroundMapEntryColon as rules the formatter covers with `normalize_spacing`.
+
+### Changed
+
+- `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
+
 ## 0.33.0 (2026-12-28)
 
 `--lint` has 188 rules, 96 of them new, and 17 of the new ones are on by default. A run that passed with 0.32.1 can fail with this version if one of them reports something. In 23,981 files of seven open source projects they make 15 reports, in 9 files. Turn a rule off with `RuleName = false` in `[lint]`, or accept what is there with `--write-baseline`. The 17 are DoubleCheckedLocking, EnumCustomSerializationIgnored, GroovyLangImmutable, InconsistentPropertyLocking, InconsistentPropertySynchronization, JUnitLostTest, ParameterAssignmentInFilterClosure, SerialPersistentFields, SerialVersionUID, StaticDateFormatField, StaticSimpleDateFormatField, SynchronizedOnBoxedPrimitive, SynchronizedOnReentrantLock, SynchronizedOnString, UnnecessaryCollectionCall, UnusedArray and WaitOutsideOfWhileLoop.

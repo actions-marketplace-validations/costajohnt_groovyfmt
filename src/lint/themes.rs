@@ -6,7 +6,7 @@
 use super::ast::{annotations, has_modifier, operator};
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    logging, security, serialization,
+    layout, logging, security, serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -24,6 +24,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    layout::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -154,6 +155,18 @@ const ANY_CALL: On = On(SECURITY.0
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
+/// The rules of `layout`, which have a pass of their own, and those of them that look at more
+/// than the file's first lines.
+pub(super) const LAYOUT: On = On::theme(layout::RULES);
+pub(super) const LAYOUT_NODES: On = On::of(&[
+    "BlockEndsWithBlankLine",
+    "BlockStartsWithBlankLine",
+    "ClassEndsWithBlankLine",
+    "ClassStartsWithBlankLine",
+    "ClosureStatementOnOpeningLineOfMultipleLineClosure",
+    "MissingBlankLineBeforeAnnotatedField",
+    "TrailingComma",
+]);
 /// The rules for which `check` looks at `MORE_KINDS`.
 const NEED_MORE: On = On(RETURNS.0
     | BOOLEANS.0
@@ -1148,6 +1161,13 @@ pub(super) mod tests {
             .filter(|v| v.rule == rule)
             .map(|v| v.line)
             .collect()
+    }
+
+    /// What the rules that aren't in `PARTS` report in `src`.
+    pub fn unthemed(src: &str) -> Vec<Violation> {
+        let mut vs = crate::lint::lint(src).expect("parses");
+        vs.retain(|v| !themed(v.rule));
+        vs
     }
 
     #[test]

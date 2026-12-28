@@ -107,6 +107,7 @@ const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    layout::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -162,6 +163,7 @@ mod gradle;
 mod imports;
 mod jenkins;
 mod junit;
+mod layout;
 mod logging;
 mod security;
 mod serialization;
@@ -220,6 +222,11 @@ pub fn opt_in_fixes(vs: &mut [Violation], src: &str, compile: Option<&str>) {
     if let Some(with) = compile {
         gradle::opt_in_compile(vs, src, with);
     }
+}
+
+/// Whether `rule` is on the layout of the code only.
+pub(crate) fn is_layout(rule: &str) -> bool {
+    layout::holds(rule)
 }
 
 /// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, judged without the
@@ -350,6 +357,10 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     unused::check(src, &source, &unused_nodes, &name_leaves, &dynamic, &mut v);
     imports::check(path, src, &import_nodes, &mut v);
     themes::check(path, src, base.themes, &themed, &name_leaves, &mut v);
+    if base.themes.any(themes::LAYOUT) {
+        let lines = layout::Lines::new(src, &nodes);
+        layout::check(base.themes, &lines, &about, &mut v);
+    }
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
@@ -479,6 +490,7 @@ fn own_lines(src: &str, n: Node) -> Option<Edit> {
 
 #[cfg(test)]
 mod tests {
+    use super::themes::tests::unthemed;
     use super::*;
     use std::collections::HashSet;
 
@@ -544,7 +556,7 @@ mod tests {
                 "{src:?}"
             );
             // and unused, named as Groovy reads it
-            let vs = lint(&format!("{f}\nx()\n")).unwrap();
+            let vs = unthemed(&format!("{f}\nx()\n"));
             assert_eq!(
                 vs.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
                 vec!["The [java.util.concurrent.TimeUnit] import is never referenced"],
@@ -814,7 +826,7 @@ mod tests {
                 "{imports}{}",
                 "// lorem ipsum dolor sit amet\n".repeat(n * 16 / 3)
             );
-            assert_eq!(lint(&src).expect("parses").len(), n);
+            assert_eq!(unthemed(&src).len(), n);
         };
         // up to 10 MB, the largest file linted
         crate::scaling::assert_scales_up_to(
@@ -1074,8 +1086,7 @@ mod tests {
         // #192: Hubitat appends the `#include`d library, which uses the file's imports;
         // the last import of a name wins, so removing one can switch the class
         let fixes = |src: &str| -> Vec<(&'static str, usize, bool)> {
-            lint(src)
-                .expect("parses")
+            unthemed(src)
                 .into_iter()
                 .map(|v| (v.rule, v.line, v.fix.is_some()))
                 .collect()
@@ -1225,12 +1236,12 @@ mod tests {
         // a Jenkins shared library or a Grape dependency is loaded by the annotation
         let src =
             "@Library('lib@master')\nimport org.foo.Zot\n@Grab('a:b:1') import c.D\nimport e.F\n";
-        let v = lint(src).expect("parses");
+        let v = unthemed(src);
         assert_eq!(
             v.iter().map(|v| (v.rule, v.line)).collect::<Vec<_>>(),
             vec![("UnusedImport", 4)]
         );
-        let dup = lint("@Grab('a:b:1') import c.D\n@Grab('a:b:1') import c.D\nD.go()\n").unwrap();
+        let dup = unthemed("@Grab('a:b:1') import c.D\n@Grab('a:b:1') import c.D\nD.go()\n");
         assert_eq!(dup.len(), 1);
         assert_eq!((dup[0].rule, dup[0].fix.clone()), ("DuplicateImport", None));
     }
