@@ -46,26 +46,26 @@ How each step changed the share of corpus files that parse cleanly:
 
 ## Speed
 
-Against [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) 19.0.3 (CodeNarc 3.7.0, Temurin 21, its default heap and 4 threads) on the [spock](https://github.com/spockframework/spock) repository at 16fda0ec, 638 files. Both ran on the same 6-core arm64 Linux VM. Times are medians of 3 to 20 runs.
+Against [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) 19.0.3 (CodeNarc 3.7.0, Temurin 21, its default heap and 4 threads) on the [spock](https://github.com/spockframework/spock) repository at 16fda0ec, 638 files. Both ran on the same 6-core arm64 Linux VM. Times are medians of 5 to 20 runs.
 
 | task | npm-groovy-lint | groovyfmt |
 |---|---|---|
-| lint, the 51 rules both have, from a cold start | 10.7 s | 0.053 s |
-| the same, server running, every file changed | 5.3 s | |
-| the same, server running, no file changed | 3.8 s | |
-| lint, each tool's default rules, from a cold start | 12.6 s | 0.042 s |
-| the same, server running, every file changed | 5.8 s | |
-| format, server running, `--nolintafter` | 7.6 s | 0.173 s |
-| format, from a cold start, `--nolintafter` | 18.0 s | |
+| lint, the 147 rules both have, from a cold start | 13.1 s | 0.060 s |
+| the same, server running, every file changed | 5.9 s | |
+| the same, server running, no file changed | 3.5 s | |
+| lint, each tool's default rules, from a cold start | 12.3 s | 0.045 s |
+| the same, server running, every file changed | 5.5 s | |
+| format, server running, `--nolintafter` | 7.7 s | 0.179 s |
+| format, from a cold start, `--nolintafter` | 17.3 s | |
 
 npm-groovy-lint starts a server that later runs reuse, and caches the results of files that haven't changed. groovyfmt has neither, so it has one time per task.
 
-The groovyfmt figures are for the static Linux binary built from commit 66dd2f1, after 0.32.1. The release itself is slower: its memory allocator held the Linux binaries back ([changelog](../CHANGELOG.md)).
+The groovyfmt figures are for the static Linux binary built from commit 7d6260c, after 0.32.1. The release itself is slower: its memory allocator held the Linux binaries back ([changelog](../CHANGELOG.md)).
 
 What to know when reading them:
 
-- With the 51 shared rules npm-groovy-lint reports 5,320 violations and groovyfmt 5,192. We didn't compare them one by one.
-- The default rule sets differ: npm-groovy-lint's has 149 rules, far more than groovyfmt has on by default.
+- With the 147 shared rules npm-groovy-lint reports 5,828 violations and groovyfmt 5,627. We didn't compare them one by one.
+- The default rule sets differ: npm-groovy-lint's has 149 rules, and groovyfmt has 85 on by default.
 - The two formatters don't do the same work. npm-groovy-lint applies the fixes of 40 layout rules (indentation, braces, blank lines, spacing), and groovyfmt by default re-indents, trims trailing whitespace and collapses blank lines.
 - Without `--nolintafter`, `npm-groovy-lint --format` lints everything again once it has formatted. That run hadn't finished after 10 minutes, when we stopped it, and we don't know why. Earlier versions of this page gave only that result.
 - groovyfmt skips the 9 spock files it can't parse, which npm-groovy-lint still processes. All 9 are generated AST snapshots used as test fixtures, and 8 of them aren't valid Groovy source.
