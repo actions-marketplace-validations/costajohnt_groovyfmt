@@ -882,6 +882,8 @@ for (ff in xs) { }
             ("a?.f({ b })\n", "a?.f { b }\n"),
             ("f({ a }, { b })\n", "f({ a }) { b }\n"),
             ("if (f({ b })) { }\n", "if (f { b }) { }\n"),
+            // the last statement of a method that has to return something
+            ("int f() {\n  a({ b })\n}\n", "int f() {\n  a { b }\n}\n"),
             ("f(1, { g(2, { c }) })\n", "f(1) { g(2) { c } }\n"),
             ("f(a,\n  {\n    b\n  })\n", "f(a) {\n    b\n  }\n"),
         ] {

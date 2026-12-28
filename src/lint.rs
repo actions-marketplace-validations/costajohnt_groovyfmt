@@ -243,13 +243,14 @@ pub(crate) fn is_layout(rule: &str) -> bool {
     layout::holds(rule) || braces::holds(rule)
 }
 
-/// Whether the fix of another rule can add or remove what `rule` reports, without anything
-/// being wrong: how the code is laid out, what is a duplicate, what comes first.
+/// Whether the fix of another rule can change what `rule` reports, without anything being
+/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first, or
+/// whether a `return` can be added.
 pub(crate) fn depends_on_the_rest(rule: &str) -> bool {
     is_measure(rule)
         || is_layout(rule)
         || duplicates::holds(rule)
-        || rule == "MisorderedStaticImports"
+        || matches!(rule, "MisorderedStaticImports" | "ImplicitReturnStatement")
 }
 
 /// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
