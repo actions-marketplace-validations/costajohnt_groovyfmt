@@ -1,0 +1,698 @@
+//! The rules on conditions, concatenations and `collect` calls that Groovy has a shorter or
+//! clearer way to write.
+//!
+//! A fix moves or repeats code, so none is offered for a long statement, or where a comment
+//! would be lost. What was run on Groovy 2.4, 3, 4 and 5 is in the tests.
+
+use super::ast::{is_path, operator, unparen};
+use super::options::{Opt, Preset, RuleOptions};
+use super::shorter::number_type;
+use super::themes::{Cx, arguments, block_statements, called, name_of};
+use super::unnecessary::{IMPLICIT_ELSE, last_statement, next_statement};
+use super::{Edit, Rule, Violation, at, has_interpolation};
+use crate::text;
+use tree_sitter::Node;
+
+pub(super) const RULES: &[Rule] = &[
+    // Simpler code (src/lint/simplify.rs)
+    Rule {
+        name: "AddEmptyString",
+        default: false,
+        description: "`'' + x`",
+        why: "It makes a string of `x` by way of another. `x.toString()` or `String.valueOf(x)` says what is meant.",
+        bad: "def text = '' + total",
+        good: "def text = total.toString()",
+        fixable: false,
+    },
+    Rule {
+        name: "ConfusingTernary",
+        default: false,
+        description: "`x != y ? a : b` or `!x ? a : b`; not a comparison with null, `true` or `false`",
+        why: "The answer for no comes first. `x == y ? b : a` is easier to read.",
+        bad: "def fee = !order.paid ? 10 : 0",
+        good: "def fee = order.paid ? 0 : 10",
+        fixable: true,
+    },
+    Rule {
+        name: "ConsecutiveLiteralAppends",
+        default: false,
+        description: "`append('a').append('b')`, two constants one after the other on a line",
+        why: "One call with one constant does the same.",
+        bad: "def out = new StringBuilder()\nout.append('total').append(': ').append(total)",
+        good: "def out = new StringBuilder()\nout.append('total: ').append(total)",
+        fixable: true,
+    },
+    Rule {
+        name: "ConsecutiveStringConcatenation",
+        default: false,
+        description: "`'a' + 'b'`, two constants on a line, at least one of them a string",
+        why: "They can be one constant.",
+        bad: "def text = 'total' + ': ' + total",
+        good: "def text = 'total: ' + total",
+        fixable: true,
+    },
+    Rule {
+        name: "CouldBeElvis",
+        default: false,
+        description: "`if (!x) { x = y }` without an `else`",
+        why: "`x = x ?: y` says it in one line.",
+        bad: "def greet(name) {\n    if (!name) {\n        name = 'you'\n    }\n    println \"Hello $name\"\n}",
+        good: "def greet(name) {\n    name = name ?: 'you'\n    println \"Hello $name\"\n}",
+        fixable: true,
+    },
+    Rule {
+        name: "IfStatementCouldBeTernary",
+        default: false,
+        description: "an `if` and its `else` that only return a constant each, a string, list or map included",
+        why: "`return x ? a : b` says it in one line.",
+        bad: "def label(order) {\n    if (order.paid) {\n        return 'paid'\n    } else {\n        return 'open'\n    }\n}",
+        good: "def label(order) {\n    return order.paid ? 'paid' : 'open'\n}",
+        fixable: true,
+    },
+    Rule {
+        name: "InvertedCondition",
+        default: false,
+        description: "`==` with a constant on the left",
+        why: "`x == null` reads the way one says it. In Java the other order guards against `=` for `==` and a null `x`, which Groovy does itself.",
+        bad: "if (null == order) {\n    return\n}",
+        good: "if (order == null) {\n    return\n}",
+        fixable: true,
+    },
+    Rule {
+        name: "InvertedIfElse",
+        default: false,
+        description: "`if (!x) { } else { }`; not an `if` after an `else`, nor one before an `else if`",
+        why: "The `else` is then the case that `x` holds, a double negation. `if (x)` with the blocks swapped is easier to read.",
+        bad: "if (!order.paid) {\n    remind(order)\n} else {\n    ship(order)\n}",
+        good: "if (order.paid) {\n    ship(order)\n} else {\n    remind(order)\n}",
+        fixable: true,
+    },
+    Rule {
+        name: "TernaryCouldBeElvis",
+        default: false,
+        description: "`x ? x : y`, or `f() ? f() : y`",
+        why: "`x ?: y` says it once, and calls a method once.",
+        bad: "def label = name ? name : 'none'",
+        good: "def label = name ?: 'none'",
+        fixable: true,
+    },
+    Rule {
+        name: "UseCollectMany",
+        default: false,
+        description: "`xs.collect { }.flatten()`",
+        why: "`xs.collectMany { }` joins the lists as it goes. `flatten` also opens lists inside those lists, so the two can differ.",
+        bad: "def lines = orders.collect { it.lines }.flatten()",
+        good: "def lines = orders.collectMany { it.lines }",
+        fixable: false,
+    },
+    Rule {
+        name: "UseCollectNested",
+        default: false,
+        description: "a `collect` on each element in the closure of a `collect`",
+        why: "`collectNested` goes into nested lists itself, however deep they are, so the two can differ.",
+        bad: "def doubled = rows.collect { row -> row.collect { it * 2 } }",
+        good: "def doubled = rows.collectNested { it * 2 }",
+        fixable: false,
+    },
+];
+
+pub(super) const OPTIONS: &[RuleOptions] = &[RuleOptions {
+    rule: "IfStatementCouldBeTernary",
+    options: &[IMPLICIT_ELSE],
+}];
+
+/// The most code a fix moves. Statements nested in one another would otherwise each have a
+/// copy of all that is in them.
+const MOST_CODE: usize = 4000;
+
+/// Every rule here, on one node.
+pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Violation>) {
+    match kind {
+        "binary_expression" => match operator(n) {
+            "+" => concatenation(cx, n, v),
+            "==" => inverted_condition(cx, n, v),
+            _ => {}
+        },
+        "ternary_expression" => ternary(cx, n, v),
+        "if_statement" => {
+            could_be_ternary(cx, n, v);
+            inverted_if(cx, n, v);
+            could_be_elvis(cx, n, v);
+        }
+        "method_invocation" => {
+            if let Some((Some(on), name)) = called(cx.src, n) {
+                match name {
+                    "append" => appends(cx, n, v),
+                    "flatten" if arguments(n).is_empty() && is_collect(cx, on, 1) => v.push(at(
+                        n,
+                        "UseCollectMany",
+                        "collectMany { } does what collect { } and flatten() do".into(),
+                    )),
+                    "collect" => nested_collect(cx, n, v),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A fix that puts `with` in the place of `range`, unless that is long or has a comment.
+fn moved(cx: &Cx, range: std::ops::Range<usize>, with: impl FnOnce() -> String) -> Option<Edit> {
+    (range.len() <= MOST_CODE && !cx.has_comment(range.clone())).then(|| Edit {
+        with: with(),
+        range,
+    })
+}
+
+/// Whether `n` is a constant as CodeNarc means it: a number, a string or `true`.
+fn is_constant(n: Node) -> bool {
+    matches!(
+        n.kind(),
+        "string_literal" | "number_literal" | "boolean_literal"
+    )
+}
+
+/// What is between the quotes of a string that can be joined with another of the same
+/// quotes by taking the quotes between them away.
+fn joinable<'s>(src: &'s str, n: Node) -> Option<(char, &'s str)> {
+    if n.kind() != "string_literal" || has_interpolation(n) {
+        return None;
+    }
+    let t = text(n, src);
+    let quote = t.chars().next().filter(|q| matches!(q, '\'' | '"'))?;
+    let inner = t.strip_prefix(quote)?.strip_suffix(quote)?;
+    // three quotes, and `$` that would begin to interpolate what comes after it
+    let plain = !inner.contains(['\\', quote]) && !(quote == '"' && inner.contains('$'));
+    plain.then_some((quote, inner))
+}
+
+/// The literal that joins `all`, when it is sure to be the same string.
+fn joined(src: &str, all: &[Node]) -> Option<String> {
+    let parts: Vec<(char, &str)> = all.iter().map(|n| joinable(src, *n)).collect::<Option<_>>()?;
+    let quote = parts.first()?.0;
+    if parts.iter().any(|(q, _)| *q != quote) {
+        return None;
+    }
+    let mut out = String::from(quote);
+    out.extend(parts.iter().map(|(_, inner)| *inner));
+    out.push(quote);
+    Some(out)
+}
+
+/// How many of the constants at the start of `all` follow one another on a line, and are not
+/// all numbers.
+fn run(all: &[Node]) -> usize {
+    let mut n = usize::from(all.first().is_some_and(|x| is_constant(*x)));
+    while n > 0
+        && let Some(next) = all.get(n)
+        && is_constant(*next)
+        && all[n - 1].end_position().row == next.start_position().row
+        && !(next.kind() == "number_literal" && all[n - 1].kind() == "number_literal")
+    {
+        n += 1;
+    }
+    n
+}
+
+/// AddEmptyString and ConsecutiveStringConcatenation, once for a whole chain of `+`.
+fn concatenation<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
+    if cx.is_marked(n) {
+        return;
+    }
+    let is_sum = |x: Node| x.kind() == "binary_expression" && operator(x) == "+";
+    let mut all = Vec::new();
+    let mut sum = n;
+    loop {
+        all.extend(sum.child_by_field_name("right"));
+        let Some(left) = sum.child_by_field_name("left") else {
+            return;
+        };
+        if !is_sum(left) {
+            all.push(left);
+            break;
+        }
+        cx.mark(left);
+        sum = left;
+    }
+    all.reverse();
+    let first = all[0];
+    if first.kind() == "string_literal"
+        && !has_interpolation(first)
+        && matches!(text(first, cx.src), "''" | "\"\"" | "''''''" | "\"\"\"\"\"\"")
+    {
+        v.push(at(
+            sum,
+            "AddEmptyString",
+            "toString() makes a string of the value without adding it to an empty one".into(),
+        ));
+    }
+    // only at the start: in `xs + 'a' + 'b'` each may be added to a list
+    let count = run(&all);
+    if count >= 2 {
+        let range = first.start_byte()..all[count - 1].end_byte();
+        let with = joined(cx.src, &all[..count]);
+        v.push(Violation {
+            fix: with.and_then(|with| {
+                (!cx.has_comment(range.clone())).then_some(Edit { range, with })
+            }),
+            ..at(
+                sum,
+                "ConsecutiveStringConcatenation",
+                "These constants can be one".into(),
+            )
+        });
+    }
+}
+
+/// ConsecutiveLiteralAppends, once for a whole chain of calls.
+fn appends<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
+    if cx.is_marked(n) {
+        return;
+    }
+    // the only argument of each call, the last first
+    let mut calls: Vec<(Node, Option<Node>)> = Vec::new();
+    let mut link = n;
+    let root = loop {
+        let args = arguments(link);
+        calls.push((link, if args.len() == 1 { Some(args[0]) } else { None }));
+        let Some((Some(on), _)) = called(cx.src, link) else {
+            return;
+        };
+        match called(cx.src, on) {
+            Some((Some(_), "append")) if on.kind() == "method_invocation" => {
+                cx.mark(on);
+                link = on;
+            }
+            _ => break on,
+        }
+    };
+    calls.reverse();
+    let is_builder = |t: &str| {
+        ["StringBuilder", "StringBuffer"]
+            .iter()
+            .any(|b| cx.is_jdk(t, "java.lang", b))
+    };
+    let sure = match root.kind() {
+        "object_creation_expression" => root
+            .child_by_field_name("type")
+            .is_some_and(|t| is_builder(text(t, cx.src))),
+        "identifier" => {
+            let name = text(root, cx.src);
+            cx.sees_declaration(name) && cx.shorter().is_made_as(cx, name, is_builder)
+        }
+        _ => false,
+    };
+    let mut from = 0;
+    while from < calls.len() {
+        let args: Vec<Node> = calls[from..].iter().map_while(|c| c.1).collect();
+        let count = run(&args);
+        if count >= 2 {
+            let range = args[0].start_byte()..args[count - 1].end_byte();
+            let with = joined(cx.src, &args[..count]).filter(|_| sure);
+            v.push(Violation {
+                fix: with.and_then(|with| {
+                    (!cx.has_comment(range.clone())).then_some(Edit { range, with })
+                }),
+                ..at(
+                    calls[from + count - 1].0,
+                    "ConsecutiveLiteralAppends",
+                    "One append with one constant does the same".into(),
+                )
+            });
+        }
+        from += count.max(1);
+    }
+}
+
+/// `n` without the `!` it starts with, or with `==` for its `!=`, parentheses kept.
+fn opposite(src: &str, n: Node) -> Option<String> {
+    let x = unparen(n);
+    let (from, to, with) = match x.kind() {
+        "unary_expression" if operator(x) == "!" => {
+            let operand = x.child_by_field_name("operand")?;
+            (x.start_byte(), operand.start_byte(), "")
+        }
+        "binary_expression" if operator(x) == "!=" => {
+            let o = x.child_by_field_name("operator")?;
+            (o.start_byte(), o.end_byte(), "==")
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "{}{with}{}",
+        &src[n.start_byte()..from],
+        &src[to..n.end_byte()]
+    ))
+}
+
+/// Whether `n` is `!x`, but not `!!x`.
+fn is_negated(n: Node) -> bool {
+    let n = unparen(n);
+    n.kind() == "unary_expression"
+        && operator(n) == "!"
+        && n.child_by_field_name("operand")
+            .is_some_and(|x| !(x.kind() == "unary_expression" && operator(x) == "!"))
+}
+
+/// `n` with its condition the other way round and the two parts after it swapped.
+fn swapped(cx: &Cx, n: Node, condition: Node, a: Node, b: Node) -> Option<Edit> {
+    let src = cx.src;
+    let gaps = [condition.end_byte()..a.start_byte(), a.end_byte()..b.start_byte()];
+    if gaps.iter().any(|g| cx.has_comment(g.clone())) || cx.has_comment(condition.byte_range()) {
+        return None;
+    }
+    let [first, second] = gaps.map(|g| &src[g]);
+    // comments in the two parts move with them
+    if n.byte_range().len() > MOST_CODE {
+        return None;
+    }
+    Some(Edit {
+        range: n.byte_range(),
+        with: format!(
+            "{}{}{first}{}{second}{}{}",
+            &src[n.start_byte()..condition.start_byte()],
+            opposite(src, condition)?,
+            text(b, src),
+            text(a, src),
+            &src[b.end_byte()..n.end_byte()],
+        ),
+    })
+}
+
+/// ConfusingTernary and TernaryCouldBeElvis.
+fn ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let part = |f| n.child_by_field_name(f);
+    let (Some(c), Some(a), Some(b)) = (part("condition"), part("consequence"), part("alternative"))
+    else {
+        return;
+    };
+    let x = unparen(c);
+    let nested = |k: Node| matches!(k.kind(), "ternary_expression" | "elvis_expression");
+    let differs = x.kind() == "binary_expression" && operator(x) == "!=" && {
+        let part = |f| x.child_by_field_name(f);
+        let plain = |s: Option<Node>| {
+            s.is_some_and(|s| !matches!(unparen(s).kind(), "null_literal" | "boolean_literal"))
+        };
+        plain(part("left")) && plain(part("right"))
+    };
+    if differs || is_negated(x) {
+        v.push(Violation {
+            fix: (!nested(a) && !nested(b))
+                .then(|| swapped(cx, n, c, a, b))
+                .flatten(),
+            ..at(
+                n,
+                "ConfusingTernary",
+                "Test for the opposite and swap the two values".into(),
+            )
+        });
+    }
+    let same = x.kind() == a.kind()
+        && matches!(x.kind(), "identifier" | "method_invocation")
+        && text(x, cx.src) == text(a, cx.src);
+    if same {
+        // a call may do something each time, and `x ?: a ? b : c` is another expression
+        let sure = x.kind() == "identifier" && b.kind() != "ternary_expression";
+        v.push(Violation {
+            fix: sure
+                .then(|| {
+                    moved(cx, n.byte_range(), || {
+                        format!("{} ?: {}", text(c, cx.src), text(b, cx.src))
+                    })
+                })
+                .flatten(),
+            ..at(
+                n,
+                "TernaryCouldBeElvis",
+                "?: says the same without the repetition".into(),
+            )
+        });
+    }
+}
+
+/// InvertedCondition.
+fn inverted_condition(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let part = |f| n.child_by_field_name(f);
+    let (Some(l), Some(r)) = (part("left"), part("right")) else {
+        return;
+    };
+    let constant = l.kind() == "null_literal" || (is_constant(l) && !has_interpolation(l));
+    if !constant {
+        return;
+    }
+    // `==` asks the left side's class, so the other order is only sure for these
+    let is_string = || {
+        let name = text(r, cx.src);
+        l.kind() == "string_literal"
+            && r.kind() == "identifier"
+            && cx.sees_declaration(name)
+            && cx
+                .shorter()
+                .type_of(cx, name)
+                .is_some_and(|t| cx.is_jdk(t, "java.lang", "String"))
+    };
+    let sure = (l.kind() == "null_literal"
+        && matches!(
+            r.kind(),
+            "identifier"
+                | "field_access"
+                | "method_invocation"
+                | "safe_navigation_expression"
+                | "subscript_expression"
+        ))
+        || is_string();
+    let between = l.end_byte()..r.start_byte();
+    v.push(Violation {
+        fix: sure
+            .then(|| {
+                moved(cx, n.byte_range(), || {
+                    format!("{}{}{}", text(r, cx.src), &cx.src[between], text(l, cx.src))
+                })
+            })
+            .flatten(),
+        ..at(
+            n,
+            "InvertedCondition",
+            "Put the constant on the right side of ==".into(),
+        )
+    });
+}
+
+/// The constant that a statement returns, or a block of only that statement.
+fn returned(s: Node) -> Option<Node> {
+    let s = match s.kind() {
+        "block" => match block_statements(s)[..] {
+            [s] => s,
+            _ => return None,
+        },
+        _ => s,
+    };
+    s.named_child(0).filter(|x| {
+        s.kind() == "return_statement"
+            && matches!(
+                x.kind(),
+                "string_literal"
+                    | "number_literal"
+                    | "boolean_literal"
+                    | "null_literal"
+                    | "list_literal"
+                    | "map_literal"
+            )
+    })
+}
+
+/// IfStatementCouldBeTernary.
+fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let part = |f| n.child_by_field_name(f);
+    let (Some(condition), Some(a)) = (part("condition"), part("consequence").and_then(returned))
+    else {
+        return;
+    };
+    let (end, b) = match part("alternative") {
+        Some(other) => (n, returned(other)),
+        None => {
+            let next = next_statement(cx, n).filter(|s| {
+                let last = cx.parent(*s).and_then(last_statement) == Some(*s);
+                last && s.kind() == "return_statement"
+                    && cx
+                        .options
+                        .bool("IfStatementCouldBeTernary", "checkLastStatementImplicitElse")
+            });
+            let Some(next) = next else { return };
+            (next, returned(next))
+        }
+    };
+    let Some(b) = b else { return };
+    // `c ? 1 : 2L` is a Long either way
+    let alike = a.kind() == b.kind()
+        && match a.kind() {
+            "number_literal" => {
+                let types = [a, b].map(|x| number_type(text(x, cx.src)));
+                types[0].is_some() && types[0] == types[1]
+            }
+            "string_literal" => has_interpolation(a) == has_interpolation(b),
+            // UnnecessaryIfStatement has a shorter form
+            "boolean_literal" => false,
+            _ => true,
+        };
+    let sure = alike || [a, b].iter().any(|x| x.kind() == "null_literal");
+    let bare = matches!(
+        condition.kind(),
+        "identifier"
+            | "field_access"
+            | "method_invocation"
+            | "safe_navigation_expression"
+            | "binary_expression"
+            | "unary_expression"
+            | "parenthesized_expression"
+            | "regex_match_expression"
+            | "instanceof_expression"
+    );
+    v.push(Violation {
+        fix: sure
+            .then(|| {
+                moved(cx, n.start_byte()..end.end_byte(), || {
+                    let c = text(condition, cx.src);
+                    let c = if bare { c.to_string() } else { format!("({c})") };
+                    format!("return {c} ? {} : {}", text(a, cx.src), text(b, cx.src))
+                })
+            })
+            .flatten(),
+        ..at(
+            n,
+            "IfStatementCouldBeTernary",
+            "This can be one return with a ?:".into(),
+        )
+    });
+}
+
+/// InvertedIfElse.
+fn inverted_if<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
+    let part = |f| n.child_by_field_name(f);
+    let after_else = cx.is_marked(n);
+    let Some(other) = part("alternative") else {
+        return;
+    };
+    if other.kind() == "if_statement" {
+        cx.mark(other);
+        return;
+    }
+    let (Some(condition), Some(body)) = (part("condition"), part("consequence")) else {
+        return;
+    };
+    if after_else || other.kind() != "block" || !is_negated(condition) {
+        return;
+    }
+    v.push(Violation {
+        fix: (body.kind() == "block")
+            .then(|| swapped(cx, n, condition, body, other))
+            .flatten(),
+        ..at(
+            condition,
+            "InvertedIfElse",
+            "Test for the opposite and swap the two blocks".into(),
+        )
+    });
+}
+
+/// CouldBeElvis.
+fn could_be_elvis(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let part = |f| n.child_by_field_name(f);
+    let (Some(condition), Some(body), None) = (
+        part("condition"),
+        part("consequence"),
+        part("alternative"),
+    ) else {
+        return;
+    };
+    if !is_negated(condition) {
+        return;
+    }
+    let s = match body.kind() {
+        "block" => match block_statements(body)[..] {
+            [s] => s,
+            _ => return,
+        },
+        _ => body,
+    };
+    let assignment = s
+        .named_child(0)
+        .filter(|a| a.kind() == "assignment_expression" && operator(*a) == "=");
+    let (Some(x), Some(a)) = (
+        unparen(condition).child_by_field_name("operand"),
+        assignment,
+    ) else {
+        return;
+    };
+    let (Some(l), Some(r)) = (
+        a.child_by_field_name("left"),
+        a.child_by_field_name("right"),
+    ) else {
+        return;
+    };
+    let x = unparen(x);
+    if x.byte_range().len() > 200 || !is_path(x) || text(x, cx.src) != text(l, cx.src) {
+        return;
+    }
+    // the last statement may be the value of the method, and a property has a setter
+    let sure = x.kind() == "identifier"
+        && cx.is_local(text(x, cx.src))
+        && next_statement(cx, n).is_some()
+        && !cx.shorter().is_static(cx)
+        && !matches!(r.kind(), "command_chain" | "assignment_expression");
+    let wrap = r.kind() == "ternary_expression";
+    v.push(Violation {
+        fix: sure
+            .then(|| {
+                moved(cx, n.byte_range(), || {
+                    let (x, r) = (text(x, cx.src), text(r, cx.src));
+                    if wrap {
+                        format!("{x} = {x} ?: ({r})")
+                    } else {
+                        format!("{x} = {x} ?: {r}")
+                    }
+                })
+            })
+            .flatten(),
+        ..at(
+            n,
+            "CouldBeElvis",
+            "This can be one assignment with ?:".into(),
+        )
+    });
+}
+
+/// Whether `x` is a call of `collect` with a receiver and up to `most` arguments.
+fn is_collect(cx: &Cx, x: Node, most: usize) -> bool {
+    x.kind() == "method_invocation"
+        && called(cx.src, x).is_some_and(|(on, name)| on.is_some() && name == "collect")
+        && (1..=most).contains(&arguments(x).len())
+}
+
+/// UseCollectNested: the calls in the closure of the `collect` that `n` is.
+fn nested_collect(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    let args = arguments(n);
+    let Some(closure) = args
+        .last()
+        .filter(|c| args.len() <= 2 && c.kind() == "closure")
+    else {
+        return;
+    };
+    let ps = super::ast::params(*closure);
+    let name = ps.first().map_or("it", |p| name_of(cx.src, *p));
+    for s in block_statements(*closure) {
+        let inner = s
+            .named_child(0)
+            .filter(|x| s.kind() == "expression_statement" && is_collect(cx, *x, 2));
+        let Some(inner) = inner else { continue };
+        let on = called(cx.src, inner).and_then(|(on, _)| on);
+        if on.is_some_and(|o| o.kind() == "identifier" && text(o, cx.src) == name) {
+            v.push(at(
+                inner,
+                "UseCollectNested",
+                "collectNested { } goes into nested lists itself".into(),
+            ));
+        }
+    }
+}
