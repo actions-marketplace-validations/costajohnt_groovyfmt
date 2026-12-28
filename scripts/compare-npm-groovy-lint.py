@@ -126,6 +126,8 @@ ap.add_argument('--only', default='', help='only projects whose name contains th
 ap.add_argument('steps', nargs='+')
 A = ap.parse_args()
 W = os.path.realpath(A.work)
+if os.geteuid() == 0:
+    sys.exit('not as root: the sandbox is made for a user with few rights')
 
 
 def tool(x, below=True):
@@ -178,6 +180,7 @@ mount --bind /mnt "$1"
 mount -o remount,ro,bind "$1"
 mount --bind "/mnt/$2" "$1/$2"
 umount -l /mnt
+mount -o remount,ro,bind /
 cd "$3"
 shift 3
 exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 "$@"
@@ -190,7 +193,8 @@ def sandboxed(cwd, command, result):
     run = f'{W}/run'
     shutil.rmtree(run, ignore_errors=True)
     os.mkdir(run)
-    r = subprocess.run(['unshare', '-rnmpf', '--kill-child', '--mount-proc', 'bash', '-c', SANDBOX, 'sandbox', W, 'run', cwd, *command], capture_output=True, text=True)
+    r = subprocess.run(['unshare', '-rnmpf', '--kill-child', '--mount-proc', 'bash', '-c', SANDBOX, 'sandbox', W, 'run', cwd, *command],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
     made = f'{run}/{os.path.basename(result)}'
     if os.path.lexists(made) and stat.S_ISREG(os.lstat(made).st_mode):
         shutil.copyfile(made, result, follow_symlinks=False)
