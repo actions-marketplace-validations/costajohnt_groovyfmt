@@ -350,6 +350,15 @@ fn swapped(cx: &Cx, n: Node, condition: Node, a: Node, b: Node) -> Option<Edit> 
         return None;
     }
     let [first, second] = gaps.map(|g| &src[g]);
+    // `!(a in b)` leaves parentheses that `(...)` around the condition makes one pair too many
+    let inner = unparen(condition)
+        .child_by_field_name("operand")
+        .filter(|o| o.kind() == "parenthesized_expression");
+    let turned = match inner {
+        Some(o) if condition.kind() == "parenthesized_expression" => text(o, src).to_string(),
+        Some(o) if n.kind() == "if_statement" => text(unparen(o), src).to_string(),
+        _ => opposite(src, condition)?,
+    };
     // comments in the two parts move with them
     if n.byte_range().len() > MOST_CODE {
         return None;
@@ -359,7 +368,7 @@ fn swapped(cx: &Cx, n: Node, condition: Node, a: Node, b: Node) -> Option<Edit> 
         with: format!(
             "{}{}{first}{}{second}{}{}",
             &src[n.start_byte()..condition.start_byte()],
-            opposite(src, condition)?,
+            turned,
             text(b, src),
             text(a, src),
             &src[b.end_byte()..n.end_byte()],
@@ -838,10 +847,20 @@ mod tests {
         let rule = "InvertedIfElse";
         fixes(
             rule,
-            &[(
-                "if (!a) {\n  b() // one\n} else {\n  c()\n}\n",
-                "if (a) {\n  c()\n} else {\n  b() // one\n}\n",
-            )],
+            &[
+                (
+                    "if (!a) {\n  b() // one\n} else {\n  c()\n}\n",
+                    "if (a) {\n  c()\n} else {\n  b() // one\n}\n",
+                ),
+                (
+                    "if (!(a in b)) { c() } else { d() }\n",
+                    "if (a in b) { d() } else { c() }\n",
+                ),
+                (
+                    "if (!((a) && (b))) { c() } else { d() }\n",
+                    "if ((a) && (b)) { d() } else { c() }\n",
+                ),
+            ],
         );
         reports_only(
             rule,
