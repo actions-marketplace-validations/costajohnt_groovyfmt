@@ -743,7 +743,7 @@ impl Server {
             &doc.path,
             &doc.text,
             compile,
-            &self.projects.gradle_context().with_options(&cfg.options),
+            &self.projects.gradle_context().for_config(cfg),
             wanted,
         ) {
             Fix::Fixed(new, _) => Ok(new),
