@@ -9,7 +9,8 @@
 use crate::lint::ast::{annotations, is_comment, params};
 use crate::lint::{MAX_DEPTH, library_step};
 use crate::{parse, preorder_depth, text};
-use std::ops::{Range, RangeInclusive};
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 use tree_sitter::Node;
 
@@ -58,12 +59,13 @@ pub fn target(path: &Path, src: &str, at: usize, is_step: impl Fn(&str) -> bool)
         && library_step(path)
         && let Some(own) = path.file_stem().and_then(|s| s.to_str())
         && (declarations(root, src, word).contains(&name)
-            || own_calls(root, src, word).contains(&name) && !is_step(word))
+            || own_calls(root, src, word).iter().any(|u| u.name == name) && !is_step(word))
     {
         return Some(target(own, Some(word)));
     }
     uses(root, src, word, false)
-        .contains(&step)
+        .iter()
+        .any(|u| u.name == step)
         .then(|| target(word, method))
 }
 
@@ -92,7 +94,7 @@ pub fn references(src: &str, target: &Target, own: bool) -> Option<Vec<Range<usi
     let mut found = uses(root, src, &target.step, false);
     if let Some(method) = &target.method {
         found = found.into_iter().filter_map(member).collect();
-        found.retain(|m| text(*m, src) == method);
+        found.retain(|m| text(m.name, src) == method);
     }
     if own {
         found.extend(own_calls(
@@ -104,7 +106,7 @@ pub fn references(src: &str, target: &Target, own: bool) -> Option<Vec<Range<usi
     let mut out: Vec<_> = found
         .into_iter()
         // without the `$` of `"$name"` (`word`)
-        .map(|n| n.end_byte() - word(n, n.parent(), src).len()..n.end_byte())
+        .map(|u| u.name.end_byte() - word(u.name, u.parent, src).len()..u.name.end_byte())
         .collect();
     out.sort_by_key(|r| r.start);
     Some(out)
@@ -161,7 +163,7 @@ fn declarations<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
 /// The calls of the file's own top-level methods called `name` by that name alone, with as
 /// many arguments as one of them takes. With another number the call is of a step: Groovy
 /// looks for one when no method fits, so `def checkout() { checkout scm }` calls Jenkins's.
-fn own_calls<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
+fn own_calls<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Use<'a>> {
     let takes: Vec<_> = declarations(root, src, name)
         .into_iter()
         .filter_map(|n| n.parent())
@@ -170,18 +172,38 @@ fn own_calls<'a>(root: Node<'a>, src: &str, name: &str) -> Vec<Node<'a>> {
     if takes.is_empty() {
         return Vec::new();
     }
+    let takes = joined(takes);
     let mut calls = uses(root, src, name, true);
-    calls.retain(|n| {
-        argument_count(*n).is_some_and(|given| match given {
-            Some(given) => takes.iter().any(|t| t.contains(&given)),
+    calls.retain(|u| {
+        argument_count(u).is_some_and(|given| match given {
+            Some(given) => within(&takes, given),
             None => true,
         })
     });
     calls
 }
 
+/// `ranges` in order, with those that touch made one, for `within`.
+fn joined(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|r| r.start);
+    ranges.dedup_by(|b, a| {
+        let joined = b.start <= a.end;
+        if joined {
+            a.end = a.end.max(b.end);
+        }
+        joined
+    });
+    ranges
+}
+
+/// Whether `at` is in one of the `joined` ranges, by binary search.
+fn within(ranges: &[Range<usize>], at: usize) -> bool {
+    let i = ranges.partition_point(|r| r.start <= at);
+    i > 0 && at < ranges[i - 1].end
+}
+
 /// How many arguments the method `m` can be called with.
-fn parameter_counts(m: Node) -> RangeInclusive<usize> {
+fn parameter_counts(m: Node) -> Range<usize> {
     let params = params(m);
     let optional = params
         .iter()
@@ -193,17 +215,17 @@ fn parameter_counts(m: Node) -> RangeInclusive<usize> {
         .and_then(|p| p.child_by_field_name("type"))
         .is_some_and(|t| matches!(t.kind(), "varargs_type" | "array_type"));
     match (varargs, least) {
-        (true, _) => least.saturating_sub(1)..=usize::MAX,
+        (true, _) => least.saturating_sub(1)..usize::MAX,
         // `f()` calls `f(x)` with a null
-        (false, 1) => 0..=params.len(),
-        _ => least..=params.len(),
+        (false, 1) => 0..params.len() + 1,
+        _ => least..params.len() + 1,
     }
 }
 
-/// How many arguments the call of the name `n` has, `Some(None)` if only running it can tell;
-/// `None` if `n` isn't called.
-fn argument_count(n: Node) -> Option<Option<usize>> {
-    let p = n.parent()?;
+/// How many arguments the call of the name `u` has, `Some(None)` if only running it can tell;
+/// `None` if it isn't called.
+fn argument_count(u: &Use) -> Option<Option<usize>> {
+    let (n, p) = (u.name, u.parent?);
     let mut c = p.walk();
     let (args, closure): (Vec<Node>, usize) = match p.kind() {
         "method_invocation" if p.child_by_field_name("function") == Some(n) => {
@@ -217,11 +239,7 @@ fn argument_count(n: Node) -> Option<Option<usize>> {
         }
         // the grammar reads `rollback x` as two statements
         "expression_statement" | "return_statement" => {
-            let next = p.next_sibling()?;
-            let argument = next.is_named()
-                && !is_comment(next)
-                && next.start_position().row == p.end_position().row;
-            return argument.then_some(Some(1));
+            return u.followed.then_some(Some(1));
         }
         _ => return None,
     };
@@ -247,7 +265,11 @@ fn word<'a>(n: Node, p: Option<Node>, src: &'a str) -> &'a str {
 
 /// `deployApp` for the `rollback` of `deployApp.rollback`, `?.`, `.&` or `::`.
 fn object(member: Node) -> Option<Node> {
-    let p = member.parent()?;
+    object_in(member.parent()?, member)
+}
+
+/// `object`, `p` being the parent of `member`.
+fn object_in<'a>(p: Node<'a>, member: Node) -> Option<Node<'a>> {
     let (object, name) = match p.kind() {
         "field_access" => ("object", "field"),
         "safe_navigation_expression" | "safe_chain_dot_expression" => ("object", "property"),
@@ -262,12 +284,63 @@ fn object(member: Node) -> Option<Node> {
 }
 
 /// `rollback` for the `deployApp` of `deployApp.rollback`.
-fn member(of: Node) -> Option<Node> {
-    let p = of.parent()?;
-    ["field", "property", "method", "name"]
+fn member(of: Use) -> Option<Use> {
+    let p = of.parent?;
+    let name = ["field", "property", "method", "name"]
         .iter()
-        .find_map(|f| p.child_by_field_name(f))
-        .filter(|m| object(*m) == Some(of))
+        .find_map(|f| p.child_by_field_name(f))?;
+    (object_in(p, name) == Some(of.name)).then_some(Use { name, ..of })
+}
+
+/// A use of a name. `Node::parent` and `Node::next_sibling` start from the root every time, so
+/// the walk that finds a name takes along what is asked of them.
+struct Use<'a> {
+    name: Node<'a>,
+    parent: Option<Node<'a>>,
+    /// The parent is a statement and another begins on its last line, as in `rollback x`.
+    followed: bool,
+}
+
+/// A node above the one at hand, and what there is from the root down to it, itself included.
+#[derive(Clone, Copy)]
+struct Above<'a> {
+    node: Node<'a>,
+    /// A class or enum body
+    in_class: bool,
+    /// The index of the outermost `pipeline { }`
+    pipeline: Option<usize>,
+    /// One of `STEP_BLOCKS` in that
+    in_steps: bool,
+    /// `node` is a statement after one on the same line that is all this name: `a` for the `b`
+    /// of `a b`
+    bare_before: Option<Node<'a>>,
+    /// The statement of that name has one too: `c` in `a b c`
+    chained: bool,
+}
+
+impl<'a> Above<'a> {
+    /// For `node` below `up`, `before` being the node before it with the same parent.
+    fn new(node: Node<'a>, up: &[Above<'a>], before: Option<Above<'a>>, src: &str) -> Above<'a> {
+        let i = up.len();
+        let outer = up.last();
+        let pipeline = outer.and_then(|a| a.pipeline);
+        let kind = node.kind();
+        let bare_before = before
+            .filter(|_| kind == "expression_statement")
+            .and_then(|b| bare(b.node, node));
+        Above {
+            node,
+            in_class: outer.is_some_and(|a| a.in_class)
+                || matches!(kind, "class_body" | "enum_body"),
+            pipeline: pipeline.or((kind == "pipeline_statement").then_some(i)),
+            in_steps: outer.is_some_and(|a| a.in_steps)
+                || kind == "closure"
+                    && pipeline.is_some_and(|top| i > top + 1)
+                    && step_block(up, src),
+            bare_before,
+            chained: bare_before.is_some() && before.is_some_and(|b| b.bare_before.is_some()),
+        }
+    }
 }
 
 /// How a name appears.
@@ -288,34 +361,54 @@ const EVERYWHERE: Range<usize> = 0..usize::MAX;
 /// The uses of the step `name` in the file: every read or call of that name, but none that
 /// may be something else. `own`: of the file's own methods called `name` instead, which then
 /// hide nothing.
-fn uses<'a>(root: Node<'a>, src: &str, name: &str, own: bool) -> Vec<Node<'a>> {
-    let mut up: Vec<Node> = Vec::new();
+fn uses<'a>(root: Node<'a>, src: &str, name: &str, own: bool) -> Vec<Use<'a>> {
+    let mut up: Vec<Above> = Vec::new();
+    // the statements with another beginning on their last line
+    let mut followed = HashSet::new();
     let (mut reads, mut assigned, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
     preorder_depth(root, |n, depth| {
+        // the last node at this depth: with another parent, `up` was cut above it
+        let before = up.get(depth).copied();
         up.truncate(depth);
         // no real file is; the places of names are looked up through the nodes above them
         if depth > MAX_DEPTH {
             hidden.push(EVERYWHERE);
             return false;
         }
+        if own
+            && let Some(b) = before.map(|b| b.node)
+            && matches!(b.kind(), "expression_statement" | "return_statement")
+            && n.is_named()
+            && !is_comment(n)
+            && n.start_position().row == b.end_position().row
+        {
+            followed.insert(b.id());
+        }
+        let above = Above::new(n, &up, before, src);
+        let parent = up.last().map(|a| a.node);
         match n.kind() {
             "import_declaration" => {
                 if imports(n, src, name) {
                     hidden.push(EVERYWHERE);
                 }
+                up.push(above);
                 return false;
             }
             "identifier" | "quoted_identifier"
-                if own && up.last().is_some_and(|p| p.kind() == "method_declaration") => {}
-            "identifier" if word(n, up.last().copied(), src) == name => match role(n, &up, src) {
+                if own && parent.is_some_and(|p| p.kind() == "method_declaration") => {}
+            "identifier" if word(n, parent, src) == name => match role(n, &up, src) {
                 Role::Declares(r) => hidden.push(r),
                 Role::Assigned => assigned.push(n),
-                Role::Read => reads.push(n),
+                Role::Read => reads.push(Use {
+                    name: n,
+                    parent,
+                    followed: false,
+                }),
                 Role::Other => {}
             },
             // `deployApp -> ...`, whose parameter has no name node of its own
             "formal_parameter" if n.child_count() == 0 && text(n, src) == name => {
-                hidden.push(up.last().map_or(EVERYWHERE, Node::byte_range));
+                hidden.push(parent.map_or(EVERYWHERE, |p| p.byte_range()));
             }
             // `def "deployApp"() { }`
             "quoted_identifier" if text(n, src).trim_matches(['"', '\'']) == name => {
@@ -325,27 +418,19 @@ fn uses<'a>(root: Node<'a>, src: &str, name: &str, own: bool) -> Vec<Node<'a>> {
             }
             _ => {}
         }
-        up.push(n);
+        up.push(above);
         true
     });
-    // sorted and without overlaps, so that each lookup is a binary search
-    hidden.sort_by_key(|r| r.start);
-    hidden.dedup_by(|b, a| {
-        let joined = b.start <= a.end;
-        if joined {
-            a.end = a.end.max(b.end);
-        }
-        joined
-    });
-    let visible = |n: &Node| {
-        let i = hidden.partition_point(|r| r.start <= n.start_byte());
-        i == 0 || hidden[i - 1].end <= n.start_byte()
-    };
+    let hidden = joined(hidden);
+    let visible = |n: &Node| !within(&hidden, n.start_byte());
     // `deployApp = ...` sets a variable every method of the script reads by that name
     if assigned.iter().any(visible) {
         return Vec::new();
     }
-    reads.retain(visible);
+    reads.retain(|u| visible(&u.name));
+    for u in &mut reads {
+        u.followed = u.parent.is_some_and(|p| followed.contains(&p.id()));
+    }
     reads
 }
 
@@ -364,15 +449,22 @@ fn imports(n: Node, src: &str, name: &str) -> bool {
 }
 
 /// The role of the name `n`, whose ancestors are `up`, the nearest last.
-fn role(n: Node, up: &[Node], src: &str) -> Role {
-    let Some(&p) = up.last() else {
+fn role(n: Node, up: &[Above], src: &str) -> Role {
+    let Some(&Above {
+        node: p,
+        in_class,
+        bare_before,
+        chained,
+        ..
+    }) = up.last()
+    else {
         return Role::Other;
     };
     let above = |kinds: &[&str]| {
         up.iter()
             .rev()
-            .find(|a| kinds.contains(&a.kind()))
-            .map_or(EVERYWHERE, Node::byte_range)
+            .find(|a| kinds.contains(&a.node.kind()))
+            .map_or(EVERYWHERE, |a| a.node.byte_range())
     };
     // from `start` to the end of the block, for a script's own variable that of the file, though
     // its methods don't see it
@@ -386,15 +478,11 @@ fn role(n: Node, up: &[Node], src: &str) -> Role {
         ]);
         Role::Declares(start..scope.end)
     };
-    let in_class = || {
-        up.iter()
-            .any(|a| matches!(a.kind(), "class_body" | "enum_body"))
-    };
     match (p.kind(), field_of(p, n).unwrap_or("")) {
         ("qualified_name" | "qualified_type", _) => Role::Other,
         (kind @ ("variable_declarator" | "local_variable_declaration"), "name") => {
             let decl = match up {
-                [.., d, _] if kind == "variable_declarator" => *d,
+                [.., d, _] if kind == "variable_declarator" => d.node,
                 _ => p,
             };
             if annotations(src, decl).contains(&"Field") {
@@ -404,11 +492,7 @@ fn role(n: Node, up: &[Node], src: &str) -> Role {
             local(if decl.kind() == "multi_assignment_declaration" {
                 decl.end_byte()
             } else {
-                n.next_sibling()
-                    .filter(|e| e.kind() == "=")
-                    .and_then(|e| e.next_named_sibling())
-                    .unwrap_or(n)
-                    .end_byte()
+                value(p, n).unwrap_or(n).end_byte()
             })
         }
         ("formal_parameter" | "closure_parameter" | "catch_formal_parameter", "name") => {
@@ -423,7 +507,7 @@ fn role(n: Node, up: &[Node], src: &str) -> Role {
         ("for_in_statement", "variable" | "index") => Role::Declares(p.byte_range()),
         ("resource", "name") => Role::Declares(above(&["try_statement"])),
         // a class's own members are seen only in the class, where no step is
-        ("method_declaration", "name") if in_class() => Role::Other,
+        ("method_declaration", "name") if in_class => Role::Other,
         ("method_reference_expression" | "enum_constant" | "record_component", "name") => {
             Role::Other
         }
@@ -441,10 +525,10 @@ fn role(n: Node, up: &[Node], src: &str) -> Role {
             local(n.end_byte())
         }
         // and a command of names alone, `a b c d`, as one statement for each
-        ("expression_statement", _) => match bare_before(p) {
+        ("expression_statement", _) => match bare_before {
             Some(first) if names_type(first, src) => local(n.end_byte()),
             // `a(b).c(d)`: a method of the call's result
-            Some(first) if first.parent().and_then(bare_before).is_some() => Role::Other,
+            Some(_) if chained => Role::Other,
             _ => read(n, up, src),
         },
         _ => read(n, up, src),
@@ -452,12 +536,9 @@ fn role(n: Node, up: &[Node], src: &str) -> Role {
 }
 
 /// `Read`, unless the place is one where no step is.
-fn read(n: Node, up: &[Node], src: &str) -> Role {
+fn read(n: Node, up: &[Above], src: &str) -> Role {
     // a class doesn't see the script's steps
-    let in_class = up
-        .iter()
-        .any(|a| matches!(a.kind(), "class_body" | "enum_body"));
-    if in_class || package(n, up, src) || directive(n, up, src) {
+    if up.last().is_some_and(|a| a.in_class) || package(n, up, src) || directive(n, up) {
         Role::Other
     } else {
         Role::Read
@@ -476,9 +557,17 @@ fn field_of<'a>(p: Node<'a>, n: Node) -> Option<&'a str> {
     c.field_name()
 }
 
-/// The name that is all of the statement before `s` on the same line: `a` for the `b` of `a b`.
-fn bare_before(s: Node) -> Option<Node> {
-    let before = s.prev_sibling()?;
+/// What the declaration `p` sets its name `n` to.
+fn value<'a>(p: Node<'a>, n: Node) -> Option<Node<'a>> {
+    let mut c = p.walk();
+    let mut after = p.children(&mut c).skip_while(|x| *x != n).skip(1);
+    after.next().filter(|e| e.kind() == "=")?;
+    after.find(Node::is_named)
+}
+
+/// The name that is all of the statement `before`, if the statement `s` after it is on the same
+/// line.
+fn bare<'a>(before: Node<'a>, s: Node) -> Option<Node<'a>> {
     let name = before.named_child(0)?;
     (before.kind() == "expression_statement"
         && name.kind() == "identifier"
@@ -503,9 +592,9 @@ fn names_type(n: Node, src: &str) -> bool {
 }
 
 /// Whether `n` starts a class's full name, as `jenkins` does in `jenkins.model.Jenkins`.
-fn package(n: Node, up: &[Node], src: &str) -> bool {
+fn package(n: Node, up: &[Above], src: &str) -> bool {
     let mut inner = n;
-    for a in up.iter().rev() {
+    for a in up.iter().rev().map(|a| a.node) {
         if a.kind() != "field_access" || a.child_by_field_name("object") != Some(inner) {
             return false;
         }
@@ -514,7 +603,7 @@ fn package(n: Node, up: &[Node], src: &str) -> bool {
         if capitalized(field) && field.contains(char::is_lowercase) {
             return true;
         }
-        inner = *a;
+        inner = a;
     }
     false
 }
@@ -539,19 +628,22 @@ const STEP_BLOCKS: [&str; 13] = [
 /// Whether `n` names a declarative pipeline's directive or one of its settings, as `docker`
 /// does in `agent { docker { image 'x' } }`: a statement of `pipeline { }` in none of the
 /// blocks that hold steps. An argument there is an expression and can call a step.
-fn directive(n: Node, up: &[Node], src: &str) -> bool {
-    let Some(top) = up.iter().position(|a| a.kind() == "pipeline_statement") else {
+fn directive(n: Node, up: &[Above]) -> bool {
+    let Some(top) = up.last().and_then(|a| a.pipeline) else {
         return false;
     };
-    let up = &up[top + 1..];
     let mut inner = n;
     let mut head = up.len();
     // up to the block `n` starts a statement of
-    while let Some(i) = head.checked_sub(1) {
-        let a = up[i];
+    while head > top + 1 {
+        let Above {
+            node: a,
+            bare_before,
+            ..
+        } = up[head - 1];
         let starts = match a.kind() {
             // the grammar reads `label dep('x')` as two statements
-            "expression_statement" if bare_before(a).is_some() => return false,
+            "expression_statement" if bare_before.is_some() => return false,
             "expression_statement" => true,
             "command_chain" => a.child_by_field_name("receiver") == Some(inner),
             "method_invocation" => a.child_by_field_name("function") == Some(inner),
@@ -562,24 +654,22 @@ fn directive(n: Node, up: &[Node], src: &str) -> bool {
             break;
         }
         inner = a;
-        head = i;
+        head -= 1;
     }
-    let blocks = &up[..head];
-    blocks.last().is_some_and(|b| b.kind() == "closure")
-        && !blocks.windows(2).any(|w| {
-            let call = if w[0].kind() == "argument_list" {
-                w[0].parent()
-            } else {
-                Some(w[0])
-            };
-            w[1].kind() == "closure"
-                && call
-                    .and_then(|c| {
-                        c.child_by_field_name("function")
-                            .or_else(|| c.child_by_field_name("receiver"))
-                    })
-                    .is_some_and(|f| STEP_BLOCKS.contains(&text(f, src)))
-        })
+    let block = &up[head - 1];
+    head > top + 1 && block.node.kind() == "closure" && !block.in_steps
+}
+
+/// Whether the closure right below `up` is that of one of `STEP_BLOCKS`.
+fn step_block(up: &[Above], src: &str) -> bool {
+    let call = match up {
+        [.., call, list] if list.node.kind() == "argument_list" => call.node,
+        [.., call] => call.node,
+        [] => return false,
+    };
+    call.child_by_field_name("function")
+        .or_else(|| call.child_by_field_name("receiver"))
+        .is_some_and(|f| STEP_BLOCKS.contains(&text(f, src)))
 }
 
 #[cfg(test)]
@@ -956,5 +1046,46 @@ mod tests {
             None
         );
         assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    }
+
+    /// Definition, references and hover on `src(n)`, whose last `roll` is the name asked about.
+    fn scales(what: &str, path: &str, src: impl Fn(usize) -> String, n: usize, max: usize) {
+        let own = library_step(Path::new(path));
+        let step = Target {
+            step: if own { "dep" } else { "roll" }.into(),
+            method: own.then(|| "roll".into()),
+        };
+        let run = |n: usize| {
+            let src = src(n);
+            let at = src.rfind("roll").unwrap();
+            target(Path::new(path), &src, at, |_| false);
+            assert!(references(&src, &step, own).is_some());
+            signatures(&src, "roll");
+        };
+        crate::scaling::assert_scales_up_to(what, run, n, max, 4, 8);
+    }
+
+    #[test]
+    fn overloads_and_calls_of_them_take_linear_time() {
+        let src = |n: usize| {
+            let decls = "def roll(a) { }\n".repeat(n);
+            // which none of them takes
+            format!("{decls}{}", "roll(1, 2)\n".repeat(n))
+        };
+        // from a size where comparing each call with each overload would cost more than the parse
+        scales("overloads", "vars/dep.groovy", src, 16_000, 64_000);
+    }
+
+    #[test]
+    fn names_in_deep_nesting_take_linear_time() {
+        // within `MAX_DEPTH`, at about 3 nodes a level
+        let nest = |n: usize, names: &str| {
+            let (open, close) = ("f {\n".repeat(n), "}\n".repeat(n));
+            format!("{open}{}{close}", names.repeat(20 * n))
+        };
+        let names = "roll()\nroll x\nroll.go()\n";
+        scales("nested", "Jenkinsfile", |n| nest(n, names), 100, 1_600);
+        let own = |n: usize| format!("def roll(a) {{ }}\n{}", nest(n, "roll(1)\nroll x\n"));
+        scales("nested, own", "vars/dep.groovy", own, 100, 1_600);
     }
 }
