@@ -70,6 +70,7 @@ mod tests {
             found(&format!("import static org.junit.Assert.*\n{class}")),
             [4, 5]
         );
+        assert_eq!(found(&format!("import org . junit.Test\n{class}")), [4, 5]);
         // no JUnit 4 or later, a class that may be a TestCase, and one that is turned off
         assert_eq!(found(class), []);
         assert_eq!(found(&format!("import junit.framework.*\n{class}")), []);

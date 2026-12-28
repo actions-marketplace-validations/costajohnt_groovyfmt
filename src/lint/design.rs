@@ -268,6 +268,10 @@ fn immutable(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         let Some(name) = a.child_by_field_name("name").map(|x| text(x, cx.src)) else {
             continue;
         };
+        // under its own name, or one an import gives it
+        if name.rsplit('.').next() != Some("Immutable") && !cx.imports_immutable() {
+            continue;
+        }
         let old = match cx.imported_as(name) {
             Some(full) => full == "groovy.lang.Immutable",
             None => {

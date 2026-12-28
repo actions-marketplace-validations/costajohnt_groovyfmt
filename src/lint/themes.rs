@@ -136,6 +136,19 @@ const NEW_OBJECTS: On = On::of(&[
 ]);
 const BOOLEANS: On = On::of(&["UnnecessaryBooleanExpression"]);
 const DISCARDED: On = On::of(&["UnusedArray", "UnusedObject"]);
+/// The rules on calls besides those that `may_call` knows the names for.
+const ANY_CALL: On = On(SECURITY.0
+    | LOGGING.0
+    | NEW_THREADS.0
+    | On::of(&[
+        "ThreadYield",
+        "UseOfNotifyMethod",
+        "BooleanGetBoolean",
+        "ClassForName",
+        "ExplicitGarbageCollection",
+        "LocaleSetDefault",
+    ])
+    .0);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
@@ -278,8 +291,7 @@ impl<'t> Scope<'t> {
 #[derive(Default)]
 struct File<'t> {
     imported: OnceCell<HashMap<&'t str, String>>,
-    /// The name each import gives, and whether it is of every class of a package.
-    imports: OnceCell<Vec<(String, bool)>>,
+    imports_a_package: OnceCell<bool>,
     /// Where each `throw` starts, in order.
     throws: OnceCell<Vec<usize>>,
     /// The fields of each class asked about, by the class's node id.
@@ -295,8 +307,9 @@ struct File<'t> {
     marked: RefCell<HashSet<usize>>,
     /// The classes a rule has seen something in, by the rule (`Cx::first`).
     seen: RefCell<HashSet<(usize, &'static str)>>,
-    /// Whether an import mentions `org.junit.`.
+    /// Whether the file imports something of JUnit 4 or later, and an `Immutable`.
     junit: OnceCell<bool>,
+    immutable: OnceCell<bool>,
 }
 
 impl<'t> File<'t> {
@@ -472,13 +485,24 @@ impl<'t> Cx<'t, '_> {
             .insert((class, "MultipleLoggers"))
     }
 
+    /// Whether an import mentions `Immutable`, of any package.
+    pub fn imports_immutable(&self) -> bool {
+        *self.file.immutable.get_or_init(|| {
+            self.nodes.iter().any(|n| {
+                n.kind() == "import_declaration" && text(*n, self.src).contains("Immutable")
+            })
+        })
+    }
+
     /// Whether the file imports something of JUnit 4 or later.
     pub fn uses_junit(&self) -> bool {
         // few files do, so the names are read only where the text has it
         *self.file.junit.get_or_init(|| {
             self.nodes.iter().any(|n| {
-                n.kind() == "import_declaration" && text(*n, self.src).contains("org.junit")
-            }) && self.imports_from("org.junit.")
+                n.kind() == "import_declaration"
+                    && text(*n, self.src).contains("junit")
+                    && import_name(*n, self.src).0.starts_with("org.junit.")
+            })
         })
     }
 
@@ -573,33 +597,12 @@ impl<'t> Cx<'t, '_> {
         self.imported().get(name).map(String::as_str)
     }
 
-    /// What the file's imports name, and whether each is of every class of a package.
-    fn imports(&self) -> &[(String, bool)] {
-        self.file.imports.get_or_init(|| {
-            let all = self
-                .nodes
-                .iter()
-                .filter(|n| n.kind() == "import_declaration");
-            all.map(|n| {
-                (
-                    import_name(*n, self.src).0.to_string(),
-                    import_has(*n, ".*"),
-                )
-            })
-            .collect()
-        })
-    }
-
-    /// Whether the file imports something whose name starts with `package`.
-    fn imports_from(&self, package: &str) -> bool {
-        self.imports()
-            .iter()
-            .any(|(name, _)| name.starts_with(package))
-    }
-
     /// Whether the file imports every class of some package.
     pub fn imports_a_package(&self) -> bool {
-        self.imports().iter().any(|(_, all)| *all)
+        *self.file.imports_a_package.get_or_init(|| {
+            let mut all = self.nodes.iter();
+            all.any(|n| n.kind() == "import_declaration" && import_has(*n, ".*"))
+        })
     }
 
     /// The class each simple name means by a single-class import.
@@ -650,6 +653,22 @@ pub(super) fn members<'t>(decl: Node<'t>) -> Vec<Node<'t>> {
         let mut c = b.walk();
         b.named_children(&mut c).collect()
     })
+}
+
+/// Whether a call can be of a method that a rule on by default looks for, by the last word
+/// before its arguments: cheaper than `called`, for the many that can't.
+fn may_call(src: &str, n: Node) -> bool {
+    let Some(f) = n.child(0) else { return false };
+    let t = text(f, src);
+    let start = t
+        .bytes()
+        .rposition(|b| !b.is_ascii_alphanumeric())
+        .map_or(0, |i| i + 1);
+    let name = &t.as_bytes()[start..];
+    matches!(
+        name,
+        b"wait" | b"collectAll" | b"containsAll" | b"retainAll"
+    ) || std::str::from_utf8(name).is_ok_and(calls::filters)
 }
 
 /// A method call: what it is called on, and its name. `None` for a call without a plain name.
@@ -727,6 +746,11 @@ pub(super) fn check(
     let mut classes = Vec::new();
     let start = v.len();
     for (at, &n) in nodes.iter().enumerate() {
+        let kind = n.kind();
+        // only there for `Cx::statement`
+        if kind == "expression_statement" {
+            continue;
+        }
         while let Some(s) = around.pop_if(|s| s.node.end_byte() <= n.start_byte()) {
             if returns(s.node.kind()) {
                 open.pop();
@@ -744,13 +768,15 @@ pub(super) fn check(
             path,
             file: &file,
         };
-        let kind = n.kind();
         match kind {
             "method_invocation" | "command_chain" => {
                 if on.any(BOOLEANS) {
                     calls::arguments_of(&cx, n);
                 }
-                if let Some((object, name)) = called(src, n) {
+                // most calls are of no interest to the rules on by default
+                if (on.any(ANY_CALL) || may_call(src, n))
+                    && let Some((object, name)) = called(src, n)
+                {
                     concurrency::call(&cx, n, object, name, v);
                     if on.any(SECURITY) {
                         security::call(&cx, n, object, name, v);

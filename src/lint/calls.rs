@@ -214,7 +214,7 @@ pub(super) const RULES: &[Rule] = &[
 
 /// The methods whose closure answers whether an element matches. Not `filter`, which CodeNarc
 /// has too: Gradle's sets up a test filter.
-fn filters(name: &str) -> bool {
+pub(super) fn filters(name: &str) -> bool {
     matches!(
         name,
         "find" | "findAll" | "findIndexOf" | "every" | "any" | "grep" | "dropWhile" | "takeWhile"
