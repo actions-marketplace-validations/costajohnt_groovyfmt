@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = false
+ClassSize = false
+CyclomaticComplexity = false
+LineLength = { doNotApplyToFileNames = "TemplateOptionsSpec.groovy", length = 200 }
+MethodCount = false
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = { string = "Apache License, Version 2.0", violationMessage = "Copyright header not found" }
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -175,7 +191,7 @@ NoTabCharacter = true
 TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (112):
+# Enabled in the source, no groovyfmt equivalent yet (103):
 #   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, BracesForClass,
 #   BracesForForLoop, BracesForIfElse, BracesForMethod, BracesForTryCatchFinally,
 #   ClosureAsLastMethodParameter, ConfusingTernary, ConsecutiveLiteralAppends,
@@ -189,24 +205,22 @@ TrailingComma = false
 #   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
 #   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
 #   ExplicitTreeSetInstantiation, ForStatementBraces, IfStatementBraces,
-#   IfStatementCouldBeTernary, IllegalClassMember, IllegalClassReference,
-#   IllegalPackageReference, IllegalRegex, IllegalString, IllegalSubclass,
-#   InvertedCondition, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
-#   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
-#   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
-#   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
-#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, LineLength,
-#   MisorderedStaticImports, NoDouble, NoFloat, NoJavaUtilDate, OneTopLevelClass,
-#   ParameterReassignment, PublicMethodsBeforeNonPublicMethods, RequiredRegex,
-#   RequiredString, SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter,
-#   StatelessClass, StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   TernaryCouldBeElvis, UnnecessaryBigDecimalInstantiation,
-#   UnnecessaryBigIntegerInstantiation, UnnecessaryBooleanInstantiation,
-#   UnnecessaryCallForLastElement, UnnecessaryCallToSubstring, UnnecessaryCast,
-#   UnnecessaryCatchBlock, UnnecessaryCollectCall, UnnecessaryConstructor,
-#   UnnecessaryDefInFieldDeclaration, UnnecessaryDefInMethodDeclaration,
-#   UnnecessaryDefInVariableDeclaration, UnnecessaryDotClass,
-#   UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
+#   IfStatementCouldBeTernary, InvertedCondition, JavadocConsecutiveEmptyLines,
+#   JavadocEmptyAuthorTag, JavadocEmptyExceptionTag, JavadocEmptyFirstLine,
+#   JavadocEmptyLastLine, JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag,
+#   JavadocEmptySinceTag, JavadocEmptyThrowsTag, JavadocEmptyVersionTag,
+#   JavadocMissingExceptionDescription, JavadocMissingParamDescription,
+#   JavadocMissingThrowsDescription, MisorderedStaticImports, NoDouble, NoFloat,
+#   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
+#   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
+#   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
+#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis,
+#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCatchBlock,
+#   UnnecessaryCollectCall, UnnecessaryConstructor, UnnecessaryDefInFieldDeclaration,
+#   UnnecessaryDefInMethodDeclaration, UnnecessaryDefInVariableDeclaration,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryElseStatement,
 #   UnnecessaryFinalOnPrivateMethod, UnnecessaryFloatInstantiation,
 #   UnnecessaryIfStatement, UnnecessaryInstantiationToGetClass,
 #   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation, UnnecessaryNullCheck,

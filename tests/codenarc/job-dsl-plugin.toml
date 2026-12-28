@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = false
+ClassSize = false
+CyclomaticComplexity = false
+LineLength = true
+MethodCount = false
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -175,7 +191,7 @@ NoTabCharacter = true
 TrailingComma = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (133):
+# Enabled in the source, no groovyfmt equivalent yet (124):
 #   AbstractClassWithPublicConstructor, AddEmptyString, AssignCollectionSort,
 #   AssignCollectionUnique, BracesForClass, BracesForForLoop, BracesForIfElse,
 #   BracesForMethod, BracesForTryCatchFinally, ChainedTest, CloseWithoutCloseable,
@@ -190,17 +206,15 @@ TrailingComma = false
 #   ExplicitLinkedHashMapInstantiation, ExplicitLinkedListInstantiation,
 #   ExplicitStackInstantiation, ExplicitTreeSetInstantiation, FieldTypeRequired,
 #   FinalClassWithProtectedMember, ForStatementBraces, GetterMethodCouldBeProperty,
-#   IfStatementBraces, IllegalClassMember, IllegalClassReference, IllegalPackageReference,
-#   IllegalRegex, IllegalString, IllegalSubclass, ImplementationAsType, InvertedCondition,
-#   InvertedIfElse, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
-#   JUnitFailWithoutMessage, JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper,
-#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   LineLength, MisorderedStaticImports, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
-#   NoWildcardImports, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
-#   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter,
-#   ParameterReassignment, Println, PrivateFieldCouldBeFinal,
-#   PublicMethodsBeforeNonPublicMethods, RequiredRegex, RequiredString, StatelessClass,
+#   IfStatementBraces, ImplementationAsType, InvertedCondition, InvertedIfElse,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
+#   JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert, JUnitUnnecessarySetUp,
+#   JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException, MisorderedStaticImports,
+#   NestedForLoop, NoJavaUtilDate, NoScriptBindings, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
+#   OptionalField, OptionalMethodParameter, ParameterReassignment, Println,
+#   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessClass,
 #   StatelessSingleton, StaticFieldsBeforeInstanceFields, SwallowThreadDeath,
 #   SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
 #   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
