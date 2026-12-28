@@ -6,8 +6,8 @@
 use super::ast::{annotations, has_modifier, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, braces, calls, concurrency, conventions, design, exceptions, import_has,
-    import_name, junit, layout, logging, security, serialization,
+    Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
+    import_has, import_name, junit, layout, logging, naming, security, serialization,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -25,9 +25,11 @@ pub(super) const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    naming::RULES,
     layout::RULES,
     braces::RULES,
     conventions::RULES,
+    duplicates::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -56,7 +58,7 @@ impl On {
     }
 
     /// The rules with these names. A name that isn't in `PARTS` fails to compile.
-    const fn of(names: &[&str]) -> On {
+    pub const fn of(names: &[&str]) -> On {
         let mut on = On::NONE;
         let mut n = 0;
         while n < names.len() {
@@ -162,6 +164,8 @@ const ANY_CALL: On = SECURITY.and(LOGGING).and(NEW_THREADS).and(On::of(&[
     "ExplicitGarbageCollection",
     "LocaleSetDefault",
 ]));
+/// The rules that `naming::check` runs.
+pub(super) const NAMING: On = On::theme(naming::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
@@ -171,6 +175,7 @@ pub(super) const LAYOUT: On = On::theme(layout::RULES);
 pub(super) const BRACES: On = On::theme(braces::RULES);
 /// The rules of `conventions`, which have a pass of their own too.
 pub(super) const CONVENTIONS: On = On::theme(conventions::RULES);
+pub(super) const DUPLICATES: On = On::theme(duplicates::RULES);
 pub(super) const LAYOUT_NODES: On = On::of(&[
     "BlockEndsWithBlankLine",
     "BlockStartsWithBlankLine",
@@ -188,6 +193,18 @@ const NEED_MORE: On = RETURNS.and(BOOLEANS).and(DECLARATIONS).and(On::of(&[
     "LongLiteralWithLowerCaseL",
 ]));
 
+/// Whether the file is one CodeNarc takes for a test by its name.
+pub(super) fn is_test_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|f| f.to_str())
+        .and_then(|f| f.strip_suffix(".groovy"))
+        .is_some_and(|f| {
+            ["Spec", "Test", "Tests", "TestCase"]
+                .iter()
+                .any(|e| f.ends_with(e))
+        })
+}
+
 /// Rules that leave out `*Test.groovy`, `*Spec.groovy` and the like: the ones CodeNarc
 /// doesn't run there, and those whose code is right in a test.
 #[cfg(test)]
@@ -198,6 +215,10 @@ pub(super) const NOT_IN_TESTS: &[&str] = &[
     "StaticDateFormatField",
     "StaticSimpleDateFormatField",
     "UnnecessaryCollectionCall",
+    "DuplicateListLiteral",
+    "DuplicateMapLiteral",
+    "DuplicateNumberLiteral",
+    "DuplicateStringLiteral",
 ];
 
 /// The node kinds `check` looks at.
@@ -610,17 +631,8 @@ impl<'t> Cx<'t, '_> {
         })
     }
 
-    /// Whether the file is one CodeNarc takes for a test by its name.
     pub fn in_test_file(&self) -> bool {
-        self.path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .and_then(|f| f.strip_suffix(".groovy"))
-            .is_some_and(|f| {
-                ["Spec", "Test", "Tests", "TestCase"]
-                    .iter()
-                    .any(|e| f.ends_with(e))
-            })
+        is_test_file(self.path)
     }
 
     /// Whether `t`, a type as written, is the JDK class `package.name`: by its full name, or
@@ -869,6 +881,48 @@ pub(super) fn named_types(src: &str, decl: Node, clause: &str) -> Vec<String> {
 
 pub(super) fn name_of<'t>(src: &'t str, n: Node) -> &'t str {
     n.child_by_field_name("name").map_or("", |x| text(x, src))
+}
+
+/// The names of a file's types, each kept once with the type around it. The JVM's name for a
+/// nested one, `Outer$Inner`, is only put together when it is asked for: kept for each type,
+/// they would take up space quadratic in the file.
+#[derive(Default)]
+pub(super) struct TypeNames<'t>(Vec<(&'t str, Option<usize>)>);
+
+/// The longest name `TypeNames::full` gives, in bytes: of a longer one, the innermost names
+/// that fit. A class file is named after its class, and file systems stop at about this.
+pub(super) const LONGEST_NAME: usize = 255;
+
+impl<'t> TypeNames<'t> {
+    /// Adds the type `own` in the type `outer`, and says which it is.
+    pub fn add(&mut self, own: &'t str, outer: Option<usize>) -> usize {
+        self.0.push((own, outer));
+        self.0.len() - 1
+    }
+
+    pub fn own(&self, of: usize) -> &'t str {
+        self.0[of].0
+    }
+
+    pub fn full(&self, of: usize) -> String {
+        let (own, mut outer) = self.0[of];
+        let mut end = own.len().min(LONGEST_NAME);
+        while !own.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut names = vec![&own[..end]];
+        let mut length = names[0].len();
+        while let Some((name, next)) = outer.map(|o| self.0[o]) {
+            length += name.len() + 1;
+            if length > LONGEST_NAME {
+                break;
+            }
+            names.push(name);
+            outer = next;
+        }
+        names.reverse();
+        names.join("$")
+    }
 }
 
 /// The members of a type declaration's body.
@@ -1206,7 +1260,8 @@ pub(super) mod tests {
             .flat_map(|r| [r.bad, r.good])
             .collect();
         let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
-            let mut cx = crate::lint::Context::new(|_| None);
+            let with = options::with_example(rule);
+            let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
             crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
                 .unwrap_or_default()

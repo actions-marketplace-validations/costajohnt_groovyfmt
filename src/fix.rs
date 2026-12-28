@@ -323,8 +323,8 @@ fn check(
     // are left for the next round. One whose span holds a replacement is compared by rule
     // alone, as its message can quote the replaced code (`"a" == "b"` for a comparison whose
     // strings are single-quoted, or a dependency's suggested string with the new quotes).
-    // What the layout rules report isn't compared: removing the last import also removes a
-    // missing blank line after it.
+    // What the layout rules and a few others report isn't compared: removing the last import
+    // also removes a missing blank line after it.
     let within = |rs: &[Range<usize>], x: &Range<usize>| {
         rs.iter().any(|r| r.start <= x.start && x.end <= r.end)
     };
@@ -344,7 +344,7 @@ fn check(
     let mut want: Vec<_> = keep
         .iter()
         .filter(|v| {
-            !crate::lint::is_layout(v.rule)
+            !crate::lint::depends_on_the_rest(v.rule)
                 && !within(&removed, &v.span)
                 && !v.fix.as_ref().is_some_and(|e| within(&removed, &e.range))
         })
@@ -354,7 +354,7 @@ fn check(
     let vs = lint_opt_in(path, out, compile, cx).map_err(|_| "the fixed file would not parse")?;
     let mut got: Vec<_> = vs
         .iter()
-        .filter(|v| !crate::lint::is_layout(v.rule) && !auto(v) && !within(&new, &v.span))
+        .filter(|v| !crate::lint::depends_on_the_rest(v.rule) && !auto(v) && !within(&new, &v.span))
         .map(|v| key(v, &new))
         .collect();
     want.sort();
@@ -448,7 +448,7 @@ mod tests {
             src,
             None,
             &Context::new(|_| None),
-            |v, _| !crate::lint::is_layout(v.rule),
+            |v, _| !crate::lint::depends_on_the_rest(v.rule),
         )
     }
 

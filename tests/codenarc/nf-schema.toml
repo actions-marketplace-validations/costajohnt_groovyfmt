@@ -149,6 +149,16 @@ UnusedArray = "error"
 UnusedObject = "error"
 VectorIsObsolete = true
 JUnitLostTest = false
+AbstractClassName = false
+ClassName = false
+FieldName = false
+InterfaceName = false
+MethodName = false
+PackageName = false
+PackageNameMatchesFilePath = true
+ParameterName = false
+PropertyName = false
+VariableName = false
 BlankLineBeforePackage = false
 BlockEndsWithBlankLine = false
 BlockStartsWithBlankLine = false
@@ -169,8 +179,23 @@ ElseBlockBraces = false
 ForStatementBraces = false
 IfStatementBraces = false
 WhileStatementBraces = false
+ClassJavadoc = false
+ClosureAsLastMethodParameter = false
+CompileStatic = false
+FieldTypeRequired = false
+ImplicitReturnStatement = false
+MethodParameterTypeRequired = false
+MethodReturnTypeRequired = false
+MisorderedStaticImports = false
+NoDef = false
+NoWildcardImports = false
+VariableTypeRequired = false
+DuplicateListLiteral = false
+DuplicateMapLiteral = false
+DuplicateNumberLiteral = false
+DuplicateStringLiteral = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (6):
-#   JavaIoPackageAccess, NonFinalSubclassOfSensitiveInterface, PackageNameMatchesFilePath,
-#   SwallowThreadDeath, SystemRunFinalizersOnExit, VolatileLongOrDoubleField
+# Enabled in the source, no groovyfmt equivalent yet (5):
+#   JavaIoPackageAccess, NonFinalSubclassOfSensitiveInterface, SwallowThreadDeath,
+#   SystemRunFinalizersOnExit, VolatileLongOrDoubleField

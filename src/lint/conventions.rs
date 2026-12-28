@@ -4,7 +4,7 @@
 
 use super::layout::MAX_NESTED;
 use super::options::{Opt, Options, Preset, RuleOptions};
-use super::{Edit, Rule, Violation, at, import_has, import_name, shortened};
+use super::{Edit, Rule, Violation, at, import_has, import_name, quoted};
 use crate::{kind, text};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -18,8 +18,8 @@ pub(super) const RULES: &[Rule] = &[
         default: false,
         description: "a class, interface or trait named as its file, without a Javadoc comment",
         why: "For projects whose API documentation is generated. Many classes need none, so the rule is off by default.",
-        bad: "// Money.groovy\nclass Money { }",
-        good: "// Money.groovy\n/** An amount in a currency. */\nclass Money { }",
+        bad: "// Example.groovy\nclass Example { }",
+        good: "// Example.groovy\n/** An amount in a currency. */\nclass Example { }",
         fixable: false,
     },
     Rule {
@@ -241,7 +241,7 @@ pub(super) fn check<'t>(
                     }
                     if !javadoc && k != "enum_declaration" && (others || name == main) {
                         p.report(n, "ClassJavadoc", || {
-                            format!("{} has no Javadoc comment", shortened(name))
+                            format!("`{}` has no Javadoc comment", quoted(name))
                         });
                     }
                 }
@@ -337,7 +337,7 @@ impl<'t> Pass<'t, '_> {
                     let name = super::themes::name_of(self.src, k);
                     if !self.options.names(rule, option, name) {
                         self.report(k, rule, || {
-                            format!("The {what} {} has no type", shortened(name))
+                            format!("The {what} `{}` has no type", quoted(name))
                         });
                     }
                     // `def (a, b) = c` is one declaration
@@ -365,7 +365,7 @@ impl<'t> Pass<'t, '_> {
                 .names("MethodReturnTypeRequired", "ignoreMethodNames", name)
             {
                 self.report(n, "MethodReturnTypeRequired", || {
-                    format!("The method {} has no return type", shortened(name))
+                    format!("The method `{}` has no return type", quoted(name))
                 });
             }
             if !name.contains(char::is_whitespace) {
@@ -382,7 +382,7 @@ impl<'t> Pass<'t, '_> {
                 let (rule, option) = ("MethodParameterTypeRequired", "ignoreMethodParameterNames");
                 if !self.options.names(rule, option, name) {
                     self.report(k, rule, || {
-                        format!("The parameter {} has no type", shortened(name))
+                        format!("The parameter `{}` has no type", quoted(name))
                     });
                 }
                 self.no_def(k, name, "parameter");
@@ -919,6 +919,17 @@ for (ff in xs) { }
             .collect();
         let out = fixed(&format!("import a.B\n{many}"), &[ORDER]).unwrap();
         assert_eq!(out, format!("{many}import a.B\n"));
+    }
+
+    #[test]
+    fn an_unused_import_goes_though_another_is_no_longer_misplaced() {
+        let src = "import a.B\nimport static c.D.e // c\ne()\n";
+        assert_eq!(lines(src, ORDER), [2]);
+        let on = format!("{ORDER} = true\nUnusedImport = true");
+        assert_eq!(
+            fixed_with(&on, src, &["UnusedImport"]).as_deref(),
+            Some("import static c.D.e // c\ne()\n")
+        );
     }
 
     #[test]

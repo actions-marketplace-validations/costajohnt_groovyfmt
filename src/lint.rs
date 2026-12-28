@@ -107,9 +107,11 @@ const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    naming::RULES,
     layout::RULES,
     braces::RULES,
     conventions::RULES,
+    duplicates::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -160,6 +162,7 @@ mod calls;
 mod concurrency;
 mod conventions;
 mod design;
+mod duplicates;
 mod elsewhere;
 mod exceptions;
 mod general;
@@ -169,6 +172,7 @@ mod jenkins;
 mod junit;
 mod layout;
 mod logging;
+mod naming;
 pub mod options;
 mod pattern;
 mod security;
@@ -235,6 +239,12 @@ pub(crate) fn is_layout(rule: &str) -> bool {
     layout::holds(rule) || braces::holds(rule)
 }
 
+/// Whether the fix of another rule can add or remove what `rule` reports, without anything
+/// being wrong: how the code is laid out, what is a duplicate, what comes first.
+pub(crate) fn depends_on_the_rest(rule: &str) -> bool {
+    is_layout(rule) || duplicates::holds(rule) || rule == "MisorderedStaticImports"
+}
+
 /// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
 /// places in it, for the rules whose fix keeps the code it goes around.
 pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
@@ -242,14 +252,6 @@ pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
         return Some((Vec::new(), braces::added(&e.with)));
     }
     conventions::rewritten(rule, src, e)
-}
-
-/// A name as a message quotes it: a long one without its end.
-fn shortened(name: &str) -> String {
-    match name.char_indices().nth(60) {
-        Some((at, _)) => format!("`{}...`", &name[..at]),
-        None => format!("`{name}`"),
-    }
 }
 
 type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
@@ -402,6 +404,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if base.themes.any(themes::CONVENTIONS) {
         conventions::check(path, src, base.options, &nodes, &about, &mut v);
     }
+    if base.themes.any(themes::DUPLICATES) && !themes::is_test_file(path) {
+        duplicates::check(src, base.themes, base.options, &nodes, &about, &mut v);
+    }
     themes::check(
         path,
         src,
@@ -411,6 +416,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         &name_leaves,
         &mut v,
     );
+    if base.themes.any(themes::NAMING) {
+        naming::check(path, src, base.themes, base.options, &nodes, &mut v);
+    }
     suppress::apply(src, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
@@ -515,6 +523,18 @@ fn at(n: Node, rule: &'static str, message: String) -> Violation {
         fix: None,
         span: n.byte_range(),
         owner: None,
+    }
+}
+
+/// `s` as a message quotes it, at most 100 characters: a name or a pattern can be as long as
+/// the file or the config, and every report has its own copy.
+fn quoted(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(100) {
+        Some(_) => {
+            let cut = s.char_indices().nth(97).map_or(s.len(), |(i, _)| i);
+            format!("{}...", &s[..cut]).into()
+        }
+        None => s.into(),
     }
 }
 
@@ -1102,7 +1122,9 @@ mod tests {
             );
         }
         for r in themes::PARTS.iter().copied().flatten() {
-            let vs = lint_file(Path::new("Example.groovy"), r.bad).expect("parses");
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
+            let vs = lint_with(Path::new("Example.groovy"), r.bad, &cx).expect("parses");
             emitted.extend(vs.iter().map(|v| v.rule));
         }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
@@ -1119,7 +1141,7 @@ mod tests {
     #[test]
     fn columns_count_characters_not_bytes() {
         // `é` is two bytes; the `;` is the 12th character but the 13th byte
-        let v = lint("def s = 'é';\n").expect("parses");
+        let v = unthemed("def s = 'é';\n");
         assert_eq!(
             (v[0].rule, v[0].line, v[0].col, v[0].end_line, v[0].end_col),
             ("UnnecessarySemicolon", 1, 12, 1, 13)
@@ -1330,11 +1352,15 @@ mod tests {
             let path = match &r.name[..r.name.len().min(6)] {
                 "Jenkin" => "Jenkinsfile",
                 "Gradle" => "build.gradle",
-                _ if themes::NOT_IN_TESTS.contains(&r.name) => "Example.groovy",
+                _ if r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name) => {
+                    "Example.groovy"
+                }
                 _ => "MathSpec.groovy",
             };
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
             let fired = |src: &str| {
-                lint_file(Path::new(path), src)
+                lint_with(Path::new(path), src, &cx)
                     .expect(src)
                     .into_iter()
                     .filter(|v| v.rule == r.name)
