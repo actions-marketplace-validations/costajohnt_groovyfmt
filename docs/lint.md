@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 255 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 271 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -85,6 +85,22 @@ CatchException = { doNotApplyToClassNames = "*Spec,*Test" }
 
 The names and their meaning are CodeNarc's. An option a rule doesn't have, a value of the wrong type and a regular expression that can't be read are config errors that name the rule and the option. `groovyfmt --explain <Rule>` lists a rule's options, and `--rules` ends the line of a rule that has any with what they are set to, defaults included.
 
+The rules on [sizes and complexity](#sizes-and-complexity) and on [what a project rules out](#what-a-project-rules-out) can have several settings, each a table in a list. Each looks for its own, in the files and classes it is for:
+
+```toml
+[lint]
+LineLength = [
+    { length = 120, doNotApplyToFileNames = "*Spec.groovy" },
+    { length = 160, applyToFileNames = "*Spec.groovy" },
+]
+IllegalRegex = [
+    { regex = '\bprintln\b', violationMessage = "use the logger" },
+    { regex = 'Thread\.sleep', applyToClassNames = "*Test" },
+]
+```
+
+A list has at most 100 tables. The rule has the highest severity that one of them sets.
+
 Every rule takes these:
 
 | Option | What it does |
@@ -135,6 +151,41 @@ These rules have options of their own:
 | VariableName | `regex` | `[a-z][a-zA-Z0-9]*` | what the whole name has to match |
 | VariableName | `finalRegex` | | what a final one has to match instead |
 | VariableName | `ignoreVariableNames` | | names to leave alone |
+| AbcMetric | `maxMethodAbcScore` | `60` | the highest score of a method |
+| AbcMetric | `maxClassAverageMethodAbcScore` | `60` | the highest average of a class's methods; 0 for any |
+| AbcMetric | `maxClassAbcScore` | `0` | the highest score of a class; 0 for any |
+| AbcMetric | `ignoreMethodNames` | | methods to leave alone; a constructor is `<init>` |
+| ClassSize | `maxLines` | `1000` | the most lines of a class |
+| CyclomaticComplexity | `maxMethodComplexity` | `20` | the highest complexity of a method |
+| CyclomaticComplexity | `maxClassAverageMethodComplexity` | `20` | the highest average of a class's methods; 0 for any |
+| CyclomaticComplexity | `maxClassComplexity` | `0` | the highest complexity of a class; 0 for any |
+| CyclomaticComplexity | `ignoreMethodNames` | | methods to leave alone; a constructor is `<init>` |
+| LineLength | `length` | `120` | the most characters of a line. Where the config sets `max_line_length`, that is the default |
+| LineLength | `ignoreImportStatements` | `true` | whether to leave out `import` lines |
+| LineLength | `ignorePackageStatements` | `true` | whether to leave out `package` lines |
+| LineLength | `ignoreLineRegex` | | leave out the lines that match as a whole |
+| MethodCount | `maxMethods` | `30` | the most methods of a class |
+| MethodSize | `maxLines` | `100` | the most lines of a method |
+| MethodSize | `ignoreMethodNames` | | methods to leave alone; a constructor is `<init>` |
+| NestedBlockDepth | `maxNestedBlockDepth` | `5` | the deepest nesting |
+| NestedBlockDepth | `ignoreRegex` | `.*(b\|B)uilder` | calls to leave alone with all that is in them, by the whole name of what they are on |
+| ParameterCount | `maxParameters` | `5` | the most parameters of a method |
+| ParameterCount | `ignoreOverriddenMethods` | `true` | whether to leave out methods with `@Override` |
+| IllegalClassMember | `illegalFieldModifiers` | | what no field may have: sets of modifiers, with a comma between two sets and a space between the modifiers of one (`public, static final`) |
+| IllegalClassMember | `allowedFieldModifiers` | | what every field has to have one of |
+| IllegalClassMember | `illegalPropertyModifiers` | | what no property may have |
+| IllegalClassMember | `allowedPropertyModifiers` | | what every property has to have one of |
+| IllegalClassMember | `illegalMethodModifiers` | | what no method may have |
+| IllegalClassMember | `allowedMethodModifiers` | | what every method has to have one of |
+| IllegalClassMember | `ignoreMethodNames` | | methods to leave alone |
+| IllegalClassMember | `ignoreMethodsWithAnnotationNames` | | annotations whose methods to leave alone |
+| IllegalClassReference | `classNames` | | classes, with the package where the code has it |
+| IllegalPackageReference | `packageNames` | | packages |
+| IllegalRegex | `regex` | | what no part of a file may match |
+| IllegalString | `string` | | what no file may have in it |
+| IllegalSubclass | `superclassNames` | | classes, with the package where the code has it |
+| RequiredRegex | `regex` | | what some part of every file has to match |
+| RequiredString | `string` | | what every file has to have in it |
 | ClassEndsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
 | ClassEndsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
 | ClassEndsWithBlankLine | `ignoreSingleLineClasses` | `true` | `false`: with `blankLineRequired`, report classes on one line as well |
@@ -145,6 +196,22 @@ These rules have options of their own:
 | TrailingComma | `checkMap` | `true` | look at maps |
 | TrailingComma | `ignoreSingleElementList` | `true` | leave lists of one element alone |
 | TrailingComma | `ignoreSingleElementMap` | `true` | leave maps of one entry alone |
+| BracesForClass | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForForLoop | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForIfElse | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForIfElse | `validateElse` | `false` | look at `else` as well |
+| BracesForIfElse | `elseOnSameLineAsClosingBrace` | | with `validateElse`: whether `else` goes on the line of the `}` before it; as `sameLine` unless set |
+| BracesForIfElse | `elseOnSameLineAsOpeningBrace` | | with `validateElse`: whether the `{` goes on the line of the `else`; as `sameLine` unless set |
+| BracesForMethod | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForMethod | `allowBraceOnNextLineForMultilineDeclarations` | `false` | with `sameLine`: leave a `{` on a line of its own after a declaration of several lines |
+| BracesForTryCatchFinally | `sameLine` | `true` | `false`: ask for the `{` on a line of its own instead |
+| BracesForTryCatchFinally | `validateCatch` | `false` | look at `catch` as well |
+| BracesForTryCatchFinally | `catchOnSameLineAsClosingBrace` | | with `validateCatch`: whether `catch` goes on the line of the `}` before it; as `sameLine` unless set |
+| BracesForTryCatchFinally | `catchOnSameLineAsOpeningBrace` | | with `validateCatch`: whether the `{` goes on the line of the `catch`; as `sameLine` unless set |
+| BracesForTryCatchFinally | `validateFinally` | `false` | look at `finally` as well |
+| BracesForTryCatchFinally | `finallyOnSameLineAsClosingBrace` | | with `validateFinally`: whether `finally` goes on the line of the `}` before it; as `sameLine` unless set |
+| BracesForTryCatchFinally | `finallyOnSameLineAsOpeningBrace` | | with `validateFinally`: whether the `{` goes on the line of the `finally`; as `sameLine` unless set |
+| ElseBlockBraces | `bracesRequiredForElseIf` | `false` | report `else if` as well, without a fix |
 | UnnecessaryConstructor | `ignoreAnnotations` | `true` | leave out a constructor with an annotation, such as `@Inject` |
 | UnnecessaryIfStatement | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
 | UnnecessaryGetter | `checkIsMethods` | `true` | also report `x.isY()` |
@@ -463,6 +530,71 @@ Where these differ from CodeNarc on purpose:
 - PackageNameMatchesFilePath takes `groupId` as plain text, not as a regular expression, and looks for the package at the end of the path, so that a directory above the project may have the group's name too.
 - FieldName tells a field from a property by its modifiers alone. CodeNarc leaves out a field with the name of a property in any class of the file.
 
+### Sizes and complexity
+
+| Rule | Default | Flags |
+|---|---|---|
+| AbcMetric | off | a method, or the average of a class's methods, with an ABC score over 60: assignments, branches (calls and property reads) and conditions, put together as the length of a vector |
+| ClassSize | off | a class with more than 1000 lines |
+| CyclomaticComplexity | off | a method, or the average of a class's methods, with a cyclomatic complexity over 20: one, and one more for each `if`, loop, `case`, `catch`, `&&`, `\|\|`, `?:` and `?.` |
+| LineLength | off | a line with more than 120 characters, or more than `max_line_length` where that is set, other than an `import` or `package` |
+| MethodCount | off | a class or script with more than 30 methods |
+| MethodSize | off | a method or constructor with more than 100 lines |
+| NestedBlockDepth | off | a block, loop, `case`, `catch` or closure in more than 5 others |
+| ParameterCount | off | a method or constructor with more than 5 parameters, other than one with `@Override` |
+
+The limits are the rules' [options](#options). When `--lint --fix` checks that a fix brings no new violation, it leaves out these rules, those on [what a project rules out](#what-a-project-rules-out) and those on layout.
+
+With `max_line_length` in the config, LineLength reports what [line wrapping](formatting.md#line-wrapping) leaves too long, and counts a tab as `indent` columns, as wrapping does. With a `length` of its own a tab is one character, as in CodeNarc.
+
+AbcMetric and CyclomaticComplexity count what GMetrics does, which CodeNarc uses. A closure counts with the method, field or script it is in. In the average of a class, a closure that is a field's value counts as a method. NestedBlockDepth counts as CodeNarc does: a `do` loop, `default:` and a plain block add no depth, and calls on a builder are left out with all that is in them (`ignoreRegex`).
+
+Where these differ from CodeNarc on purpose:
+
+- AbcMetric and CyclomaticComplexity count the value before `?:` once, CodeNarc twice. They don't count what is in an annotation. In a `try` with resources and in a `switch` with a value they count the code as written, CodeNarc the code Groovy makes of it.
+- MethodCount doesn't count the methods Groovy adds to an enum or a script.
+- NestedBlockDepth reports a `catch` of several types once, CodeNarc once for each type.
+
+CrapMetric, which needs a test coverage report, is not there.
+
+### What a project rules out
+
+These do nothing until an option says what to look for.
+
+| Rule | Default | Flags |
+|---|---|---|
+| IllegalClassMember | off | a field, property or method with modifiers that the options rule out, in the classes or files they name; without both the rule does nothing |
+| IllegalClassReference | off | a class that the `classNames` option lists, by the name the code has for it |
+| IllegalPackageReference | off | an import from, or a class written with, a package that the `packageNames` option lists |
+| IllegalRegex | off | code that the regular expression in the `regex` option matches, once for each line that a match starts in |
+| IllegalString | off | a file with the text in the `string` option in it, reported where it is first |
+| IllegalSubclass | off | a class that extends one that the `superclassNames` option lists |
+| RequiredRegex | off | a file without a match for the regular expression in the `regex` option |
+| RequiredString | off | a file without the text in the `string` option |
+
+```toml
+[lint]
+IllegalPackageReference = { packageNames = "org.example.internal", doNotApplyToFilesMatching = '.*/internal/.*' }
+IllegalClassMember = { applyToClassNames = "*Service", allowedFieldModifiers = "static final" }
+RequiredRegex = { regex = 'Copyright \d{4}', violationMessage = "no license header" }
+```
+
+groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different names to IllegalClassReference and IllegalSubclass, as in CodeNarc. `*.Mailer,Mailer` takes both.
+
+So that a config can't hold up a run or fill the memory, there are two limits for one file. Both are for all settings of these rules and of those on sizes together:
+
+- Patterns read at most 100 MB. A pattern that can't match a line break reads the file once. For one that can (`\s`, `[^x]`, `(?s)`), the rest of the file counts again for each match, since it may read all of it. A long pattern counts up to 64 times as much as a short one.
+- They make at most 100,000 reports.
+
+Few files come near: a file of 50 KB needs 2,000 matches of a pattern that goes over line breaks. What wasn't looked for is itself reported, whatever the options say of the rule's reports: `not looked for <pattern> from here on: the patterns for this file take too much reading`.
+
+Where these differ from CodeNarc on purpose:
+
+- IllegalRegex makes one report for a line with several matches, and goes on after it in the next line. CodeNarc reports the line again for each.
+- An import is one report, not two.
+- IllegalClassReference and IllegalPackageReference also see the type of a `catch` or `throws`, a type argument (`List<Mailer>`) and an annotation.
+- IllegalClassMember leaves out the constants of an enum.
+
 ### Unnecessary code
 
 | Rule | Default | Flags |
@@ -589,6 +721,32 @@ Where these differ from CodeNarc on purpose:
 - The Block rules also look after a brace with a comment beside it, and at a block whose header takes several lines.
 - TrailingComma asks for a comma only where the `]` is on a line after the last element, for maps as for lists, and doesn't take a comma after the `]` (`[..],`) for one before it.
 
+### Braces
+
+| Rule | Default | Flags |
+|---|---|---|
+| BracesForClass | off | a class, interface, trait, enum or record whose `{` is on a line of its own. Fixable |
+| BracesForForLoop | off | a `for` loop whose `{` isn't on the line its `)` is on. Fixable |
+| BracesForIfElse | off | an `if` whose `{` isn't on the line its `)` is on. Fixable |
+| BracesForMethod | off | a method or constructor whose `{` isn't on the line its declaration ends on. Fixable |
+| BracesForTryCatchFinally | off | a `try` whose `{` isn't on its line. Fixable |
+| ElseBlockBraces | off | an `else` without braces; not `else if`. Fixable |
+| ForStatementBraces | off | a `for` loop without braces. Fixable |
+| IfStatementBraces | off | an `if` without braces. Fixable |
+| WhileStatementBraces | off | a `while` loop without braces. Fixable |
+
+The fix that adds braces keeps every other token, and leaves the statement on its line where it is on the line of the condition: `if (a) return` becomes `if (a) { return }`. A statement that starts there and goes on over more lines gets lines of its own. An `else` on a line of its own goes on the line of the new `}`.
+
+There is no fix for a declaration (`if (a) def b = c`), a label, an empty statement, `else if`, a line that has more code on it after the statement, and braces with a comment beside them on the line that would move. Nor is there one where moving the brace changes what the code is: that of a trait in a class (Groovy 3 and later read `trait A` before a line break as a field) or, with `sameLine = false`, of a method in the body of an enum constant (Groovy 2.4 doesn't parse it).
+
+A brace on the wrong line is a lint rule, not a setting of the formatter: formatting leaves it on the line it is on, so what these ask for stays, either way `sameLine` is set. Spaces that line up columns can come out differently by which of `--fix` and formatting runs first, since the braces move the columns; both ways settle. Where these differ from CodeNarc on purpose:
+
+- An `else` is reported where it is, not at its `if`.
+- BracesForClass leaves anonymous classes alone: with `sameLine = false` CodeNarc asks for a line break before the brace of `new A() {`, where Groovy doesn't take one.
+- BracesForTryCatchFinally looks at `try (...)` too.
+- BracesForForLoop goes by the line of the `)`, so a header of several lines isn't reported.
+- With `validateFinally`, the `{` after `finally` goes by finallyOnSameLineAsOpeningBrace alone. CodeNarc also looks at what is set for `catch`.
+
 ### Jenkinsfiles
 
 These rules catch what the Declarative Pipeline plugin rejects when a build starts. They check a top-level `pipeline { }` in either of these:
@@ -683,10 +841,11 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - `Groovy24EmptyElement`: the extra comma is removed, with the whitespace back to the comma before it, `foo(a,,b)` becoming `foo(a,b)` (only the comma when a comment is between them). Groovy 2.4 drops the empty element, so the call, list or map is the one 2.4 already compiled, and Groovy 3 and later now accept it. It is fixed only when it is the only empty element in its brackets and no trailing comma follows: Groovy 2.4 rejects `foo(a,,,b)`, `foo(a,,b,,c)` and `[1,,2,]` as well, so code like that compiled nowhere, and it is only reported
 - `UnnecessaryGString` (when turned on): `"text"` becomes `'text'` and `"""text"""` becomes `'''text'''`, the content kept as written. Groovy compiles both to the same String, and its escapes (`\t`, `\"`, a line-ending `\`) mean the same in either. A string holding a `\u` escape is only reported, since Groovy reads `\u0027` as a quote before it reads the string
 - `LongLiteralWithLowerCaseL` (when turned on): the `l` becomes `L`
+- the [braces](#braces) rules (when turned on): braces around the statement, or the brace moves
 - the [layout](#layout) rules (when turned on): the blank line is added or removed, and the comma added. Every token stays as it was but that comma. ClassStartsWithBlankLine and ClassEndsWithBlankLine are only reported where a member shares the line of the brace. For `ClosureStatementOnOpeningLineOfMultipleLineClosure` the statements go on lines of their own, indented as the file is
 - the rules on [unnecessary code](#unnecessary-code) (when turned on): the word or statement is removed, or the condition rewritten, where the code does the same without it on Groovy 2.4 to 5. No fix is offered where a comment would be lost, where it would rewrite a condition of over 1,000 characters, nor in these cases:
   - `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration` and `UnnecessaryDefInVariableDeclaration`: what is left would start with a type that Groovy could read as a call, `foo bar() { }` in a script, or have a name in quotes after a type, which groovyfmt's parser cannot read. For `def String x` without a value, groovyfmt's own parser can't tell. A `public` that is all that declares a method becomes `def`
-  - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line
+  - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line, or is a call like `f { }` or `f x`, without a receiver or parentheses, which groovyfmt's parser reads in another way as a statement
   - `UnnecessaryCatchBlock`: the `try` has no `finally`, and would be left with neither
   - `UnnecessaryConstructor`: the class is an inner one or has an annotation, or the constructor shares a line with other code or has an annotation or a comment before it
   - `UnnecessaryIfStatement` and `UnnecessaryTernaryExpression`: the condition isn't a comparison, `&&`, `||` or `!`, so its value may be another than `true` or `false`; or both answers are the same
@@ -863,7 +1022,7 @@ It reads these formats:
 
 Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
 
-The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; groovyfmt takes the last, and says so.
+The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; so does groovyfmt for the rules that can have [several settings](#options). For the others it takes the last, and says so.
 
 A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule the configuration sets no severity or priority for is a warning, though CodeNarc has a default priority for each rule and npm-groovy-lint shows that (`UnusedImport` has 3, info). `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line; its default is `info` too.
 

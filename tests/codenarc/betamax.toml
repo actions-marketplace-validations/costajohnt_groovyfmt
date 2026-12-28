@@ -162,6 +162,22 @@ PackageNameMatchesFilePath = true
 ParameterName = true
 PropertyName = true
 VariableName = true
+AbcMetric = true
+ClassSize = true
+CyclomaticComplexity = true
+LineLength = true
+MethodCount = true
+MethodSize = true
+NestedBlockDepth = true
+ParameterCount = true
+IllegalClassMember = true
+IllegalClassReference = true
+IllegalPackageReference = true
+IllegalRegex = true
+IllegalString = true
+IllegalSubclass = true
+RequiredRegex = true
+RequiredString = true
 BlankLineBeforePackage = true
 BlockEndsWithBlankLine = true
 BlockStartsWithBlankLine = true
@@ -173,6 +189,15 @@ MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
 TrailingComma = true
+BracesForClass = true
+BracesForForLoop = true
+BracesForIfElse = true
+BracesForMethod = true
+BracesForTryCatchFinally = true
+ElseBlockBraces = true
+ForStatementBraces = true
+IfStatementBraces = "info"
+WhileStatementBraces = true
 UnnecessaryCatchBlock = true
 UnnecessaryConstructor = true
 UnnecessaryDefInFieldDeclaration = true
@@ -223,15 +248,15 @@ UseCollectMany = true
 UseCollectNested = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (133):
-#   AbcMetric, AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AssignCollectionSort, AssignCollectionUnique, BracesForClass, BracesForForLoop,
-#   BracesForIfElse, BracesForMethod, BracesForTryCatchFinally, ChainedTest, ClassSize,
-#   CloseWithoutCloseable, ClosureAsLastMethodParameter, CompileStatic,
-#   ConstantsOnlyInterface, CouldBeSwitchStatement, CoupledTestCase, CrapMetric,
-#   CyclomaticComplexity, DirectConnectionManagement, DuplicateListLiteral,
-#   DuplicateMapLiteral, DuplicateNumberLiteral, DuplicateStringLiteral, ElseBlockBraces,
-#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
+# Enabled in the source, no groovyfmt equivalent yet (140):
+#   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
+#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
+#   CloseWithoutCloseable, ClosureAsLastMethodParameter, CompileStatic, ConfusingTernary,
+#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, ConstantsOnlyInterface,
+#   CouldBeElvis, CouldBeSwitchStatement, CoupledTestCase, CrapMetric,
+#   DirectConnectionManagement, DuplicateListLiteral, DuplicateMapLiteral,
+#   DuplicateNumberLiteral, DuplicateStringLiteral, EmptyMethodInAbstractClass,
+#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
 #   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
 #   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
 #   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
@@ -240,32 +265,38 @@ UseCollectNested = true
 #   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
 #   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
 #   ExplicitTreeSetInstantiation, FieldTypeRequired, FinalClassWithProtectedMember,
-#   ForStatementBraces, GetterMethodCouldBeProperty, GrailsDomainHasEquals,
-#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
-#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
-#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
-#   GrailsServletContextReference, GrailsStatelessService, IfStatementBraces,
-#   IllegalClassMember, IllegalClassReference, IllegalPackageReference, IllegalRegex,
-#   IllegalString, IllegalSubclass, ImplementationAsType, ImplicitClosureParameter,
-#   ImplicitReturnStatement, Instanceof, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
+#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
+#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
+#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
+#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
+#   IfStatementCouldBeTernary, ImplementationAsType, ImplicitClosureParameter,
+#   ImplicitReturnStatement, Instanceof, InvertedCondition, InvertedIfElse,
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
 #   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   JdbcConnectionReference, JdbcResultSetReference, JdbcStatementReference, LineLength,
-#   MethodCount, MethodParameterTypeRequired, MethodReturnTypeRequired, MethodSize,
-#   NestedBlockDepth, NestedForLoop, NoDef, NoDouble, NoFloat, NoJavaUtilDate,
-#   NoScriptBindings, NoWildcardImports, NonFinalSubclassOfSensitiveInterface,
-#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, ParameterCount, ParameterReassignment, Println,
+#   JdbcConnectionReference, JdbcResultSetReference, JdbcStatementReference,
+#   MethodParameterTypeRequired, MethodReturnTypeRequired, NestedForLoop, NoDef, NoDouble,
+#   NoFloat, NoJavaUtilDate, NoScriptBindings, NoWildcardImports,
+#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
+#   OptionalField, OptionalMethodParameter, ParameterReassignment, Println,
 #   PrivateFieldCouldBeFinal, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
-#   RequiredRegex, RequiredString, StatelessClass, StatelessSingleton,
-#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation,
-#   VariableTypeRequired, VolatileLongOrDoubleField, WhileStatementBraces
+#   StatelessClass, StatelessSingleton, StaticFieldsBeforeInstanceFields,
+#   StaticMethodsBeforeInstanceMethods, SwallowThreadDeath, SystemErrPrint,
+#   SystemOutPrint, SystemRunFinalizersOnExit, TernaryCouldBeElvis,
+#   UnnecessaryBigDecimalInstantiation, UnnecessaryBigIntegerInstantiation,
+#   UnnecessaryBooleanInstantiation, UnnecessaryCallForLastElement,
+#   UnnecessaryCallToSubstring, UnnecessaryCast, UnnecessaryCollectCall,
+#   UnnecessaryDotClass, UnnecessaryDoubleInstantiation, UnnecessaryFail,
+#   UnnecessaryFloatInstantiation, UnnecessaryGetter, UnnecessaryInstantiationToGetClass,
+#   UnnecessaryIntegerInstantiation, UnnecessaryLongInstantiation,
+#   UnnecessaryObjectReferences, UnnecessaryParenthesesForMethodCallWithClosure,
+#   UnnecessarySafeNavigationOperator, UnnecessarySetter, UnnecessaryStringInstantiation,
+#   UnnecessaryToString, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
+#   VariableTypeRequired, VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass

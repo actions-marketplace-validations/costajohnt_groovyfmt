@@ -318,14 +318,28 @@ fn check(
     }
     // an edit that changes only whitespace must leave every token as it was, those in its range
     // too
+    let spaces = |e: &Edit| non_whitespace(&src[e.range.clone()]).eq(non_whitespace(&e.with));
     let (cut, put): (Vec<_>, Vec<_>) = edits
         .iter()
         .zip(inserted)
-        .filter(|(e, _)| !non_whitespace(&src[e.range.clone()]).eq(non_whitespace(&e.with)))
+        .filter(|(e, _)| !spaces(e))
         .map(|(e, ins)| (e.range.clone(), ins.clone()))
         .unzip();
+    // what a rewrite that keeps the code (`rewritten`) takes and adds, instead of all of its range
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    for (i, (e, ins)) in edits.iter().zip(inserted).enumerate() {
+        let rule = calls.get(i).copied().unwrap_or_default();
+        if let Some((taken, added)) = crate::lint::rewritten(rule, src, e) {
+            let shift = |by: usize| move |r: Range<usize>| r.start + by..r.end + by;
+            old.extend(taken.into_iter().map(shift(e.range.start)));
+            new.extend(added.into_iter().map(shift(ins.start)));
+        } else if !spaces(e) {
+            old.push(e.range.clone());
+            new.push(ins.clone());
+        }
+    }
     // comments too must match exactly: no fix edits whitespace outside its ranges
-    if tokens(src, &before, &cut, false) != tokens(out, &after, &put, false) {
+    if tokens(src, &before, &old, false) != tokens(out, &after, &new, false) {
         return Err("tokens other than the edited ones would change");
     }
     let language: tree_sitter::Language = crate::GROOVY.into();
@@ -374,8 +388,10 @@ fn check(
     // are left for the next round. One whose span holds a replacement is compared by rule
     // alone, as its message can quote the replaced code (`"a" == "b"` for a comparison whose
     // strings are single-quoted, or a dependency's suggested string with the new quotes).
-    // What the layout rules report isn't compared: removing the last import also removes a
-    // missing blank line after it.
+    // Nor is what the size and layout rules report: removing the last import makes the file
+    // shorter, and also removes a missing blank line after it.
+    let compared =
+        |v: &Violation| !crate::lint::is_measure(v.rule) && !crate::lint::is_layout(v.rule);
     let within = |rs: &[Range<usize>], x: &Range<usize>| {
         rs.iter().any(|r| r.start <= x.start && x.end <= r.end)
     };
@@ -395,7 +411,7 @@ fn check(
     let mut want: Vec<_> = keep
         .iter()
         .filter(|v| {
-            !crate::lint::is_layout(v.rule)
+            compared(v)
                 && !within(&removed, &v.span)
                 && !v.fix.as_ref().is_some_and(|e| within(&removed, &e.range))
         })
@@ -405,7 +421,7 @@ fn check(
     let vs = judged(path, out, compile, cx).map_err(|_| "the fixed file would not parse")?;
     let mut got: Vec<_> = vs
         .iter()
-        .filter(|v| !crate::lint::is_layout(v.rule) && !auto(v) && !within(&new, &v.span))
+        .filter(|v| compared(v) && !auto(v) && !within(&new, &v.span))
         .map(|v| key(v, &new))
         .collect();
     want.sort();

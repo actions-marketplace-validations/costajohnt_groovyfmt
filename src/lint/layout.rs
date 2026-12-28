@@ -180,16 +180,16 @@ pub(super) fn holds(rule: &str) -> bool {
 
 /// How many edits that rewrite a stretch of code may lie in each other. Each holds the text of
 /// those in it, and one is made per round of `--fix`.
-const MAX_NESTED: usize = 16;
+pub(super) const MAX_NESTED: usize = 16;
 
 /// A file's lines, by row.
 pub(super) struct Lines<'s, 't> {
-    src: &'s str,
+    pub src: &'s str,
     /// Where each starts, with the end of the file after the last.
     starts: Vec<usize>,
     /// Its first byte that isn't whitespace; `None` for a blank line.
     first: Vec<Option<usize>>,
-    nodes: &'s [Node<'t>],
+    pub nodes: &'s [Node<'t>],
     /// The rows that start inside a string or a comment.
     inside: OnceCell<Vec<bool>>,
     unit: OnceCell<&'s str>,
@@ -233,13 +233,13 @@ impl<'s, 't> Lines<'s, 't> {
     }
 
     /// The whitespace that `row` starts with.
-    fn indent(&self, row: usize) -> &'s str {
+    pub fn indent(&self, row: usize) -> &'s str {
         let start = self.starts[row];
         &self.src[start..self.first[row].unwrap_or(start)]
     }
 
     /// The line break that ends `row`, or the file's when it ends there.
-    fn eol(&self, row: usize) -> &'static str {
+    pub fn eol(&self, row: usize) -> &'static str {
         let row = if row + 2 < self.starts.len() { row } else { 0 };
         let end = self.starts.get(row + 1).copied().unwrap_or(0);
         if self.src[..end].ends_with("\r\n") {
@@ -299,7 +299,7 @@ impl<'s, 't> Lines<'s, 't> {
     /// `code`, which starts on `row`, as lines of their own between two braces: after a line
     /// break, one level deeper than `indent`, with its other lines moved right as well when
     /// they aren't that deep already. Lines inside a string or a comment stay.
-    fn set_apart(&self, code: Range<usize>, row: usize, indent: &str) -> String {
+    pub fn set_apart(&self, code: Range<usize>, row: usize, indent: &str) -> String {
         let (eol, unit) = (self.eol(row), self.unit());
         let deep = indent.len() + unit.len();
         let rows = row + 1..self.starts.partition_point(|&s| s < code.end);

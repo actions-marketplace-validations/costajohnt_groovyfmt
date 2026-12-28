@@ -25,7 +25,7 @@
 //! ```
 
 use crate::format::Style;
-use crate::lint::options::Options;
+use crate::lint::options::{Options, repeats};
 use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -242,18 +242,29 @@ impl Config {
                             continue;
                         };
                         let state = match on {
-                            toml::Value::Table(options) => {
-                                let mut severity = Some(Severity::Warning);
-                                for (name, to) in options {
-                                    if name == "severity" {
-                                        severity = to.as_str().and_then(Severity::parse);
+                            toml::Value::Table(to) => {
+                                Some(Some(settings(known, to, &mut cfg.options)?))
+                            }
+                            // several settings of one rule, which has the highest severity
+                            toml::Value::Array(all) if repeats(rule) => {
+                                let mut severity = None;
+                                for to in all {
+                                    let to = to.as_table().ok_or_else(|| {
+                                        format!("`lint.{rule}` must be a list of tables of options")
+                                    })?;
+                                    let mut read = |options: &mut Options| {
+                                        severity =
+                                            severity.max(Some(settings(known, to, options)?));
+                                        Ok(())
+                                    };
+                                    if cfg.rules.contains_key(rule) {
+                                        cfg.options.add(known, read)?;
                                     } else {
-                                        cfg.options.set(known, name, to)?;
+                                        read(&mut cfg.options)?;
+                                        cfg.rules.insert(rule.clone(), None);
                                     }
                                 }
-                                Some(Some(severity.ok_or_else(|| {
-                                    format!("`lint.{rule}.severity` must be \"error\", \"warning\" or \"info\"")
-                                })?))
+                                Some(severity)
                             }
                             toml::Value::Boolean(on) => Some(on.then_some(Severity::Warning)),
                             toml::Value::String(s) => Severity::parse(s).map(Some),
@@ -304,6 +315,11 @@ impl Config {
                     ));
                 }
             }
+        }
+        if let Some(most) = cfg.style.max_line_length
+            && cfg.rule_enabled("LineLength")
+        {
+            cfg.options.default_length(most, cfg.style.indent);
         }
         Ok((cfg, ignored))
     }
@@ -367,6 +383,25 @@ impl Config {
             (1..=segs.len()).any(|n| glob(&pat, &segs[..n]))
         })
     }
+}
+
+/// Reads a table of options for `rule` into `options`, and says which severity it sets.
+fn settings(rule: &Rule, to: &toml::Table, options: &mut Options) -> Result<Severity, String> {
+    let mut severity = Severity::Warning;
+    for (name, to) in to {
+        if name == "severity" {
+            let of = to.as_str().and_then(Severity::parse);
+            severity = of.ok_or_else(|| {
+                format!(
+                    "`lint.{}.severity` must be \"error\", \"warning\" or \"info\"",
+                    rule.name
+                )
+            })?;
+        } else {
+            options.set(rule, name, to)?;
+        }
+    }
+    Ok(severity)
 }
 
 /// A config file found by discovery (not `--config`, the user's choice) that is a symlink
