@@ -29,6 +29,8 @@ pub mod lint;
 #[doc(hidden)]
 pub mod lsp;
 #[doc(hidden)]
+pub mod nav;
+#[doc(hidden)]
 pub mod output;
 #[doc(hidden)]
 pub mod report;

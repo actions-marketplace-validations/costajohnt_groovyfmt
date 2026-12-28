@@ -1291,3 +1291,226 @@ fn diagnostics_have_the_config_severities() {
         [s("UnusedImport", 1, 0, 0, 0, 15)]
     );
 }
+
+/// The definitions at the `^` in `text`, the document `path` as the server has it open:
+/// `file:line:character` of each, the file relative to `d`.
+fn definitions(srv: &mut Server, d: &Dir, path: &Path, text: &str) -> Vec<String> {
+    let v = srv.result("textDocument/definition", &position(path, text));
+    let vs = if v.is_null() { &[] } else { v.arr() };
+    assert!(v.is_null() || !vs.is_empty(), "null, not an empty list");
+    vs.iter().map(|l| location(d, l)).collect()
+}
+
+/// The parameters of a request about the `^` in `text`, in UTF-16 units.
+fn position(path: &Path, text: &str) -> String {
+    let before = &text[..text.find('^').expect("a cursor")];
+    let line = before.matches('\n').count();
+    let ch = before.rsplit('\n').next().unwrap().encode_utf16().count();
+    format!(
+        "{{\"textDocument\":{{\"uri\":{}}},\"position\":{{\"line\":{line},\"character\":{ch}}}}}",
+        js(&uri(path))
+    )
+}
+
+fn location(d: &Dir, l: &Value) -> String {
+    let u = l.get("uri").str().unwrap();
+    let root = uri(&d.0);
+    let rel = u.strip_prefix(&format!("{root}/")).unwrap_or(u);
+    let s = l.get("range").get("start");
+    format!(
+        "{rel}:{}:{}",
+        s.get("line").u32().unwrap(),
+        s.get("character").u32().unwrap()
+    )
+}
+
+/// Open `text` without its `^` as the document at `path`.
+fn open_at(srv: &mut Server, path: &Path, text: &str) {
+    srv.open(&uri(path), &text.replacen('^', "", 1));
+}
+
+#[test]
+fn a_steps_definition() {
+    let d = Dir::new("definition");
+    d.write(
+        "vars/deployApp.groovy",
+        "/* é😀 */ def call(Map a) { }\n\ndef call(String s) { }\ndef rollback() { }\n",
+    );
+    d.write("vars/log.groovy", "def info(m) { echo m }\n");
+    d.write("vars/broken.groovy", "\ndef call( {\n");
+    // not steps: not directly in `vars`, not Groovy, another case
+    d.write("vars/sub/inner.groovy", "def call() { }\n");
+    d.write("vars/deployApp.txt", "help\n");
+    d.write("vars/Upper.groovy", "def call() { }\n");
+    let mut srv = Server::start(&d.0);
+    let caps = srv.initialize("[\"utf-16\"]");
+    assert_eq!(
+        caps.get("capabilities").get("definitionProvider"),
+        &Value::Bool(true)
+    );
+    let file = d.0.join("ci/Jenkinsfile");
+    let call = ["vars/deployApp.groovy:0:14", "vars/deployApp.groovy:2:4"];
+    for (text, want) in [
+        ("^deployApp(a: 1)\n", &call[..]),
+        ("echo '😀'; ^deployApp 'x'\n", &call),
+        ("^deployApp.rollback()\n", &call),
+        ("deployApp.^rollback()\n", &["vars/deployApp.groovy:3:4"]),
+        ("deployApp.^missing()\n", &[]),
+        ("^log.info('x')\n", &["vars/log.groovy:0:0"]),
+        ("log.^info('x')\n", &["vars/log.groovy:0:4"]),
+        ("^broken()\n", &["vars/broken.groovy:0:0"]),
+        ("^inner()\n", &[]),
+        ("^upper()\n", &[]),
+        ("^sh 'make'\n", &[]),
+        ("x.^deployApp()\n", &[]),
+        ("def deployApp = 1\n^deployApp()\n", &[]),
+        ("deployApp^()", &call),
+        ("^", &[]),
+    ] {
+        open_at(&mut srv, &file, text);
+        assert_eq!(definitions(&mut srv, &d, &file, text), want, "{text}");
+    }
+    // a document the server doesn't have, and a request with no position
+    let other = d.0.join("Jenkinsfile");
+    assert!(definitions(&mut srv, &d, &other, "^deployApp()").is_empty());
+    let v = srv.request(
+        "textDocument/definition",
+        &format!("{{\"textDocument\":{{\"uri\":{}}}}}", js(&uri(&file))),
+    );
+    assert_eq!(v.get("error").get("code"), &Value::Num("-32602".into()));
+    srv.finish();
+}
+
+#[test]
+fn the_nearest_vars_directory_defines_a_step() {
+    let d = Dir::new("definition-vars");
+    for lib in ["one", "two"] {
+        d.write(&format!("{lib}/vars/build.groovy"), "def call() { }\n");
+    }
+    d.write("two/vars/only.groovy", "def call() { }\n");
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    let (one, two) = ("one/vars/build.groovy:0:4", "two/vars/build.groovy:0:4");
+    for (file, text, want) in [
+        ("one/ci/Jenkinsfile", "^build()\n", &[one][..]),
+        ("two/vars/only.groovy", "def call() { ^build() }\n", &[two]),
+        // none above it: all of them
+        ("Jenkinsfile", "^build()\n", &[one, two]),
+        // the nearest `vars` doesn't have it
+        (
+            "one/Jenkinsfile",
+            "^only()\n",
+            &["two/vars/only.groovy:0:4"],
+        ),
+    ] {
+        let file = d.0.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(definitions(&mut srv, &d, &file, text), want, "{text}");
+    }
+    srv.finish();
+}
+
+/// Links in a repository `repo` in `d`: `inside` to a step elsewhere in it, `outside` to one
+/// beside it, and the `vars` of `linked`, `git` and `config` to directories beside it, the last
+/// two of which look like the root of a project.
+#[cfg(unix)]
+fn linked_steps(d: &Dir) -> PathBuf {
+    use std::os::unix::fs::symlink;
+    d.write("out/vars/secret.groovy", "def call() { }\ndef roll() { }\n");
+    d.write("out/vars/secret.txt", "secret\n");
+    d.write("repo/src/real.groovy", "def call() { }\ndef roll() { }\n");
+    d.write("repo/src/real.txt", "Real.\n");
+    d.write("repo/lib/vars/outside.groovy", "def call(other) { }\n");
+    let repo = d.0.join("repo");
+    for dir in ["git", "config"] {
+        d.write(
+            &format!("out/{dir}/secret.groovy"),
+            "def call() { }\ndef roll() { }\n",
+        );
+        d.write(&format!("out/{dir}/secret.txt"), "secret\n");
+    }
+    d.write("out/config/.groovyfmt.toml", "");
+    std::fs::create_dir_all(d.0.join("out/git/.git")).unwrap();
+    for dir in [".git", "vars", "linked", "git", "config"] {
+        std::fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    for (to, link) in [
+        ("../src/real.groovy", "vars/inside.groovy"),
+        ("../src/real.txt", "vars/inside.txt"),
+        ("../../out/vars/secret.groovy", "vars/outside.groovy"),
+        ("../../out/vars/secret.txt", "vars/outside.txt"),
+        ("../../out/vars", "linked/vars"),
+        ("../../out/git", "git/vars"),
+        ("../../out/config", "config/vars"),
+    ] {
+        symlink(to, repo.join(link)).unwrap();
+    }
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_repository_defines_no_step() {
+    let d = Dir::new("definition-links");
+    let repo = linked_steps(&d);
+    let mut srv = Server::start(&repo);
+    srv.initialize("[\"utf-16\"]");
+    for (file, text, want) in [
+        (
+            "Jenkinsfile",
+            "^inside()\n",
+            &["repo/vars/inside.groovy:0:4"][..],
+        ),
+        (
+            "Jenkinsfile",
+            "inside.^roll()\n",
+            &["repo/vars/inside.groovy:1:4"],
+        ),
+        ("Jenkinsfile", "^outside()\n", &[]),
+        ("Jenkinsfile", "outside.^roll()\n", &[]),
+        ("linked/Jenkinsfile", "^secret()\n", &[]),
+        ("linked/Jenkinsfile", "secret.^roll()\n", &[]),
+        ("git/Jenkinsfile", "^secret()\n", &[]),
+        ("git/Jenkinsfile", "secret.^roll()\n", &[]),
+        ("config/Jenkinsfile", "^secret()\n", &[]),
+        ("config/Jenkinsfile", "secret.^roll()\n", &[]),
+    ] {
+        let file = repo.join(file);
+        open_at(&mut srv, &file, text);
+        assert_eq!(definitions(&mut srv, &d, &file, text), want, "{text}");
+    }
+    srv.finish();
+}
+
+#[test]
+fn an_open_document_defines_a_step_as_it_is_in_the_editor() {
+    let d = Dir::new("definition-open");
+    let step = d.write("lib a/vars/step.groovy", "def call() { }\n");
+    let file = d.0.join("Jenkinsfile");
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    open_at(&mut srv, &file, "^step()\n");
+    let at = |srv: &mut Server| definitions(srv, &d, &file, "^step()\n");
+    assert_eq!(at(&mut srv), ["lib%20a/vars/step.groovy:0:4"]);
+    // unsaved changes
+    srv.open(&uri(&step), "\n\nint call() { }\n");
+    assert_eq!(at(&mut srv), ["lib%20a/vars/step.groovy:2:4"]);
+    // one not on disk yet, nearer
+    srv.open(&uri(&d.0.join("vars/step.groovy")), "\ndef call() { }\n");
+    assert_eq!(at(&mut srv), ["vars/step.groovy:1:4"]);
+    srv.finish();
+    // a step made on disk is found after a save
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[\"utf-16\"]");
+    open_at(&mut srv, &file, "^late()\n");
+    let at = |srv: &mut Server| definitions(srv, &d, &file, "^late()\n");
+    assert!(at(&mut srv).is_empty());
+    d.write("lib a/vars/late.groovy", "def call() { }\n");
+    srv.notify(
+        "textDocument/didSave",
+        &format!("{{\"textDocument\":{{\"uri\":{}}}}}", js(&uri(&file))),
+    );
+    srv.diagnostics(&uri(&file));
+    assert_eq!(at(&mut srv), ["lib%20a/vars/late.groovy:0:4"]);
+    srv.finish();
+}

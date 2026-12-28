@@ -150,7 +150,7 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
     out
 }
 
-mod ast;
+pub(crate) mod ast;
 mod basic;
 mod calls;
 mod concurrency;
@@ -263,7 +263,7 @@ pub fn run(
 
 /// The deepest tree linted. The rules look at the nodes around a node, which costs tree-sitter
 /// a walk from the root each time, so the time a file takes grows with its size times its depth.
-const MAX_DEPTH: usize = 5_000;
+pub(crate) const MAX_DEPTH: usize = 5_000;
 
 /// Lint `src` as the file at `path`, whose name decides the Jenkinsfile and Gradle rules.
 pub fn lint_file(path: &Path, src: &str) -> Result<Vec<Violation>, &'static str> {

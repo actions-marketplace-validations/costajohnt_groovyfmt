@@ -392,6 +392,74 @@ impl Projects {
     }
 }
 
+/// For navigation in the language server.
+impl Projects {
+    /// The files that define the shared library step `name` for the file at `path`: the one in
+    /// the nearest `vars` directory beside or above it, else every one in the project. `open`
+    /// are files that count as there whether or not they are on disk. None if the nearest one is
+    /// a link out of the project. An error if the project is too large to search.
+    pub fn step_files(
+        &self,
+        path: &Path,
+        name: &str,
+        open: &[&Path],
+    ) -> Result<Vec<PathBuf>, String> {
+        let file = config::normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        let Some(root) = root_of(&file) else {
+            return Ok(Vec::new());
+        };
+        let script = format!("{name}.groovy");
+        for d in file
+            .ancestors()
+            .skip(1)
+            .take_while(|d| d.starts_with(&root))
+        {
+            let f = d.join("vars").join(&script);
+            // by listing the directory, since `is_file` takes a name in another case on macOS
+            // and Windows
+            let listed = || {
+                let entries = std::fs::read_dir(d.join("vars")).into_iter().flatten();
+                entries.flatten().any(|e| e.file_name() == *script) && f.is_file()
+            };
+            if open.contains(&&*f) {
+                return Ok(vec![f]);
+            }
+            if listed() {
+                // no answer, rather than another file of that name
+                return Ok(Vec::from_iter(under(&root, &f).then_some(f)));
+            }
+        }
+        let cell = self.files_of(&root);
+        let Some((files, false)) = cell.get() else {
+            return Err(format!(
+                "{} is too large to search for steps",
+                root.display()
+            ));
+        };
+        let mut found: Vec<PathBuf> = files
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(open.iter().copied().filter(|f| f.starts_with(&root)))
+            .filter(|f| f.file_name().is_some_and(|n| n == &*script))
+            .filter(|f| super::jenkins::library_step(f))
+            .map(Path::to_path_buf)
+            .collect();
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
+}
+
+/// Whether `file` is under `root` once links are followed, its directories' included: a pull
+/// request can commit a link, and an editor must not show text from outside the repository.
+/// `root` is that of the calling file: a linked directory may hold a `.git` or a config, which
+/// would make it the root of the files in it. The walk needs no such check, as it follows no
+/// links.
+fn under(root: &Path, file: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    real(root).is_some_and(|root| real(file).is_some_and(|f| f.starts_with(root)))
+}
+
 /// The nearest directory above `file` holding `.git` or a config file.
 fn root_of(file: &Path) -> Option<PathBuf> {
     file.ancestors().skip(1).find_map(|d| {

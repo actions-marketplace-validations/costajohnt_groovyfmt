@@ -201,7 +201,7 @@ pub(super) fn has_modifier(n: Node, m: &str) -> bool {
 }
 
 /// The simple names of the annotations on a declaration.
-pub(super) fn annotations<'a>(src: &'a str, n: Node) -> Vec<&'a str> {
+pub(crate) fn annotations<'a>(src: &'a str, n: Node) -> Vec<&'a str> {
     let mut c = n.walk();
     n.children(&mut c)
         .filter(|a| a.kind() == "annotation")

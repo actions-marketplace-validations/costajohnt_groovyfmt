@@ -8,6 +8,7 @@ Editors use groovyfmt in one of two ways. A language server client runs `groovyf
 
 - formatting, of the whole file and of a selection
 - parse errors and lint violations as you type
+- go to definition for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
 - the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation
 
 How it treats documents:
@@ -20,7 +21,31 @@ How it treats documents:
 - It never writes a file. The edits go back to the client, which applies them.
 - It honors the config's lint [baseline](lint.md#baseline).
 
-It is a formatter and linter server. There is no completion, hover, go-to-definition or rename.
+It is a formatter and linter server first. There is no completion, hover or rename, and nothing navigates to classes, methods, fields or variables.
+
+### Jenkins shared library steps
+
+In a repository with a `vars` directory, go to definition on a step's name opens the file that defines it:
+
+- On `deployApp`, in `deployApp(...)`, `deployApp env: 'prod'`, `deployApp { }` or `deployApp.rollback()`: every `call` method at the top level of `vars/deployApp.groovy`, or the start of the file if it has none or doesn't parse.
+- On `rollback` in `deployApp.rollback()`: every top-level method of that name in the file.
+
+Which file defines a step:
+
+- Only `.groovy` files directly in a `vars` directory do. The one in the nearest `vars` beside or above the calling file wins. If none of those has the step, every match in the project is an answer. If that file is a link out of the project, there is no answer.
+- The project is the nearest directory above the file with a `.git` or a groovyfmt config. Outside one there are no answers.
+- A file open in the editor counts as it is there, saved or not.
+
+A name gets no answer when it is, or may be, something else:
+
+- a variable, parameter, method or class of that name in the file, or a script variable set anywhere in it (`deployApp = ...`)
+- a static import of everything in a class (`import static com.example.Util.*`), which may bring in a method of that name
+- a name after a dot (`script.deployApp()`), a map key or text in a string
+- code in a class, which can't call steps by name
+- a directive of a declarative pipeline, such as `matrix { }` or `agent { docker { } }`
+- anything in a `.gradle` file, or in a file that doesn't parse
+
+Steps from another repository (`@Library('x')`), built-in steps and plugin steps have no answer either.
 
 ### Neovim
 
