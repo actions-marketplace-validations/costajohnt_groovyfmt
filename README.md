@@ -41,7 +41,7 @@ test/groovy/BaseTest.groovy:2:1: UnusedImport: The [mock.CurrentBuild] import is
 <sub>Run on [jenkins-infra/pipeline-library](https://github.com/jenkins-infra/pipeline-library).</sub>
 
 - **Safe.** Formatting changes whitespace only by default. Output is re-parsed and token-compared with the input, and a file is left untouched if anything else would change. Files that don't parse are never touched.
-- **Fast.** On the 638-file [spock](https://github.com/spockframework/spock) repo, linting with the 147 rules both tools have takes 0.06 s, and 5.9 s in npm-groovy-lint with its server already running. Formatting takes 0.18 s against 7.7 s. Measured on the code after 0.32.1, whose Linux binaries are slower ([benchmark](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md#speed)).
+- **Fast.** On the 638-file [spock](https://github.com/spockframework/spock) repo, linting with the 147 rules both tools have takes 0.06 s, and 5.9 s in npm-groovy-lint with its server already running. Formatting takes 0.18 s against 7.7 s. Measured on the static Linux binary; the one of 0.32.1 is slower ([benchmark](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md#speed)).
 - **Compared.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter (greclipse), on the JVM inside a Gradle or Maven build. [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) runs CodeNarc on a JVM. groovyfmt runs without a JVM or a build.
 - **Broad.** 99.6% of a 24,019-file corpus (grails-core, groovy, gradle, spock, nextflow and more) parses ([coverage](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md)).
 - **Tested on real code.** Run against more than 6,000 open source repositories without changing what any file means. Bugs it found have been fixed upstream in Apache Solr, Apache Beam, Spinnaker, GoCD, graphql-java, Nextflow and others: 22 merged so far.
@@ -60,7 +60,7 @@ Homebrew 7 loads formulae from third-party taps only once they are trusted; with
 
 Prebuilt binaries for Linux (static musl), macOS and Windows, each with a `.sha256`, are on every [release](https://github.com/costajohnt/groovyfmt/releases). See also [Windows](https://github.com/costajohnt/groovyfmt/blob/main/docs/windows.md).
 
-In a Gradle build, the [Gradle plugin](https://github.com/costajohnt/groovyfmt/tree/main/gradle-plugin) adds `groovyfmtCheck` and `groovyfmtLint` to `check`: `id 'io.github.costajohnt.groovyfmt' version '0.32.1'`.
+In a Gradle build, the [Gradle plugin](https://github.com/costajohnt/groovyfmt/tree/main/gradle-plugin) adds `groovyfmtCheck` and `groovyfmtLint` to `check`: `id 'io.github.costajohnt.groovyfmt' version '0.33.0'`.
 
 ## Usage
 
@@ -112,7 +112,7 @@ build.gradle:3:1: GradleRemovedApi: The project property `sourceCompatibility` w
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: costajohnt/groovyfmt@v0.32.1      # runs groovyfmt --check --output-format github
+- uses: costajohnt/groovyfmt@v0.33.0      # runs groovyfmt --check --output-format github
 - run: groovyfmt --lint --output-format github
 ```
 
@@ -121,7 +121,7 @@ pre-commit:
 ```yaml
 repos:
   - repo: https://github.com/costajohnt/groovyfmt
-    rev: v0.32.1
+    rev: v0.33.0
     hooks:
       - id: groovyfmt        # or groovyfmt-check
       - id: groovyfmt-lint

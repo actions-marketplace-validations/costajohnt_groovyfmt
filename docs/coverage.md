@@ -60,7 +60,7 @@ Against [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) 19.0.3 (C
 
 npm-groovy-lint starts a server that later runs reuse, and caches the results of files that haven't changed. groovyfmt has neither, so it has one time per task.
 
-The groovyfmt figures are for the static Linux binary built from commit 7d6260c, after 0.32.1. The release itself is slower: its memory allocator held the Linux binaries back ([changelog](../CHANGELOG.md)).
+The groovyfmt figures are for the static Linux binary built from commit 7d6260c, which 0.33.0 differs from only in version numbers and documentation. The Linux binaries of 0.32.1 and earlier are slower: their memory allocator held them back ([changelog](../CHANGELOG.md)).
 
 What to know when reading them:
 

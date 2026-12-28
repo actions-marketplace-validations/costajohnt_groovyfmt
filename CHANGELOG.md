@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 (2026-12-28)
+
+`--lint` has 188 rules, 96 of them new, and 17 of the new ones are on by default. A run that passed with 0.32.1 can fail with this version if one of them reports something. In 23,981 files of seven open source projects they make 15 reports, in 9 files. Turn a rule off with `RuleName = false` in `[lint]`, or accept what is there with `--write-baseline`. The 17 are DoubleCheckedLocking, EnumCustomSerializationIgnored, GroovyLangImmutable, InconsistentPropertyLocking, InconsistentPropertySynchronization, JUnitLostTest, ParameterAssignmentInFilterClosure, SerialPersistentFields, SerialVersionUID, StaticDateFormatField, StaticSimpleDateFormatField, SynchronizedOnBoxedPrimitive, SynchronizedOnReentrantLock, SynchronizedOnString, UnnecessaryCollectionCall, UnusedArray and WaitOutsideOfWhileLoop.
 
 ### Added
 
@@ -39,20 +41,20 @@
   - `--syntax` takes linear time on deeply nested ternaries, maps, `else if` chains, `return`s and generics, and on thousands of invalid `$` or `\` escapes. Formatting does on nested generics, and `--lint` on thousands of violations on one line.
   - `--lint` skips a file nested over 5,000 levels deep; the deepest real one has 236.
   - A `build.gradle` or Jenkinsfile with thousands of words on one line lints in linear time; 4 KB of `a a a ...` took 12 s. So do thousands of discarded `s << x` or `env.X == true` lines, and a check inside deeply nested blocks no longer costs more than the nesting: 500 `a { b == b` (6 KB) took 2 s, and 2,000 `a.size() < 0 &&` in a row over 20 s.
-  - The SARIF and GitLab reports, and `--write-baseline`, take linear time on many violations on one line.
+  - `--write-baseline`, and linting with a baseline, take linear time on many violations on one line.
 - `normalize_spacing` and `max_line_length` apply on the first run to a file where a trailing space changed how a call reads (`foo x ` with `? 1 : 2` on the next line). The first run left the file's spacing alone and a second changed it, so `--check` failed after formatting. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - A field named `sealed` followed by a member with a modifier (`boolean sealed` then `private A() { }`) now parses. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
 - Three shapes now parse:
   - A command call whose argument goes on on the next line, with a trailing space or a comment after the first part: `x.url isSnapshot // why` then `? 'a' : 'b'`. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
   - `if (a) x.y else` with the `else` body on the next line. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
   - Two comparisons that look like type arguments, before a call with a literal argument: `a<b>f(1, c)`. ([#304](https://github.com/costajohnt/groovyfmt/issues/304))
-- One statement is no longer read as two, in about 400 of 55,000 real files. Where both readings were possible the choice was arbitrary, and a comment on the line before could change it: `minifyEnabled false // no` then `proguardFiles getDefaultProguardFile('x'), 'y'`, or `void f() { }` or `List<String> f(x) { }` in a script. The body of such a method with its `{` on the next line was indented one step too far, its parameters weren't wrapped, and rules about methods skipped it.
+- One statement is no longer read as two, in about 400 of 55,000 real files. Where both readings were possible the choice was arbitrary, and a comment on the line before could change it: `minifyEnabled false // no` then `proguardFiles getDefaultProguardFile('x'), 'y'`, or `void f() { }` or `List<String> f(x) { }` in a script. The body of such a method with its `{` on the next line was indented one step too far, its parameters weren't wrapped, and rules about methods skipped it. With `max_line_length`, a few long lines that were left alone are now wrapped, after `||`, `?` or `:`: 3 in the 24,065 files we compared.
 - A line that starts with `[` after `if (x) return` isn't read as the value returned. The block it opens was indented one step too far.
 - `normalize_spacing` keeps the space in `(width) - 1`. The grammar reads a cast of `-1`, so it became `(width) -1`. ([#321](https://github.com/costajohnt/groovyfmt/issues/321))
 
 ### Changed
 
-- The Linux binaries (the release archives, npm and Docker) lint and check about 4 times faster on x86_64 and 8 times on arm64. On the spock repository, medians of 11 runs on two 6-core machines: `--lint` went from 1663 to 460 ms on a busy x86_64 one and from 569 to 69 ms on an idle arm64 one, and `--check` from 1477 to 357 ms and from 447 to 49 ms. They are static musl builds, and musl's `malloc` takes one lock for the whole process, so with several threads they mostly waited for it. They now use mimalloc, and use more memory: 92 MB at the peak to lint spock, where it was 19 MB.
+- The Linux binaries (the release archives, npm and Docker) lint and check about 4 times faster on x86_64 and 8 times on arm64. On the spock repository, medians of 11 runs on two 6-core machines: `--lint` went from 1663 to 460 ms on a busy x86_64 one and from 569 to 69 ms on an idle arm64 one, and `--check` from 1477 to 357 ms and from 447 to 49 ms. They are static musl builds, and musl's `malloc` takes one lock for the whole process, so with several threads they mostly waited for it. They now use mimalloc, and use more memory: 92 MB at the peak to lint spock, where it was 19 MB, and 179 MB to lint gradle, where it was 76 MB.
 - The Gradle plugin checks the binary it downloads for its own version against a checksum it carries, not the one beside the release. ([#313](https://github.com/costajohnt/groovyfmt/issues/313))
 - `--lint` is faster in large projects. The project-wide scans behind the Spock and unused private member rules use every core, and the Spock scan doesn't run when every Spock rule and UnusedSuppression are off. `--lint --fix` no longer lints a file a second time when it has nothing to fix. ([#316](https://github.com/costajohnt/groovyfmt/issues/316))
 - `--lint` takes about a third less time on large projects. To know whether a base class is a Spock spec it parsed every file of the project; now it parses only the files that may declare that class. The search for uses of private members builds its index on every core.
