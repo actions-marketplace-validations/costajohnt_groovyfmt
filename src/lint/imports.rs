@@ -187,7 +187,8 @@ mod tests {
             "import java.util.Optional\nOptional.empty()\n",
         )
         .unwrap();
-        assert!(gradle.is_empty(), "{gradle:?}");
+        let layout = |v: &crate::lint::Violation| crate::lint::is_layout(v.rule);
+        assert!(gradle.iter().all(layout), "{gradle:?}");
         let star = crate::lint::lint("import java.util.*\n").unwrap();
         assert!(
             star[0].message.contains("[java.util.*]"),

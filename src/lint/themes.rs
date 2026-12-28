@@ -7,7 +7,7 @@ use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
     Rule, Violation, calls, concurrency, design, exceptions, import_has, import_name, junit,
-    logging, security, serialization, shorter, unnecessary,
+    layout, logging, naming, security, serialization, shorter, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -25,6 +25,8 @@ pub(super) const PARTS: &[&[Rule]] = &[
     design::RULES,
     calls::RULES,
     junit::RULES,
+    naming::RULES,
+    layout::RULES,
     unnecessary::RULES,
     shorter::RULES,
 ];
@@ -60,7 +62,7 @@ impl On {
     }
 
     /// The rules with these names. A name that isn't in `PARTS` fails to compile.
-    const fn of(names: &[&str]) -> On {
+    pub const fn of(names: &[&str]) -> On {
         let mut on = On::NONE;
         let mut n = 0;
         while n < names.len() {
@@ -171,16 +173,31 @@ const ANY_CALL: On = SECURITY.and(LOGGING).and(NEW_THREADS).and(On::of(&[
     "ExplicitGarbageCollection",
     "LocaleSetDefault",
 ]));
+/// The rules that `naming::check` runs.
+pub(super) const NAMING: On = On::theme(naming::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const UNNECESSARY: On = On::theme(unnecessary::RULES);
 const SHORTER: On = On::theme(shorter::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
+/// The rules of `layout`, which have a pass of their own, and those of them that look at more
+/// than the file's first lines.
+pub(super) const LAYOUT: On = On::theme(layout::RULES);
+pub(super) const LAYOUT_NODES: On = On::of(&[
+    "BlockEndsWithBlankLine",
+    "BlockStartsWithBlankLine",
+    "ClassEndsWithBlankLine",
+    "ClassStartsWithBlankLine",
+    "ClosureStatementOnOpeningLineOfMultipleLineClosure",
+    "MissingBlankLineBeforeAnnotatedField",
+    "TrailingComma",
+]);
 /// The rules for which `check` looks at `MORE_KINDS`.
 const NEED_MORE: On = RETURNS
     .and(BOOLEANS)
     .and(DECLARATIONS)
-    .and(UNNECESSARY).and(SHORTER)
+    .and(UNNECESSARY)
+    .and(SHORTER)
     .and(On::of(&[
         "MultipleUnaryOperators",
         "GStringAsMapKey",
@@ -464,8 +481,31 @@ impl<'t> Type<'t> {
     }
 }
 
+/// Adds the names of the variables and parameters that `n` itself declares.
+fn declared<'s>(src: &'s str, n: Node<'s>, names: &mut HashSet<&'s str>) {
+    match n.kind() {
+        "local_variable_declaration" | "multi_assignment_declaration" => {
+            let all = super::unused::declarators(src, n);
+            names.extend(all.into_iter().map(|(name, _)| name));
+        }
+        "formal_parameter"
+        | "closure_parameter"
+        | "catch_formal_parameter"
+        | "resource"
+        | "type_pattern"
+        | "instanceof_expression" => {
+            names.insert(name_of(src, n));
+        }
+        "for_in_statement" => {
+            let all = ["variable", "index"].map(|f| n.child_by_field_name(f));
+            names.extend(all.into_iter().flatten().map(|v| text(v, src)));
+        }
+        _ => {}
+    }
+}
+
 /// The names of a closure's parameters, `it` when it lists none.
-fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
+pub(super) fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t str> {
     let mut c = closure.walk();
     let list = closure
         .named_children(&mut c)
@@ -597,9 +637,7 @@ impl<'t> Cx<'t, '_> {
     pub fn own_field(&self, name: &str) -> bool {
         self.class().is_some_and(|c| {
             let mut all = self.file.types.borrow_mut();
-            let class = all
-                .entry(c.id())
-                .or_insert_with(|| Type::new(self.src, c));
+            let class = all.entry(c.id()).or_insert_with(|| Type::new(self.src, c));
             class.fields.contains_key(name)
         })
     }
@@ -610,7 +648,7 @@ impl<'t> Cx<'t, '_> {
         self.has_method(name)
             && self.class().is_some_and(|c| {
                 members(c).iter().any(|m| {
-                    m.kind() == "method_declaration"
+                    is_function(m.kind())
                         && name_of(self.src, *m) == name
                         && has_modifier(*m, "static")
                 })
@@ -644,13 +682,7 @@ impl<'t> Cx<'t, '_> {
         let names = self.file.script_names.get_or_init(|| {
             let mut names = HashSet::new();
             crate::preorder(self.tree.root(), |x| {
-                if matches!(
-                    x.kind(),
-                    "local_variable_declaration" | "multi_assignment_declaration"
-                ) {
-                    let all = super::unused::declarators(self.src, x);
-                    names.extend(all.into_iter().map(|(name, _)| name));
-                }
+                declared(self.src, x, &mut names);
                 !is_type(x.kind()) && x.kind() != "method_declaration"
             });
             names
@@ -844,27 +876,10 @@ impl<'t> Cx<'t, '_> {
         let names = all.entry(n.id()).or_insert_with(|| {
             let mut names = HashSet::new();
             crate::preorder(n, |x| {
-                match x.kind() {
-                    "local_variable_declaration" | "multi_assignment_declaration" => {
-                        let all = super::unused::declarators(self.src, x);
-                        names.extend(all.into_iter().map(|(name, _)| name));
-                    }
-                    "formal_parameter"
-                    | "closure_parameter"
-                    | "catch_formal_parameter"
-                    | "resource"
-                    | "type_pattern"
-                    | "instanceof_expression" => {
-                        names.insert(name_of(self.src, x));
-                    }
-                    "for_in_statement" => {
-                        let all = ["variable", "index"].map(|f| x.child_by_field_name(f));
-                        names.extend(all.into_iter().flatten().map(|v| text(v, self.src)));
-                    }
-                    // has its own
-                    "method_declaration" if x != n => return false,
-                    _ => {}
+                if x.kind() == "method_declaration" && x != n {
+                    return false; // has its own
                 }
+                declared(self.src, x, &mut names);
                 true
             });
             names
@@ -1027,6 +1042,48 @@ pub(super) fn named_types(src: &str, decl: Node, clause: &str) -> Vec<String> {
 
 pub(super) fn name_of<'t>(src: &'t str, n: Node) -> &'t str {
     n.child_by_field_name("name").map_or("", |x| text(x, src))
+}
+
+/// The names of a file's types, each kept once with the type around it. The JVM's name for a
+/// nested one, `Outer$Inner`, is only put together when it is asked for: kept for each type,
+/// they would take up space quadratic in the file.
+#[derive(Default)]
+pub(super) struct TypeNames<'t>(Vec<(&'t str, Option<usize>)>);
+
+/// The longest name `TypeNames::full` gives, in bytes: of a longer one, the innermost names
+/// that fit. A class file is named after its class, and file systems stop at about this.
+pub(super) const LONGEST_NAME: usize = 255;
+
+impl<'t> TypeNames<'t> {
+    /// Adds the type `own` in the type `outer`, and says which it is.
+    pub fn add(&mut self, own: &'t str, outer: Option<usize>) -> usize {
+        self.0.push((own, outer));
+        self.0.len() - 1
+    }
+
+    pub fn own(&self, of: usize) -> &'t str {
+        self.0[of].0
+    }
+
+    pub fn full(&self, of: usize) -> String {
+        let (own, mut outer) = self.0[of];
+        let mut end = own.len().min(LONGEST_NAME);
+        while !own.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut names = vec![&own[..end]];
+        let mut length = names[0].len();
+        while let Some((name, next)) = outer.map(|o| self.0[o]) {
+            length += name.len() + 1;
+            if length > LONGEST_NAME {
+                break;
+            }
+            names.push(name);
+            outer = next;
+        }
+        names.reverse();
+        names.join("$")
+    }
 }
 
 /// The members of a type declaration's body.
@@ -1375,6 +1432,13 @@ pub(super) mod tests {
         v
     }
 
+    /// What the rules that aren't in `PARTS` report in `src`.
+    pub fn unthemed(src: &str) -> Vec<Violation> {
+        let mut vs = crate::lint::lint(src).expect("parses");
+        vs.retain(|v| !themed(v.rule));
+        vs
+    }
+
     #[test]
     fn each_rule_has_a_bit_of_its_own() {
         let rules: Vec<&Rule> = PARTS.iter().copied().flatten().collect();
@@ -1396,7 +1460,8 @@ pub(super) mod tests {
             .flat_map(|r| [r.bad, r.good])
             .collect();
         let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
-            let mut cx = crate::lint::Context::new(|_| None);
+            let with = options::with_example(rule);
+            let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
             crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
                 .unwrap_or_default()

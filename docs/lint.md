@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 225 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 246 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -95,7 +95,7 @@ Every rule takes these:
 | `doNotApplyToFilesMatching` | don't report in files whose whole absolute path matches this one |
 | `applyToClassNames` | report only in classes with these names, with or without the package. A class in another is `Outer$Inner`, and code outside of any class is in the class of the script, which has the file's name |
 | `doNotApplyToClassNames` | don't report in classes with these names |
-| `violationMessage` | the message to report instead of the rule's own |
+| `violationMessage` | the message to report instead of the rule's own, at most 300 characters |
 
 Some rules leave out test files themselves (FileCreateTempFile, InsecureRandom, UnusedObject). These options leave out more, and don't bring those back.
 
@@ -111,6 +111,40 @@ These rules have options of their own:
 | UnusedMethodParameter | `ignoreClassRegex` | `.*Category` | classes to leave alone, when the whole name matches |
 | UnusedPrivateMethodParameter | `ignoreRegex` | `ignore\|ignored` | parameters to leave alone, when some part of the name matches |
 | BuilderMethodWithSideEffects | `methodNameRegex` | `create.*\|make.*\|build.*` | the names, as a whole, of methods that read as if they returned something |
+| AbstractClassName | `regex` | | what the whole name has to match |
+| ClassName | `regex` | `([A-Z]\w*\$?)*` | what the whole name has to match |
+| FieldName | `regex` | `[a-z][a-zA-Z0-9]*` | what the whole name has to match |
+| FieldName | `staticRegex` | | what a static one has to match instead |
+| FieldName | `finalRegex` | | what a final one has to match instead |
+| FieldName | `staticFinalRegex` | `[A-Z][A-Z0-9_]*` | what a static final one has to match instead |
+| FieldName | `privateStaticFinalRegex` | | what a private static final one has to match instead |
+| FieldName | `ignoreFieldNames` | `serialVersionUID` | names to leave alone |
+| InterfaceName | `regex` | | what the whole name has to match |
+| MethodName | `regex` | `[a-z]\w*` | what the whole name has to match |
+| MethodName | `ignoreMethodNames` | | names to leave alone |
+| PackageName | `regex` | `[a-z]+[a-z0-9]*(\.[a-z0-9]+)*` | what the whole name has to match |
+| PackageName | `packageNameRequired` | `false` | whether to report a file without a package |
+| PackageNameMatchesFilePath | `groupId` | | what the packages of the project start with (`org.example`) |
+| ParameterName | `regex` | `[a-z][a-zA-Z0-9]*` | what the whole name has to match |
+| ParameterName | `ignoreParameterNames` | | names to leave alone |
+| PropertyName | `regex` | `[a-z][a-zA-Z0-9]*` | what the whole name has to match |
+| PropertyName | `staticRegex` | | what a static one has to match instead |
+| PropertyName | `finalRegex` | | what a final one has to match instead |
+| PropertyName | `staticFinalRegex` | `[A-Z][A-Z0-9_]*` | what a static final one has to match instead |
+| PropertyName | `ignorePropertyNames` | | names to leave alone |
+| VariableName | `regex` | `[a-z][a-zA-Z0-9]*` | what the whole name has to match |
+| VariableName | `finalRegex` | | what a final one has to match instead |
+| VariableName | `ignoreVariableNames` | | names to leave alone |
+| ClassEndsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
+| ClassEndsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
+| ClassEndsWithBlankLine | `ignoreSingleLineClasses` | `true` | `false`: with `blankLineRequired`, report classes on one line as well |
+| ClassStartsWithBlankLine | `blankLineRequired` | `true` | `false`: report a blank line there instead of a missing one |
+| ClassStartsWithBlankLine | `ignoreInnerClasses` | `false` | leave classes in other classes alone, and those without a name |
+| ClassStartsWithBlankLine | `ignoreSingleLineClasses` | `true` | `false`: with `blankLineRequired`, report classes on one line as well |
+| TrailingComma | `checkList` | `true` | look at lists |
+| TrailingComma | `checkMap` | `true` | look at maps |
+| TrailingComma | `ignoreSingleElementList` | `true` | leave lists of one element alone |
+| TrailingComma | `ignoreSingleElementMap` | `true` | leave maps of one entry alone |
 | UnnecessaryConstructor | `ignoreAnnotations` | `true` | leave out a constructor with an annotation, such as `@Inject` |
 | UnnecessaryIfStatement | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
 | UnnecessaryGetter | `checkIsMethods` | `true` | also report `x.isY()` |
@@ -368,7 +402,6 @@ Where these differ from CodeNarc on purpose:
 - The rules on `return null` don't count a `return` without a value, nor `x ?: null`.
 - UnusedMethodParameter leaves the methods of an anonymous class alone, which override others.
 - For the parameter rules the name anywhere in the method is a use, in a string or an annotation too.
-- PackageNameMatchesFilePath has no counterpart: it does nothing until it is given the project's group id.
 
 ### Calls and literals
 
@@ -406,6 +439,29 @@ Where these differ from CodeNarc on purpose:
 - GStringExpressionWithinString leaves `"\${x}"` alone, where the escape shows that it is meant.
 - LongLiteralWithLowerCaseL sees a literal anywhere, not only at the end of a line.
 
+### Names
+
+| Rule | Default | Flags |
+|---|---|---|
+| AbstractClassName | off | an abstract class whose name doesn't match the `regex` option; without one the rule does nothing |
+| ClassName | off | a class, interface, trait, enum, record or annotation whose name doesn't start with a capital letter, or has something other than letters, digits and `_` in it |
+| FieldName | off | a field (with `private`, `protected` or `public`, in an interface, or an enum's constant) not named like `orderCount`, or like `MAX_COUNT` when it is `static final` |
+| InterfaceName | off | an interface or annotation whose name doesn't match the `regex` option; without one the rule does nothing |
+| MethodName | off | a method whose name doesn't start with a small letter, or has something other than letters, digits and `_` in it |
+| PackageName | off | a package name with anything but small letters, digits and dots in it |
+| PackageNameMatchesFilePath | off | a package that isn't the directory the file is in, from the project's `groupId` on; without that option the rule does nothing |
+| ParameterName | off | a parameter of a method, constructor, closure or lambda not named like `orderCount` |
+| PropertyName | off | a property (a field without `private`, `protected` or `public`) not named like `orderCount`, or like `MAX_COUNT` when it is `static final` |
+| VariableName | off | a local variable not named like `orderCount` (not a script's `@Field`) |
+
+Each compares whole names with a regular expression, one of its [options](#options). A type in another is `Outer$Inner` to ClassName, AbstractClassName and InterfaceName, as in CodeNarc, so a pattern of your own has to allow for the `$`.
+
+Where these differ from CodeNarc on purpose:
+
+- PackageName reports a file once, not once for each class in it.
+- PackageNameMatchesFilePath takes `groupId` as plain text, not as a regular expression, and looks for the package at the end of the path, so that a directory above the project may have the group's name too.
+- FieldName tells a field from a property by its modifiers alone. CodeNarc leaves out a field with the name of a property in any class of the file.
+
 ### Unnecessary code
 
 | Rule | Default | Flags |
@@ -433,6 +489,7 @@ Where these differ from CodeNarc on purpose:
 - UnnecessaryTransientModifier leaves a class alone that extends or implements anything, which may be Serializable by way of another file, and one with an annotation.
 - UnnecessaryConstructor leaves a class alone whose annotations write or read its constructors, and a constructor with a comment in it.
 - UnnecessaryOverridingMethod leaves alone a method with an annotation other than `@Override`, one that is `synchronized` or `final`, and `clone`, which is protected in Object.
+- UnnecessaryIfStatement also reports `if (a == b) return true` when the last statement of the method after it is `false`, without the word `return`.
 - UnnecessaryNullCheck looks at the conditions of `if`, `while`, `?:`, `!` and `assert`. Elsewhere `x != null && x.y` is `false` for a null `x`, and `x?.y` is null.
 
 ### Unnecessary calls and literals
@@ -479,6 +536,37 @@ Where these differ from CodeNarc on purpose:
 | JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
 
 JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
+
+### Layout
+
+| Rule | Default | Flags |
+|---|---|---|
+| BlankLineBeforePackage | off | a blank line before the `package` line, outside a comment. Fixable |
+| BlockEndsWithBlankLine | off | a blank line before the `}` of a block, closure or `switch`. Fixable |
+| BlockStartsWithBlankLine | off | a blank line after the `{` (or the `->`) of a block, closure or `switch`. Fixable |
+| ClassEndsWithBlankLine | off | a class whose last member has no blank line after it; not a class on one line, or with nothing in it. Fixable |
+| ClassStartsWithBlankLine | off | a class whose first member has no blank line before it; not a class on one line, or with nothing in it. Fixable |
+| ClosureStatementOnOpeningLineOfMultipleLineClosure | off | a closure of several lines with a statement on the line of its `{`. Fixable |
+| MissingBlankLineAfterImports | off | no blank line after the last import. Fixable |
+| MissingBlankLineAfterPackage | off | no blank line after the `package` line. Fixable |
+| MissingBlankLineBeforeAnnotatedField | off | a field with an annotation on a line above it, and no blank line (or comment) before that; not the first member of its class. Fixable |
+| NoTabCharacter | off | a tab anywhere in the file, reported once, at the first |
+| TrailingComma | off | a list or map of several lines and more than one element, with its `]` on a line of its own and no comma after the last element. Fixable |
+
+Which of CodeNarc's rules on layout are here, and which are the formatter's:
+
+- A rule on the spaces within a line, on indentation, or on what formatting always does belongs to the formatter: running it is the fix. Those have no lint rule. `--import-codenarc` lists them with the setting that covers each ([migrating from CodeNarc](#migrating-from-codenarc)).
+- A rule on where a line breaks, or on a single blank line, is a lint rule, since formatting leaves both as written. So is a rule that adds or removes a token.
+- No layout rule asks for what formatting takes away. After `--lint --fix`, formatting may still have to indent the new lines; then neither changes anything more, whichever ran first. With `max_line_length`, formatting can break a list over several lines, which TrailingComma then wants a comma in; the next `--lint --fix` adds it, and formatting keeps it.
+
+These rules never keep the fix of another rule from being made: a last import may go although a blank line is then missing, or no longer missing, after it.
+
+Where these differ from CodeNarc on purpose:
+
+- ClassStartsWithBlankLine and ClassEndsWithBlankLine don't ask for blank lines in a class with nothing in it, and find some that CodeNarc misses since it goes by where the class starts.
+- BlankLineBeforePackage reports a run of blank lines once.
+- The Block rules also look after a brace with a comment beside it, and at a block whose header takes several lines.
+- TrailingComma asks for a comma only where the `]` is on a line after the last element, for maps as for lists, and doesn't take a comma after the `]` (`[..],`) for one before it.
 
 ### Jenkinsfiles
 
@@ -574,6 +662,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - `Groovy24EmptyElement`: the extra comma is removed, with the whitespace back to the comma before it, `foo(a,,b)` becoming `foo(a,b)` (only the comma when a comment is between them). Groovy 2.4 drops the empty element, so the call, list or map is the one 2.4 already compiled, and Groovy 3 and later now accept it. It is fixed only when it is the only empty element in its brackets and no trailing comma follows: Groovy 2.4 rejects `foo(a,,,b)`, `foo(a,,b,,c)` and `[1,,2,]` as well, so code like that compiled nowhere, and it is only reported
 - `UnnecessaryGString` (when turned on): `"text"` becomes `'text'` and `"""text"""` becomes `'''text'''`, the content kept as written. Groovy compiles both to the same String, and its escapes (`\t`, `\"`, a line-ending `\`) mean the same in either. A string holding a `\u` escape is only reported, since Groovy reads `\u0027` as a quote before it reads the string
 - `LongLiteralWithLowerCaseL` (when turned on): the `l` becomes `L`
+- the [layout](#layout) rules (when turned on): the blank line is added or removed, and the comma added. Every token stays as it was but that comma. ClassStartsWithBlankLine and ClassEndsWithBlankLine are only reported where a member shares the line of the brace. For `ClosureStatementOnOpeningLineOfMultipleLineClosure` the statements go on lines of their own, indented as the file is
 - the rules on [unnecessary code](#unnecessary-code) (when turned on): the word or statement is removed, or the condition rewritten, where the code does the same without it on Groovy 2.4 to 5. No fix is offered where a comment would be lost, where it would rewrite a condition of over 1,000 characters, nor in these cases:
   - `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration` and `UnnecessaryDefInVariableDeclaration`: what is left would start with a type that Groovy could read as a call, `foo bar() { }` in a script, or have a name in quotes after a type, which groovyfmt's parser cannot read. For `def String x` without a value, groovyfmt's own parser can't tell. A `public` that is all that declares a method becomes `def`
   - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line
@@ -753,7 +842,7 @@ The report after the table lists, of the rules the configuration enables:
 
 - the rules groovyfmt has no equivalent for yet
 - the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time.
-- the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Fifteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterOpeningBrace, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. The settings these need (`normalize_spacing`, and `indent` from Indentation's `spacesPerIndentLevel`) are suggested as comments above `[lint]`, since they change how files are formatted. CodeNarc's other formatting rules count as having no equivalent.
+- the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Eighteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterNotOperator, SpaceAfterOpeningBrace, SpaceAfterSemicolon, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundMapEntryColon, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. The settings these need (`normalize_spacing`, and `indent` from Indentation's `spacesPerIndentLevel`) are suggested as comments above `[lint]`, since they change how files are formatted. SpaceAroundMapEntryColon asks for `key:value` unless it is configured, and the formatter writes `key: value`, as most configurations of the rule ask; where the source doesn't, the list says so. CodeNarc's other formatting rules count as having no equivalent.
 - the properties of the rules carried over that groovyfmt can't take, with why: it has no such option, the value is code (a variable of a Groovy ruleset) or the regular expression uses something it [doesn't support](#options)
 - whatever it couldn't interpret: custom rules, statements in a Groovy ruleset other than the forms above (a ruleset is code, and isn't run), rules CodeNarc doesn't know (renamed or removed ones), and referenced rulesets it can't or won't read
 

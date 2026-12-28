@@ -7,7 +7,9 @@
 
 use super::ast::{is_comment, is_path, operator};
 use super::options::{Opt, Preset, RuleOptions};
-use super::themes::{Cx, arguments, block_statements, called, name_of, type_name};
+use super::themes::{
+    Cx, arguments, block_statements, called, closure_parameters, name_of, type_name,
+};
 use super::unnecessary::short;
 use super::{Edit, Rule, Violation, at, has_interpolation};
 use crate::text;
@@ -270,7 +272,7 @@ pub(super) struct Facts<'t> {
 }
 
 impl<'t> Facts<'t> {
-    fn is_static(&self, cx: &Cx) -> bool {
+    pub fn is_static(&self, cx: &Cx) -> bool {
         *self.is_static.get_or_init(|| {
             ["CompileStatic", "TypeChecked"]
                 .iter()
@@ -320,11 +322,24 @@ impl<'t> Facts<'t> {
     }
 
     /// The type that every declaration of `name` in the file gives it.
-    fn type_of(&self, cx: &Cx<'t, '_>, name: &str) -> Option<&str> {
+    pub fn type_of(&self, cx: &Cx<'t, '_>, name: &str) -> Option<&str> {
+        self.declared_as(cx, name)
+            .filter(|t| !t.starts_with("new "))
+    }
+
+    /// The same, or `new X` when every declaration is `def name = new X(...)`. The variable
+    /// can get another value later.
+    pub fn declared_as(&self, cx: &Cx<'t, '_>, name: &str) -> Option<&str> {
         let all = self.types.get_or_init(|| {
             let mut all: HashMap<&'t str, Option<String>> = HashMap::new();
-            let mut add = |name: &'t str, t: Option<Node>| {
-                let t = t.map(|t| type_name(cx.src, t));
+            let mut add = |name: &'t str, t: Option<Node>, value: Option<Node>| {
+                let made = value
+                    .filter(|x| x.kind() == "object_creation_expression")
+                    .and_then(|x| x.child_by_field_name("type"));
+                let t = match (t, made) {
+                    (None, Some(made)) => Some(format!("new {}", type_name(cx.src, made))),
+                    _ => t.map(|t| type_name(cx.src, t)),
+                };
                 all.entry(name)
                     .and_modify(|known| {
                         if *known != t {
@@ -339,8 +354,16 @@ impl<'t> Facts<'t> {
                     "local_variable_declaration"
                     | "field_declaration"
                     | "multi_assignment_declaration" => {
-                        for (name, _) in super::unused::declarators(cx.src, n) {
-                            add(name, t);
+                        let mut c = n.walk();
+                        let mut all: Vec<Node> = n
+                            .named_children(&mut c)
+                            .filter(|d| d.kind() == "variable_declarator")
+                            .collect();
+                        if all.is_empty() {
+                            all.push(n);
+                        }
+                        for d in all {
+                            add(name_of(cx.src, d), t, d.child_by_field_name("value"));
                         }
                     }
                     "formal_parameter"
@@ -349,11 +372,11 @@ impl<'t> Facts<'t> {
                     | "resource"
                     | "type_pattern"
                     | "record_component"
-                    | "instanceof_expression" => add(name_of(cx.src, n), t),
+                    | "instanceof_expression" => add(name_of(cx.src, n), t, None),
                     "for_in_statement" => {
                         for field in ["variable", "index"] {
                             if let Some(x) = n.child_by_field_name(field) {
-                                add(text(x, cx.src), t.filter(|_| field == "variable"));
+                                add(text(x, cx.src), t.filter(|_| field == "variable"), None);
                             }
                         }
                     }
@@ -377,7 +400,7 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
             mocks(cx, n);
             if let Some((on, name)) = called(cx.src, n) {
                 call(cx, n, on, name, v);
-                if cx.statement(n).is_some() {
+                if cx.statement(n).is_some() || is_command_statement(cx, n) {
                     setter(cx, n, on, name, v);
                 }
             }
@@ -398,7 +421,10 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
         "local_variable_declaration" | "field_declaration" => string_from_call(cx, n, v),
         "binary_expression" => added_to_string(cx, n, v),
         "gstring_brace_interpolation" => {
-            if let Some(x) = n.child_by_field_name("value").filter(|x| is_to_string(cx, *x)) {
+            if let Some(x) = n
+                .child_by_field_name("value")
+                .filter(|x| is_to_string(cx, *x))
+            {
                 v.push(at(x, "UnnecessaryToString", TO_STRING.into()));
             }
         }
@@ -406,6 +432,17 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
         "catch_clause" => fail(cx, n, v),
         _ => {}
     }
+}
+
+/// Whether `n` is a statement like `a.b 1`, which has no node around it.
+fn is_command_statement(cx: &Cx, n: Node) -> bool {
+    n.kind() == "command_chain"
+        && cx.parent(n).is_some_and(|p| {
+            matches!(
+                p.kind(),
+                "source_file" | "block" | "closure" | "if_statement"
+            )
+        })
 }
 
 /// The deletion of the bytes of `range`.
@@ -416,8 +453,26 @@ fn delete(range: std::ops::Range<usize>) -> Edit {
     }
 }
 
+/// The most code a fix moves. Code nested in one another would otherwise each have a
+/// copy of all that is in it.
+pub(super) const MOST_CODE: usize = 4000;
+
+/// `edit`, which is inside `n`, as an edit of all of `n`: the tree has to keep its shape
+/// around an edit. `None` when `n` is long.
+pub(super) fn in_place(cx: &Cx, n: Node, edit: Edit) -> Option<Edit> {
+    (n.byte_range().len() <= MOST_CODE).then(|| Edit {
+        with: format!(
+            "{}{}{}",
+            &cx.src[n.start_byte()..edit.range.start],
+            edit.with,
+            &cx.src[edit.range.end..n.end_byte()]
+        ),
+        range: n.byte_range(),
+    })
+}
+
 /// Whether any expression can take the place of `n`, as nothing binds tighter around it.
-fn is_whole(cx: &Cx, n: Node) -> bool {
+pub(super) fn is_whole(cx: &Cx, n: Node) -> bool {
     cx.parent(n).is_some_and(|p| {
         matches!(
             p.kind(),
@@ -444,7 +499,7 @@ fn is_receiver(cx: &Cx, n: Node) -> bool {
 }
 
 /// The class a number literal makes, by its suffix or its size.
-fn number_type(t: &str) -> Option<&'static str> {
+pub(super) fn number_type(t: &str) -> Option<&'static str> {
     let t = t.replace('_', "");
     let hex = t.starts_with("0x") || t.starts_with("0X");
     Some(match t.chars().last()? {
@@ -515,8 +570,10 @@ fn instantiation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let (t, args) = (type_name(src, t), arguments(n));
     let [arg] = args[..] else { return };
     let quoted = || super::ast::plain_quoted(src, arg);
-    let is_constant = matches!(arg.kind(), "string_literal" | "number_literal" | "boolean_literal")
-        && !has_interpolation(arg);
+    let is_constant = matches!(
+        arg.kind(),
+        "string_literal" | "number_literal" | "boolean_literal"
+    ) && !has_interpolation(arg);
     if cx.is_jdk(&t, "java.lang", "Boolean") {
         let value = match arg.kind() {
             "boolean_literal" => Some(text(arg, src).to_string()),
@@ -542,7 +599,9 @@ fn instantiation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             match (*class, number_type(text(digits, src))) {
                 // `new BigDecimal(0.1d)` is 0.1000000000000000055...
                 ("BigDecimal", Some("Double")) => None,
-                (_, made) if made == Some(*class) && *class != "BigDecimal" && *class != "BigInteger" => {
+                (_, made)
+                    if made == Some(*class) && *class != "BigDecimal" && *class != "BigInteger" =>
+                {
                     Some(text(arg, src).to_string())
                 }
                 _ => return,
@@ -666,7 +725,8 @@ fn call(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>) 
             if plain {
                 v.push(Violation {
                     fix: (!cx.has_comment(x.end_byte()..n.end_byte()))
-                        .then(|| delete(x.end_byte()..n.end_byte())),
+                        .then(|| delete(x.end_byte()..n.end_byte()))
+                        .and_then(|e| in_place(cx, n, e)),
                     ..at(n, "UnnecessaryToString", "This is a String already".into())
                 });
             }
@@ -717,7 +777,9 @@ fn getter(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
         || on.is_some_and(|x| text(x, cx.src) == "super")
         || n.start_byte() < cx.shorter().mock_end.get()
         || cx.own_field(&p)
-        || cx.options.names("UnnecessaryGetter", "ignoreMethodNames", name)
+        || cx
+            .options
+            .names("UnnecessaryGetter", "ignoreMethodNames", name)
     {
         return;
     }
@@ -736,24 +798,29 @@ fn getter(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
         })
     });
     let called = cx.parent(n).is_some_and(|up| {
-        matches!(up.kind(), "method_invocation" | "command_chain")
-            && up.child(0) == Some(n)
+        matches!(up.kind(), "method_invocation" | "command_chain") && up.child(0) == Some(n)
     });
-    let member = n
-        .child_by_field_name("function")
-        .and_then(|f| f.child_by_field_name("field").or(f.child_by_field_name("property")));
+    let member = n.child_by_field_name("function").and_then(|f| {
+        f.child_by_field_name("field")
+            .or(f.child_by_field_name("property"))
+    });
     let fix = member.filter(|_| {
         known && !called && !matches!(name, "getProperty" | "getMetaClass" | "getProperties")
     });
     v.push(Violation {
-        fix: fix.map(|m| Edit {
-            range: m.start_byte()..n.end_byte(),
-            with: p.clone(),
+        fix: fix.and_then(|m| {
+            let range = m.start_byte()..n.end_byte();
+            let with = p.clone();
+            in_place(cx, n, Edit { range, with })
         }),
         ..at(
             n,
             "UnnecessaryGetter",
-            format!("{}() can be read as the property {}", short(name), short(&p)),
+            format!(
+                "{}() can be read as the property {}",
+                short(name),
+                short(&p)
+            ),
         )
     });
 }
@@ -772,10 +839,13 @@ fn setter(cx: &Cx, x: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
         None => true,
     };
     // without a receiver it may be the closure's delegate that has it, or the script
-    let elsewhere = on.is_none()
-        && (cx.class().is_none() || cx.frame().is_none_or(|f| f.kind() == "closure"));
+    let elsewhere =
+        on.is_none() && (cx.class().is_none() || cx.frame().is_none_or(|f| f.kind() == "closure"));
     if in_capitals
-        || matches!(arg.kind(), "named_argument" | "map_entry" | "closure" | "spread_argument")
+        || matches!(
+            arg.kind(),
+            "named_argument" | "map_entry" | "closure" | "spread_argument"
+        )
         || on.is_some_and(|o| text(o, cx.src) == "super")
         || elsewhere
         || cx.own_field(&p)
@@ -824,12 +894,16 @@ fn dot_class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         && is_path(x)
         && (is_whole(cx, n)
             || cx.parent(n).is_some_and(|p| {
-                matches!(p.kind(), "binary_expression" | "expression_statement" | "command_chain")
-                    && !src[n.end_byte()..].trim_start().starts_with(['<', '['])
+                matches!(
+                    p.kind(),
+                    "binary_expression" | "expression_statement" | "command_chain"
+                ) && !src[n.end_byte()..].trim_start().starts_with(['<', '['])
             }));
     let rest = x.end_byte()..n.end_byte();
     v.push(Violation {
-        fix: (sure && !cx.has_comment(rest.clone())).then(|| delete(rest)),
+        fix: (sure && !cx.has_comment(rest.clone()))
+            .then(|| delete(rest))
+            .and_then(|e| in_place(cx, n, e)),
         ..at(
             n,
             "UnnecessaryDotClass",
@@ -861,11 +935,10 @@ fn package(cx: &Cx, n: Node, package: &str, name: Node, v: &mut Vec<Violation>) 
         return;
     }
     let imported = cx.imported_as(class);
-    let this_one = imported.is_some_and(|full| {
-        full.rsplit_once('.').is_some_and(|(p, _)| p == package)
-    });
+    let this_one =
+        imported.is_some_and(|full| full.rsplit_once('.').is_some_and(|(p, _)| p == package));
     let of_all = || {
-        let star = |p: &str| facts.stars(cx).iter().any(|s| *s == p);
+        let star = |p: &str| facts.stars(cx).contains(&p);
         // another package imported whole may have a class of the name
         let others = facts
             .stars(cx)
@@ -883,7 +956,9 @@ fn package(cx: &Cx, n: Node, package: &str, name: Node, v: &mut Vec<Violation>) 
     let before = n.start_byte()..name.start_byte();
     let variable = cx.sees_declaration(class);
     v.push(Violation {
-        fix: (sure && !variable && !cx.has_comment(before.clone())).then(|| delete(before)),
+        fix: (sure && !variable && !cx.has_comment(before.clone()))
+            .then(|| delete(before))
+            .and_then(|e| in_place(cx, n, e)),
         ..at(
             n,
             "UnnecessaryPackageReference",
@@ -954,8 +1029,12 @@ fn safe_navigation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let never_null = match x.kind() {
         "identifier" => matches!(text(x, cx.src), "this" | "super"),
         "string_literal" => !has_interpolation(x),
-        "list_literal" | "map_literal" | "object_creation_expression" | "number_literal"
-        | "boolean_literal" | "null_literal" => true,
+        "list_literal"
+        | "map_literal"
+        | "object_creation_expression"
+        | "number_literal"
+        | "boolean_literal"
+        | "null_literal" => true,
         "this" | "super" => true,
         _ => false,
     };
@@ -967,10 +1046,12 @@ fn safe_navigation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         // `1.x` would be read as a number
         let sure = !matches!(x.kind(), "number_literal" | "null_literal");
         v.push(Violation {
-            fix: sure.then(|| Edit {
-                range: op.byte_range(),
-                with: ".".into(),
-            }),
+            fix: sure
+                .then(|| Edit {
+                    range: op.byte_range(),
+                    with: ".".into(),
+                })
+                .and_then(|e| in_place(cx, n, e)),
             ..at(
                 n,
                 "UnnecessarySafeNavigationOperator",
@@ -1019,16 +1100,22 @@ fn cast(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     // `return(int) 1`
     let joins = before
-        && cx.src[..n.start_byte()].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$');
+        && cx.src[..n.start_byte()]
+            .ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$');
     let sure = t.kind() != "generic_type"
         && !(before && is_receiver(cx, n))
-        && (is_whole(cx, n) || cx.parent(n).is_some_and(|p| p.kind() == "binary_expression"))
+        && (is_whole(cx, n)
+            || cx
+                .parent(n)
+                .is_some_and(|p| p.kind() == "binary_expression"))
         && !cx.has_comment(gone.clone());
     v.push(Violation {
-        fix: sure.then(|| Edit {
-            range: gone,
-            with: if joins { " ".into() } else { String::new() },
-        }),
+        fix: sure
+            .then(|| Edit {
+                range: gone,
+                with: if joins { " ".into() } else { String::new() },
+            })
+            .and_then(|e| in_place(cx, n, e)),
         ..at(
             n,
             "UnnecessaryCast",
@@ -1099,10 +1186,9 @@ fn collect(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if closure.kind() != "closure" {
         return;
     }
-    let parameters: Vec<Node> = super::ast::params(closure);
-    let name = match parameters[..] {
+    let name = match closure_parameters(src, closure)[..] {
         [] => "it",
-        [p] => name_of(src, p),
+        [p] => p,
         _ => return,
     };
     let all: Vec<Node> = block_statements(closure)
@@ -1203,9 +1289,12 @@ fn references(cx: &Cx, block: Node, v: &mut Vec<Violation>) {
     let mut count = 0;
     let mut c = block.walk();
     for s in block.named_children(&mut c).filter(|s| !is_comment(*s)) {
-        let of = (s.kind() == "expression_statement")
-            .then(|| s.named_child(0))
-            .flatten()
+        let of = match s.kind() {
+            "expression_statement" => s.named_child(0),
+            "command_chain" => Some(s),
+            _ => None,
+        };
+        let of = of
             .and_then(|x| match x.kind() {
                 "method_invocation" | "command_chain" => called(cx.src, x)?.0,
                 "assignment_expression" => {
@@ -1228,7 +1317,10 @@ fn references(cx: &Cx, block: Node, v: &mut Vec<Violation>) {
                 v.push(at(
                     s,
                     "UnnecessaryObjectReferences",
-                    format!("Many statements in a row use {}; a with block names it once", short(of)),
+                    format!(
+                        "Many statements in a row use {}; a with block names it once",
+                        short(of)
+                    ),
                 ));
             }
         }
@@ -1238,7 +1330,8 @@ fn references(cx: &Cx, block: Node, v: &mut Vec<Violation>) {
 /// UnnecessaryParenthesesForMethodCallWithClosure.
 fn empty_parentheses(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>) {
     let part = |f| n.child_by_field_name(f);
-    let (Some(f), Some(args), Some(closure)) = (part("function"), part("arguments"), part("closure"))
+    let (Some(f), Some(args), Some(closure)) =
+        (part("function"), part("arguments"), part("closure"))
     else {
         return;
     };
@@ -1256,10 +1349,19 @@ fn empty_parentheses(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec
         && !matches!(name, "this" | "super")
         && !(on.is_none() && cx.parent(n).is_some_and(|p| p.kind() == "command_chain"));
     v.push(Violation {
-        fix: sure.then(|| Edit {
-            range: between,
-            with: " ".into(),
-        }),
+        fix: sure
+            .then(|| Edit {
+                range: between,
+                with: " ".into(),
+            })
+            .and_then(|e| {
+                // `f { }` is a command to the grammar, and `f() { }` is not
+                if on.is_some() {
+                    Some(e)
+                } else {
+                    in_place(cx, n, e)
+                }
+            }),
         ..at(
             args,
             "UnnecessaryParenthesesForMethodCallWithClosure",
@@ -1358,25 +1460,56 @@ mod tests {
     fn instantiation() {
         for (rule, before, after) in [
             ("UnnecessaryIntegerInstantiation", "new Integer('5')", "5"),
-            ("UnnecessaryIntegerInstantiation", "new java.lang.Integer(5)", "5"),
+            (
+                "UnnecessaryIntegerInstantiation",
+                "new java.lang.Integer(5)",
+                "5",
+            ),
             ("UnnecessaryIntegerInstantiation", "new Integer(-5)", "-5"),
             ("UnnecessaryLongInstantiation", "new Long(\"5\")", "5L"),
             ("UnnecessaryLongInstantiation", "new Long(5L)", "5L"),
             ("UnnecessaryFloatInstantiation", "new Float('1.5')", "1.5f"),
             ("UnnecessaryDoubleInstantiation", "new Double(1.5d)", "1.5d"),
-            ("UnnecessaryBigIntegerInstantiation", "new BigInteger('5')", "5G"),
-            ("UnnecessaryBigDecimalInstantiation", "new BigDecimal('1.50')", "1.50"),
-            ("UnnecessaryBooleanInstantiation", "new Boolean('true')", "true"),
-            ("UnnecessaryBooleanInstantiation", "Boolean.valueOf(false)", "false"),
+            (
+                "UnnecessaryBigIntegerInstantiation",
+                "new BigInteger('5')",
+                "5G",
+            ),
+            (
+                "UnnecessaryBigDecimalInstantiation",
+                "new BigDecimal('1.50')",
+                "1.50",
+            ),
+            (
+                "UnnecessaryBooleanInstantiation",
+                "new Boolean('true')",
+                "true",
+            ),
+            (
+                "UnnecessaryBooleanInstantiation",
+                "Boolean.valueOf(false)",
+                "false",
+            ),
             ("UnnecessaryStringInstantiation", "new String('a')", "'a'"),
-            ("UnnecessaryStringInstantiation", "new String()", "new String()"),
+            (
+                "UnnecessaryStringInstantiation",
+                "new String()",
+                "new String()",
+            ),
         ] {
-            fixes(rule, &[(&format!("x = {before}\n"), &format!("x = {after}\n"))]);
-            fixes(rule, &[(&format!("f({before}, 1)\n"), &format!("f({after}, 1)\n"))]);
+            fixes(
+                rule,
+                &[(&format!("x = {before}\n"), &format!("x = {after}\n"))],
+            );
+            fixes(
+                rule,
+                &[(&format!("f({before}, 1)\n"), &format!("f({after}, 1)\n"))],
+            );
             if before != after {
                 if rule != "UnnecessaryStringInstantiation" {
                     // `remove(5)` takes the index when it is compiled statically
-                    let src = format!("@CompileStatic class A {{ def f(x) {{ x.remove({before}) }} }}\n");
+                    let src =
+                        format!("@CompileStatic class A {{ def f(x) {{ x.remove({before}) }} }}\n");
                     reports_only(rule, &[&src]);
                 }
                 reports_only(rule, &[&format!("assert !x.is({before})\n")]);
@@ -1384,27 +1517,63 @@ mod tests {
         }
         for (rule, src) in [
             // the constructor takes the double as it is: 0.1000000000000000055...
-            ("UnnecessaryBigDecimalInstantiation", "x = new BigDecimal(0.1d)\n"),
-            ("UnnecessaryIntegerInstantiation", "x = new Integer('abc')\n"),
-            ("UnnecessaryIntegerInstantiation", "x = new Integer('5').toString()\n"),
-            ("UnnecessaryIntegerInstantiation", "x = y - new Integer('-5')\n"),
+            (
+                "UnnecessaryBigDecimalInstantiation",
+                "x = new BigDecimal(0.1d)\n",
+            ),
+            (
+                "UnnecessaryIntegerInstantiation",
+                "x = new Integer('abc')\n",
+            ),
+            (
+                "UnnecessaryIntegerInstantiation",
+                "x = new Integer('5').toString()\n",
+            ),
+            (
+                "UnnecessaryIntegerInstantiation",
+                "x = y - new Integer('-5')\n",
+            ),
             ("UnnecessaryBooleanInstantiation", "x = new Boolean(y)\n"),
-            ("UnnecessaryBooleanInstantiation", "x = new Boolean('yes')\n"),
+            (
+                "UnnecessaryBooleanInstantiation",
+                "x = new Boolean('yes')\n",
+            ),
         ] {
             reports_only(rule, &[src]);
         }
         for (rule, src) in [
-            ("UnnecessaryBigDecimalInstantiation", "x = new BigDecimal('1')\n"),
-            ("UnnecessaryBigDecimalInstantiation", "x = new BigDecimal(1)\n"),
-            ("UnnecessaryBigIntegerInstantiation", "x = new BigInteger('f', 16)\n"),
+            (
+                "UnnecessaryBigDecimalInstantiation",
+                "x = new BigDecimal('1')\n",
+            ),
+            (
+                "UnnecessaryBigDecimalInstantiation",
+                "x = new BigDecimal(1)\n",
+            ),
+            (
+                "UnnecessaryBigIntegerInstantiation",
+                "x = new BigInteger('f', 16)\n",
+            ),
             ("UnnecessaryIntegerInstantiation", "x = new Integer(y)\n"),
-            ("UnnecessaryIntegerInstantiation", "import a.Integer\nx = new Integer(1)\n"),
-            ("UnnecessaryIntegerInstantiation", "x = new Integer(\"$y\")\n"),
+            (
+                "UnnecessaryIntegerInstantiation",
+                "import a.Integer\nx = new Integer(1)\n",
+            ),
+            (
+                "UnnecessaryIntegerInstantiation",
+                "x = new Integer(\"$y\")\n",
+            ),
             ("UnnecessaryLongInstantiation", "x = new Long(5)\n"),
-            ("UnnecessaryBooleanInstantiation", "x = Boolean.valueOf(y)\n"),
+            (
+                "UnnecessaryBooleanInstantiation",
+                "x = Boolean.valueOf(y)\n",
+            ),
             ("UnnecessaryStringInstantiation", "x = new String(y)\n"),
             ("UnnecessaryStringInstantiation", "x = new String(\"$y\")\n"),
-            ("UnnecessaryStringInstantiation", "x = new String('a', 'UTF-8')\n"),
+            (
+                "UnnecessaryStringInstantiation",
+                "x = new String('a', 'UTF-8')\n",
+            ),
         ] {
             silent(rule, &[src]);
         }
@@ -1449,7 +1618,11 @@ mod tests {
         reports_only("UnnecessaryCallToSubstring", &["x = a.substring(0)\n"]);
         silent(
             "UnnecessaryCallToSubstring",
-            &["x = a.substring(1)\n", "x = a.substring(0, 1)\n", "x = substring(0)\n"],
+            &[
+                "x = a.substring(1)\n",
+                "x = a.substring(0, 1)\n",
+                "x = substring(0)\n",
+            ],
         );
         reports_only(
             "UnnecessaryInstantiationToGetClass",
@@ -1481,7 +1654,9 @@ mod tests {
                 "x = xs.each { it.b }\n",
             ],
         );
-        let test = |c: &str| format!("class {c} {{ def f() {{ try {{ a() }} catch (E e) {{ fail() }} }} }}\n");
+        let test = |c: &str| {
+            format!("class {c} {{ def f() {{ try {{ a() }} catch (E e) {{ fail() }} }} }}\n")
+        };
         assert_eq!(lines(&test("ATest"), "UnnecessaryFail"), [1]);
         assert_eq!(lines(&test("A"), "UnnecessaryFail"), []);
         silent(
@@ -1504,7 +1679,10 @@ mod tests {
                 ("x = 5L as long\n", "x = 5L\n"),
                 ("x = (String) 'a'\n", "x = 'a'\n"),
                 ("f([] as List, [:] as Map)\n", "f([], [:])\n"),
-                ("def f() { return(String)'a' }\n", "def f() { return 'a' }\n"),
+                (
+                    "def f() { return(String)'a' }\n",
+                    "def f() { return 'a' }\n",
+                ),
                 ("x = (A) new A(1)\n", "x = new A(1)\n"),
                 ("x = 1 + (int) 2\n", "x = 1 + 2\n"),
             ],
@@ -1633,8 +1811,14 @@ mod tests {
             let vs = crate::lint::lint_with(Path::new("A.groovy"), src, &cx).unwrap();
             vs.iter().filter(|v| v.rule == rule).count()
         };
-        assert_eq!(with("checkIsMethods = false", "x = a.isB() + a.getB()\n"), 1);
-        assert_eq!(with("ignoreMethodNames = 'getB,x*'", "x = a.getB() + a.getC()\n"), 1);
+        assert_eq!(
+            with("checkIsMethods = false", "x = a.isB() + a.getB()\n"),
+            1
+        );
+        assert_eq!(
+            with("ignoreMethodNames = 'getB,x*'", "x = a.getB() + a.getC()\n"),
+            1
+        );
     }
 
     #[test]
@@ -1677,12 +1861,22 @@ mod tests {
         assert_eq!(lines(&run("a.b()", 7), rule), [7, 8]);
         assert_eq!(lines(&run("a.b = 1", 6), rule), [7]);
         assert_eq!(lines(&"a.b 1\n".repeat(6), rule), [6]);
-        for other in ["A.b()", "this.b()", "b()", "a.b.c()", "x = a.b()", "if (a) { a.b() }"] {
+        for other in [
+            "A.b()",
+            "this.b()",
+            "b()",
+            "a.b.c()",
+            "x = a.b()",
+            "if (a) { a.b() }",
+        ] {
             assert_eq!(lines(&run(other, 8), rule), [], "{other}");
         }
         assert_eq!(lines(&run("a.b()\nc.b()", 8), rule), []);
         assert_eq!(lines(&run("a.b()\n// why", 6), rule), [12]);
-        let cfg = Config::parse(&format!("[lint]\n{rule} = {{ maxReferencesAllowed = 2 }}\n")).unwrap();
+        let cfg = Config::parse(&format!(
+            "[lint]\n{rule} = {{ maxReferencesAllowed = 2 }}\n"
+        ))
+        .unwrap();
         let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
         let vs = crate::lint::lint_with(Path::new("A.groovy"), &run("a.b()", 4), &cx).unwrap();
         assert_eq!(vs.iter().filter(|v| v.rule == rule).count(), 2);
@@ -1729,7 +1923,10 @@ mod tests {
                 "def java = 1\nx = java.util.Date\n",
             ],
         );
-        assert_eq!(lines_in("build.gradle", "x = new java.util.Date()\n", rule), []);
+        assert_eq!(
+            lines_in("build.gradle", "x = new java.util.Date()\n", rule),
+            []
+        );
     }
 
     #[test]
@@ -1738,14 +1935,24 @@ mod tests {
         fixes(
             rule,
             &[
-                ("a.b() { c }\nd() {\n  e ( ) { f }\n}\n", "a.b { c }\nd {\n  e { f }\n}\n"),
+                (
+                    "a.b() { c }\nd() {\n  e ( ) { f }\n}\n",
+                    "a.b { c }\nd {\n  e { f }\n}\n",
+                ),
                 ("x = a.b(){ c }.d() { e }\n", "x = a.b { c }.d { e }\n"),
             ],
         );
-        reports_only(rule, &["a.b(/* why */) { c }\n", "A() { c }\n"]);
+        reports_only(rule, &["A() { c }\n"]);
         silent(
             rule,
-            &["a.b(1) { c }\n", "a.b { c }\n", "a.b({ c })\n", "x = new A() { }\n", "def f() { c }\n"],
+            &[
+                "a.b(1) { c }\n",
+                "a.b(/* why */) { c }\n",
+                "a.b { c }\n",
+                "a.b({ c })\n",
+                "x = new A() { }\n",
+                "def f() { c }\n",
+            ],
         );
         let rule = "UnnecessarySafeNavigationOperator";
         fixes(
@@ -1756,7 +1963,15 @@ mod tests {
             )],
         );
         reports_only(rule, &["x = 1?.b\n", "x = null?.b\n"]);
-        silent(rule, &["x = a?.b\n", "x = a()?.b\n", "x = \"$a\"?.b\n", "x = new A().b\n"]);
+        silent(
+            rule,
+            &[
+                "x = a?.b\n",
+                "x = a()?.b\n",
+                "x = \"$a\"?.b\n",
+                "x = new A().b\n",
+            ],
+        );
     }
 
     #[test]
@@ -1785,11 +2000,18 @@ mod tests {
                 "String a = b.toString().c()\n",
             ],
         );
-        let cfg = Config::parse(&format!("[lint]\n{rule} = {{ checkAssignments = false }}\n")).unwrap();
+        let cfg = Config::parse(&format!(
+            "[lint]\n{rule} = {{ checkAssignments = false }}\n"
+        ))
+        .unwrap();
         let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
         let src = "String a = b.toString()\nx = 'a' + b.toString()\n";
         let vs = crate::lint::lint_with(Path::new("A.groovy"), src, &cx).unwrap();
-        let at: Vec<usize> = vs.iter().filter(|v| v.rule == rule).map(|v| v.line).collect();
+        let at: Vec<usize> = vs
+            .iter()
+            .filter(|v| v.rule == rule)
+            .map(|v| v.line)
+            .collect();
         assert_eq!(at, [2]);
     }
 
@@ -1797,7 +2019,11 @@ mod tests {
     fn fixes_meet() {
         // one inside the other
         assert_eq!(
-            fixed("a.b() { c.d() { new E()?.f } }\n", "UnnecessaryParenthesesForMethodCallWithClosure").0,
+            fixed(
+                "a.b() { c.d() { new E()?.f } }\n",
+                "UnnecessaryParenthesesForMethodCallWithClosure"
+            )
+            .0,
             "a.b { c.d { new E()?.f } }\n"
         );
     }
@@ -1811,7 +2037,11 @@ mod tests {
             ("casts", "(List) [", "]"),
         ] {
             let run = |n: usize| {
-                std::hint::black_box(walk(&format!("x = {}1{}\n", open.repeat(n), close.repeat(n))));
+                std::hint::black_box(walk(&format!(
+                    "x = {}1{}\n",
+                    open.repeat(n),
+                    close.repeat(n)
+                )));
             };
             crate::scaling::assert_scales_up_to(what, run, 25, 400, 4, 8);
         }
@@ -1826,7 +2056,10 @@ mod tests {
         }
         for (what, one) in [
             ("statements", "a.setB(new java.util.Date()); f.getName(); "),
-            ("declarations", "File f = new File('a'); f.getName(); String s = f.toString(); "),
+            (
+                "declarations",
+                "File f = new File('a'); f.getName(); String s = f.toString(); ",
+            ),
             ("lines", "x = a.B.class\ny = a[a.size() - 1]\n"),
         ] {
             let run = |n: usize| {
