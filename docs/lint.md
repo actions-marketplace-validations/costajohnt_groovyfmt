@@ -544,7 +544,7 @@ The fix that adds braces keeps every other token, and leaves the statement on it
 
 There is no fix for a declaration (`if (a) def b = c`), a label, an empty statement, `else if`, a line that has more code on it after the statement, and braces with a comment beside them on the line that would move. Nor is there one where moving the brace changes what the code is: that of a trait in a class (Groovy 3 and later read `trait A` before a line break as a field) or, with `sameLine = false`, of a method in the body of an enum constant (Groovy 2.4 doesn't parse it).
 
-A brace on the wrong line is a lint rule, not a setting of the formatter: formatting leaves it on the line it is on, so what these ask for stays, either way `sameLine` is set. Where these differ from CodeNarc on purpose:
+A brace on the wrong line is a lint rule, not a setting of the formatter: formatting leaves it on the line it is on, so what these ask for stays, either way `sameLine` is set. Spaces that line up columns can come out differently by which of `--fix` and formatting runs first, since the braces move the columns; both ways settle. Where these differ from CodeNarc on purpose:
 
 - An `else` is reported where it is, not at its `if`.
 - BracesForClass leaves anonymous classes alone: with `sameLine = false` CodeNarc asks for a line break before the brace of `new A() {`, where Groovy doesn't take one.
