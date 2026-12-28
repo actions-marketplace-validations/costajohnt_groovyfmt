@@ -186,7 +186,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnusedArray",
         default: true,
-        description: "a new array as a statement, not the last of its block",
+        description: "a new array of a fixed size, or of values that call nothing, as a statement that isn't the last of its block",
         why: "Nothing can use the array: an assignment or a `return` is missing.",
         bad: "def f() {\n    new String[3]\n    println 'done'\n}",
         good: "def f() {\n    def names = new String[3]\n    println names.length\n}",
@@ -363,7 +363,14 @@ fn discarded(cx: &Cx, n: Node) -> bool {
         .next();
     !rest.is_empty()
         && !rest.starts_with('}')
-        && !matches!(word, Some("case" | "default" | "else"))
+        // `break` ends a `case`, whose last value a `switch` returns
+        && !matches!(word, Some("case" | "default" | "else" | "break"))
+        // a label, such as Spock's `then:`, ends a block too
+        && !word.is_some_and(|w| {
+            let after = rest[w.len()..].trim_start_matches([' ', '\t']);
+            !w.is_empty() && after.starts_with(':') && !after.starts_with("::")
+        })
+        && !rest.starts_with("@interface")
         // a script's last statement, before its methods
         && cx.node_after(next).is_none_or(|d| {
             d.start_byte() != next
@@ -391,15 +398,34 @@ fn skip_blank(src: &str, mut i: usize) -> usize {
     }
 }
 
-/// UnusedArray.
+/// UnusedArray. Not one that can fail or do something, `new int[n]` or `new int[]{f()}`: a
+/// test may want just that.
 pub(super) fn array(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    if discarded(cx, n) {
+    if discarded(cx, n) && !has_effects(n) {
         v.push(at(
             n,
             "UnusedArray",
             "Nothing uses this array; is an assignment or a return missing?".into(),
         ));
     }
+}
+
+fn has_effects(array: Node) -> bool {
+    let mut found = false;
+    crate::preorder(array, |x| {
+        found |= match x.kind() {
+            "dimension_expression" => {
+                let mut c = x.walk();
+                // up to six digits, which any heap has room for
+                !x.named_children(&mut c)
+                    .all(|d| d.kind() == "number_literal" && d.byte_range().len() < 7)
+            }
+            "method_invocation" | "command_chain" | "object_creation_expression" => true,
+            _ => false,
+        };
+        !found
+    });
+    found
 }
 
 /// The rules on `=`: UnnecessarySelfAssignment, ParameterAssignmentInFilterClosure and
@@ -786,6 +812,33 @@ mod tests {
         assert_eq!(lines_in("ATest.groovy", src, "UnusedObject"), vec![]);
         // a script's last statement, before its methods
         assert_eq!(lines("new A()\ndef f() { 1 }\n", "UnusedObject"), vec![]);
+        for (src, at) in [
+            ("def f() {\n  new int[3]\n  g()\n}\n", vec![2]),
+            ("def f() {\n  new int[]{1, a}\n  g()\n}\n", vec![2]),
+            ("new int[3]\nbreaks()\n", vec![1]),
+            ("new int[3]\na ? b : c\n", vec![1]),
+            // what a `switch` returns
+            (
+                "def f(n) {\n  switch (n) {\n    case 0:\n      new String[0]\n      break\n    default:\n      new String[1]\n  }\n}\n",
+                vec![],
+            ),
+            // the last of a Spock block, and of a script
+            (
+                "def f() {\n  when:\n  new int[1]\n  then:\n  thrown(A)\n}\n",
+                vec![],
+            ),
+            ("new int[1]\n@interface A { }\n", vec![]),
+            // it may be there to fail, or to call something
+            (
+                "def f() {\n  try {\n    new int[n]\n    g()\n  } catch (e) { }\n}\n",
+                vec![],
+            ),
+            ("new int[-1]\nfail()\n", vec![]),
+            ("new byte[2147483647]\nfail()\n", vec![]),
+            ("new int[]{f()}\ng()\n", vec![]),
+        ] {
+            assert_eq!(lines(src, "UnusedArray"), at, "{src}");
+        }
     }
 
     #[test]

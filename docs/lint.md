@@ -343,7 +343,7 @@ Where these differ from CodeNarc on purpose:
 | UnnecessaryBooleanExpression | off | `&&` or `\|\|` with a constant (`x \|\| true`), or `!` before one |
 | UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)` |
 | UnnecessarySelfAssignment | off | `x = x` or `a.b = a.b` |
-| UnusedArray | on | a new array as a statement, not the last of its block |
+| UnusedArray | on | a new array of a fixed size, or of values that call nothing, as a statement that isn't the last of its block |
 | UnusedObject | off | `new X(...)` as a statement, not the last of its block, outside test files |
 | VectorIsObsolete | off | the class `Vector` |
 
