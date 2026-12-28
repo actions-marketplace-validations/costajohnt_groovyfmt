@@ -454,7 +454,7 @@ fn a_full_session_matches_the_cli() {
     srv.notify("workspace/didChangeConfiguration", "{\"settings\":{}}");
     assert_eq!(summary(&srv.diagnostics(&u)).len(), 1, "republished");
     srv.notify("something/new", "{}");
-    let v = srv.request("textDocument/hover", "{}");
+    let v = srv.request("textDocument/rename", "{}");
     assert_eq!(v.get("error").get("code"), &Value::Num("-32601".into()));
 
     // close clears the diagnostics
@@ -1575,7 +1575,7 @@ fn a_steps_help() {
     d.write("vars/broken.groovy", "def call( {\n");
     d.write("vars/broken.txt", "Help.\n");
     d.write("vars/long.groovy", "def info() { }\n");
-    d.write("vars/long.txt", &"é".repeat(10_000));
+    d.write("vars/long.txt", &format!("a{}", "é".repeat(10_000)));
     let mut srv = Server::start(&d.0);
     let caps = srv.initialize("[\"utf-16\"]");
     assert_eq!(
@@ -1600,6 +1600,6 @@ fn a_steps_help() {
     assert_eq!(hover("^sh 'x'\n"), None);
     assert_eq!(hover("def deploy = 1\n^deploy()\n"), None);
     let long = hover("^long.info()\n").unwrap();
-    assert_eq!(long.len(), 16 * 1024 + 3);
+    assert_eq!(long, format!("a{}...", "é".repeat(8_191)));
     srv.finish();
 }

@@ -367,6 +367,31 @@ fn read_text(path: &Path) -> String {
     text.unwrap_or_default()
 }
 
+/// The text of a step's help file, up to `MAX_HELP` bytes; `None` if there is none.
+/// `fileio::read` takes only Groovy files.
+fn help(path: &Path) -> Option<String> {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(MAX_HELP as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let cut = bytes.len() > MAX_HELP;
+    if cut {
+        // not inside a character
+        let mut end = MAX_HELP;
+        while end > 0 && bytes[end] & 0xC0 == 0x80 {
+            end -= 1;
+        }
+        bytes.truncate(end);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim();
+    (!text.is_empty()).then(|| format!("{text}{}", if cut { "..." } else { "" }))
+}
+
 /// The `spans` of `text` as JSON Locations.
 fn locations(uri: &str, text: &str, spans: &[Range<usize>], utf8: bool) -> Vec<String> {
     let lines = Lines::new(text, utf8);
@@ -847,17 +872,7 @@ impl Server {
                 parts.push(signatures.join("\n"));
             }
             if method.is_none() {
-                let (_, help) = self.text_of(&f.with_extension("txt"));
-                let help = help.trim();
-                if help.len() > MAX_HELP {
-                    let mut end = MAX_HELP;
-                    while !help.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    parts.push(format!("{}...", &help[..end]));
-                } else if !help.is_empty() {
-                    parts.push(help.to_string());
-                }
+                parts.extend(help(&f.with_extension("txt")));
             }
         }
         Ok(if parts.is_empty() {
