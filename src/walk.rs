@@ -23,8 +23,9 @@ pub type Configs = HashMap<PathBuf, Arc<Config>>;
 /// Below them, symlinks are never followed, so a link cycle can't loop the walk and a link
 /// out of the tree can't make us read or rewrite files elsewhere; only regular files count.
 /// Whether a path is excluded is up to the config governing its directory (in `below`, with
-/// what the path is; found here for an argument), so a nested config is never read when its parent's excludes the
-/// directory holding it. A config that failed to load is fatal only once something needs it.
+/// what the path is; found here for an argument), so a nested config is never read when its
+/// parent's excludes the directory holding it. A config that failed to load is fatal only once
+/// something needs it.
 fn walk(
     p: &Path,
     below: Option<(FileType, &Result<Arc<Config>, String>)>,
