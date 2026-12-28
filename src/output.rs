@@ -275,6 +275,13 @@ impl Out {
         let (failed, skipped) = (self.failed, self.skipped);
         if skipped > 0 {
             line += &format!(", {skipped} skipped");
+            // these have no place for a file without a line to point at
+            if matches!(
+                self.format,
+                OutputFormat::Sarif | OutputFormat::Checkstyle | OutputFormat::Gitlab
+            ) {
+                eprintln!("groovyfmt: {skipped} skipped (the text output with -v shows why)");
+            }
             // the page says why itself
             if self.format != OutputFormat::Html {
                 line += " (-v shows why)";

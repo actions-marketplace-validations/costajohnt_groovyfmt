@@ -1,6 +1,6 @@
 # Output formats
 
-`--output-format` takes `text` (the default), `github`, `json`, `sarif`, `checkstyle`, `gitlab` or `html`. All but the first two print one document on stdout and no summary line on stderr.
+`--output-format` takes `text` (the default), `github`, `json`, `sarif`, `checkstyle`, `gitlab` or `html`. All but the first two print one document on stdout and no summary line on stderr. The formats `sarif`, `checkstyle` and `gitlab` have no place for a file that was skipped because it isn't UTF-8, is over 10 MB or is nested too deeply, so with them stderr says how many files were skipped (with `--lint` that includes the ones that don't parse).
 
 | Format | Works with | Output |
 |---|---|---|

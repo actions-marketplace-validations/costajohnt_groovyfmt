@@ -149,7 +149,7 @@ pub(super) fn catch(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         return;
     };
     let is_logger = |name: &str| {
-        cx.field(name).is_some_and(|f| {
+        cx.field(name).map(|f| f.declaration).is_some_and(|f| {
             logger(cx, f).is_some() && declarators(cx.src, f).iter().any(|(x, _)| *x == name)
         })
     };

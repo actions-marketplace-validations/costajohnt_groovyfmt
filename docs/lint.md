@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 188 rules, 91 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 188 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -222,19 +222,19 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 |---|---|---|
 | BusyWait | off | a `while` or `for (;;)` loop that only sleeps |
 | DoubleCheckedLocking | on | `if (x == null) { synchronized (lock) { if (x == null) { x = ... } } }` on a field that isn't `volatile` |
-| InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither, or the other way round |
-| InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't, or the other way round, the ones Groovy generates for a property included |
+| InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither and only sets the field, or the other way round; not on a `volatile` field |
+| InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't and only sets the field, or the other way round, the ones Groovy generates for a property included; not on a `volatile` field |
 | NestedSynchronization | off | a `synchronized` block inside another |
-| StaticCalendarField | on | a static `Calendar` field, or one set from `Calendar.getInstance()` |
-| StaticConnection | on | a static `java.sql.Connection` field |
-| StaticDateFormatField | on | a static `DateFormat` field, or one set from `DateFormat.getDateInstance()` and the like |
-| StaticMatcherField | on | a static `Matcher` field |
-| StaticSimpleDateFormatField | on | a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`) |
+| StaticCalendarField | off | a static `Calendar` field, or one set from `Calendar.getInstance()` |
+| StaticConnection | off | a static `java.sql.Connection` field |
+| StaticDateFormatField | on | a static field set from `DateFormat.getDateInstance()` and the like, or a `DateFormat` one set from `new SimpleDateFormat(...)`, outside test files, and not where the file takes a lock around it or has a `main` method |
+| StaticMatcherField | off | a static `Matcher` field |
+| StaticSimpleDateFormatField | on | a static `SimpleDateFormat` field, or one set from `new SimpleDateFormat(...)` (StaticDateFormatField reports one declared as `DateFormat`), outside test files, and not where the file takes a lock around it or has a `main` method |
 | SynchronizedMethod | off | a `synchronized` method |
 | SynchronizedOnBoxedPrimitive | on | `synchronized` on a field of a boxed type (`Integer`, `Boolean`, ...) |
-| SynchronizedOnGetClass | on | `synchronized (getClass())` |
-| SynchronizedOnReentrantLock | on | `synchronized` on a `ReentrantLock` field |
-| SynchronizedOnString | on | `synchronized` on a `String` field |
+| SynchronizedOnGetClass | off | `synchronized (getClass())` |
+| SynchronizedOnReentrantLock | on | `synchronized` on a `ReentrantLock` field that the file also calls `lock()` or the like on |
+| SynchronizedOnString | on | `synchronized` on a field set to a string literal |
 | SynchronizedOnThis | off | `synchronized (this)` |
 | SynchronizedReadObjectMethod | off | a private `readObject(ObjectInputStream)` of a Serializable class that is `synchronized`, or whose whole body is |
 | ThisReferenceEscapesConstructor | off | a constructor that passes `this` to a call |
@@ -243,7 +243,7 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 | ThreadYield | off | `Thread.yield()` |
 | UseOfNotifyMethod | off | `notify()` |
 | VolatileArrayField | off | a `volatile` array field |
-| WaitOutsideOfWhileLoop | on | `wait()` that isn't in a loop |
+| WaitOutsideOfWhileLoop | on | `if (...) wait()` in a `synchronized` block or method: not in a loop, nor in a closure or a method the file calls, which may be called from one |
 
 Where these differ from CodeNarc on purpose:
 
@@ -271,9 +271,9 @@ CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiv
 
 | Rule | Default | Flags |
 |---|---|---|
-| EnumCustomSerializationIgnored | on | an enum that declares `serialVersionUID`, `serialPersistentFields`, `writeObject` or `writeReplace` |
-| SerialPersistentFields | on | a `serialPersistentFields` of a Serializable class that isn't a `private static final ObjectStreamField[]`, or a misspelled one |
-| SerialVersionUID | on | a `serialVersionUID` that isn't `static`, `final` and `long` |
+| EnumCustomSerializationIgnored | on | an enum that declares `serialVersionUID`, `serialPersistentFields`, a private `writeObject` or `writeReplace` |
+| SerialPersistentFields | on | a `serialPersistentFields` of a Serializable class that isn't `static` and `final`, isn't private or has another type than `ObjectStreamField[]`, or a misspelled one |
+| SerialVersionUID | on | a `serialVersionUID` that isn't `static` and `final`, or not of a whole number type, in a class that implements or extends something |
 | SerializableClassMustDefineSerialVersionUID | off | a class that implements `Serializable` and has no `serialVersionUID` |
 
 SerialVersionUID doesn't ask for `private`, which the JVM doesn't need. A class that imports another `Serializable` isn't taken for a `java.io.Serializable`.
@@ -299,11 +299,11 @@ Unlike CodeNarc, LoggerForDifferentClass accepts the class around a nested one, 
 | BuilderMethodWithSideEffects | off | a `void` method named `create...`, `make...` or `build...` |
 | ClassNameSameAsSuperclass | off | a class with the simple name of the class it extends |
 | CloneableWithoutClone | off | a class that implements `Cloneable` and has neither a `clone()` method nor `@AutoClone` |
-| CompareToWithoutComparable | on | a class with an `int compareTo(x)` that extends and implements nothing |
+| CompareToWithoutComparable | off | a class with an `int compareTo(x)` that extends and implements nothing |
 | ConfusingMethodName | off | a method whose name differs from another's with the same parameter types only in case, or from a field's at most in case |
 | EmptyClass | off | a class with nothing in it, not even a comment, that extends and implements nothing and has no annotation |
 | EmptyMethod | off | a method with an empty body, not even a comment, without `@Override` or `@Pointcut` and not in an abstract class |
-| GroovyLangImmutable | on | `@groovy.lang.Immutable`, or `@Immutable` without an import that could bring in another |
+| GroovyLangImmutable | on | `@groovy.lang.Immutable`, by its full name or an import |
 | InterfaceNameSameAsSuperInterface | off | an interface with the simple name of one it extends |
 | ReturnsNullInsteadOfEmptyArray | off | `return null` in a method declared to return an array, or that elsewhere returns a value cast to one |
 | ReturnsNullInsteadOfEmptyCollection | off | `return null` in a method declared to return a collection or map, or in a method or closure that elsewhere returns a new one |
@@ -326,7 +326,7 @@ Where these differ from CodeNarc on purpose:
 |---|---|---|
 | BooleanGetBoolean | off | `Boolean.getBoolean(x)` |
 | ClassForName | off | `Class.forName(...)` |
-| CollectAllIsDeprecated | on | `xs.collectAll { }` |
+| CollectAllIsDeprecated | off | `xs.collectAll { }`, in a file with no `collectAll` of its own |
 | ConfusingMultipleReturns | off | `def a, b = 1`, which sets only `b` |
 | ExplicitGarbageCollection | off | `System.gc()`, `System.runFinalization()` or `Runtime.runtime.gc()` |
 | GStringAsMapKey | off | a map key with something interpolated (`["$name": 1]`) |
@@ -338,12 +338,12 @@ Where these differ from CodeNarc on purpose:
 | LocaleSetDefault | off | `Locale.setDefault(...)` or `Locale.default = ...` |
 | LongLiteralWithLowerCaseL | off | a long literal that ends in `l` (`10l`). Fixable |
 | MultipleUnaryOperators | off | two of `!`, `~`, `-` and `+` in a row (not `!!`, which DoubleNegative reports, nor `~-x` and `-~x`) |
-| ParameterAssignmentInFilterClosure | on | `=` on the parameter, or a property of it, in the closure of `find`, `findAll`, `any`, `every`, `grep` and the like |
+| ParameterAssignmentInFilterClosure | on | `=` on the parameter, or a property of it, as the answer of the closure of `find`, `findAll`, `any`, `every`, `grep` and the like: its last statement, or in a `return` |
 | SimpleDateFormatMissingLocale | off | `new SimpleDateFormat(...)` without a locale |
 | UnnecessaryBooleanExpression | off | `&&` or `\|\|` with a constant (`x \|\| true`), or `!` before one |
-| UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)` |
+| UnnecessaryCollectionCall | on | `xs.containsAll(xs)` or `xs.retainAll(xs)`, outside test files |
 | UnnecessarySelfAssignment | off | `x = x` or `a.b = a.b` |
-| UnusedArray | on | a new array as a statement, not the last of its block |
+| UnusedArray | on | a new array of a fixed size, or of values that call nothing, as a statement that isn't the last of its block |
 | UnusedObject | off | `new X(...)` as a statement, not the last of its block, outside test files |
 | VectorIsObsolete | off | the class `Vector` |
 
@@ -360,7 +360,7 @@ Where these differ from CodeNarc on purpose:
 
 | Rule | Default | Flags |
 |---|---|---|
-| JUnitLostTest | on | a public `void test...()` without an annotation, in a class that extends nothing and has none either, in a file that imports from `org.junit` |
+| JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
 
 JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
 
