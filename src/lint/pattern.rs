@@ -95,8 +95,12 @@ thread_local! {
 
 /// Starts on another file, with all of `MOST_WORK`.
 pub fn start() {
+    start_with(MOST_WORK);
+}
+
+pub fn start_with(left: usize) {
     METER.with_borrow_mut(|m| {
-        m.left = MOST_WORK;
+        m.left = left;
         m.cut.clear();
     });
 }
@@ -281,7 +285,9 @@ struct Group {
 const MOST_RUNS: usize = 4;
 
 impl Longest {
-    /// For `re`, which regex-lite reads. `None` for one with something rare in it.
+    /// For `re`, which regex-lite has read. This is a second reading of it, and one that takes
+    /// a pattern for shorter than it is would let it read far more than it is charged for. So
+    /// it is `None`, for no limit, with anything in it that isn't known here.
     fn new(re: &str) -> Option<Longest> {
         let mut rest = re;
         // flags for all of it
@@ -327,17 +333,22 @@ impl Longest {
                 '\\' => {
                     let e = rest[1..].chars().next()?;
                     used += e.len_utf8();
-                    if "bBAz".contains(e) {
-                        rest = &rest[used..];
-                        continue;
-                    }
                     used += match e {
+                        // as in `\b{start}`
+                        'b' | 'B' | 'A' | 'z' if rest[used..].starts_with('{') => return None,
+                        'b' | 'B' | 'A' | 'z' => {
+                            rest = &rest[used..];
+                            continue;
+                        }
                         'x' | 'u' if rest[used..].starts_with('{') => rest[used..].find('}')? + 1,
                         'x' => 2,
                         'u' => 4,
-                        _ => 0,
+                        'a' | 'd' | 'D' | 'f' | 'n' | 'r' | 's' | 'S' | 't' | 'w' | 'W' => 0,
+                        e if e.is_ascii_punctuation() => 0,
+                        _ => return None,
                     };
                 }
+                '*' | '+' | '?' | '{' => return None,
                 _ => {}
             }
             if c != ')' {
@@ -351,14 +362,22 @@ impl Longest {
                 Some('?') => (1, Some(1)),
                 Some('{') => {
                     let end = rest.find('}')?;
-                    let most = rest[1..end].rsplit(',').next()?.trim();
-                    (end + 1, most.parse().ok())
+                    let (least, most) = match rest[1..end].split_once(',') {
+                        Some((least, "")) => (least, None),
+                        Some((least, most)) => (least, Some(most.parse().ok()?)),
+                        None => (&rest[1..end], Some(rest[1..end].parse().ok()?)),
+                    };
+                    least.parse::<usize>().ok()?;
+                    (end + 1, most)
                 }
                 _ => (0, Some(1)),
             };
             rest = &rest[used..];
             if used > 0 {
                 rest = rest.strip_prefix('?').unwrap_or(rest);
+            }
+            if rest.starts_with(['*', '+', '?', '{']) {
+                return None;
             }
             let to = groups.last_mut()?;
             if let Some(n) = times {
@@ -405,6 +424,15 @@ impl Longest {
 const HORIZONTAL: &str = r"\t\x20\x{a0}\x{1680}\x{180e}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}";
 const VERTICAL: &str = r"\n\x0b\f\r\x{85}\x{2028}\x{2029}";
 
+/// What came last in a pattern that is read.
+#[derive(Clone, Copy, PartialEq)]
+enum Last {
+    Quantifier,
+    /// The `?` of `*?`.
+    Lazy,
+    Other,
+}
+
 /// `java`, a Java regular expression, as one `regex-lite` reads the same way; an error says
 /// what in it isn't supported.
 fn translate(java: &str) -> Result<String, String> {
@@ -413,11 +441,12 @@ fn translate(java: &str) -> Result<String, String> {
     // in a character class: whether an item such as `\w` came last, after which Java takes
     // a `-` as it stands
     let mut class: Option<bool> = None;
-    // a quantifier came last, which `+` would make possessive
-    let mut quantified = false;
+    let mut last = Last::Other;
+    // the flag `x` is somewhere before, so white space may stand for nothing
+    let mut spaced = false;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
-        let was_quantified = std::mem::take(&mut quantified);
+        let before = std::mem::replace(&mut last, Last::Other);
         let mut used = c.len_utf8();
         match (c, class) {
             ('\\', _) => {
@@ -530,29 +559,38 @@ fn translate(java: &str) -> Result<String, String> {
                     if let Some(f) = flags[..end].chars().find(|f| !"imsx-".contains(*f)) {
                         return Err(format!("the flag `{f}` is not supported"));
                     }
+                    spaced |= flags[..end].contains('x');
                 }
                 out += "(?";
                 used += 1;
             }
-            ('*' | '+' | '?', None) => {
-                if was_quantified && c == '+' {
-                    return Err(
-                        "a possessive quantifier (`*+`, `++`, `?+`) is not supported".into(),
-                    );
-                }
-                if was_quantified && c == '*' {
-                    return Err("a `*` has nothing to repeat".into());
-                }
+            ('+', None) if before == Last::Quantifier => {
+                return Err("a possessive quantifier (`*+`, `++`, `?+`) is not supported".into());
+            }
+            ('?', None) if before == Last::Quantifier => {
                 out.push(c);
-                // the `?` of `*?` ends the quantifier
-                quantified = !(was_quantified && c == '?');
+                last = Last::Lazy;
+            }
+            // regex-lite takes `a{1}{0,}` and `a{1}?*`, and repeats what is already repeated
+            ('*' | '+' | '?' | '{', None) if before != Last::Other => {
+                return Err(format!(
+                    "the `{c}` after another quantifier, as in `a{{2}}*`, has nothing to repeat"
+                ));
+            }
+            ('*' | '+' | '?', None) => {
+                out.push(c);
+                last = Last::Quantifier;
             }
             ('{', None) => {
                 let end = after.find('}').ok_or("a `{` without its `}`")?;
                 out.push('{');
                 out += &after[..=end];
                 used += end + 1;
-                quantified = true;
+                last = Last::Quantifier;
+            }
+            (c, None) if spaced && c.is_whitespace() => {
+                out.push(c);
+                last = before;
             }
             (c, None) => out.push(c),
         }
@@ -646,7 +684,7 @@ impl Names {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -669,6 +707,95 @@ mod tests {
             let is = Longest::new(&translate(re).unwrap()).map_or(all, |l| l.of(&src));
             assert_eq!(is, want, "{re}");
         }
+    }
+
+    /// Patterns made of small parts, the same ones each time. Those that aren't supported
+    /// are left out.
+    pub fn made(count: usize) -> Vec<Pattern> {
+        let mut state = 1u64;
+        let mut below = move |n: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let atoms = [
+            "a", "b", "=", "1", " ", ".", r"\s", r"\S", r"\w", r"\W", r"\n", r"\x61", r"\x{62}",
+            r"\u0061", r"\.", "[ab]", "[^b]", r"[^\]a]", r"[\s=]", "[^a-z]", "[]a]", "[^]b]", "^",
+            "$", r"\b", r"\B", r"\A", r"\z", r"\Q*{\E", r"\R", r"\H", "\u{e9}", "}", "]", "-",
+        ];
+        let quantifiers = [
+            "*", "+", "?", "{1}", "{2}", "{0,}", "{1,}", "{0,3}", "{2,3}", "{ 2 }", "{0, }", "{,2}",
+        ];
+        let open = [
+            "(", "(?:", "(?i:", "(?s:", "(?x:", "(?<n>", "(?m)(", "(?-s:",
+        ];
+        let flags = ["(?i)", "(?s)", "(?m)", "(?x)", "(?ms)", "(?s-i)"];
+        let mut all = Vec::new();
+        while all.len() < count {
+            let mut re = String::new();
+            if below(4) == 0 {
+                re += flags[below(flags.len())];
+            }
+            let mut depth = 0;
+            for _ in 0..=below(9) {
+                match below(12) {
+                    0 | 1 => {
+                        re += open[below(open.len())];
+                        re += atoms[below(atoms.len())];
+                        depth += 1;
+                    }
+                    2 => re += "|",
+                    3 | 4 if depth > 0 => {
+                        re += ")";
+                        depth -= 1;
+                    }
+                    _ => re += atoms[below(atoms.len())],
+                }
+                if below(2) == 0 {
+                    re += quantifiers[below(quantifiers.len())];
+                    if below(4) == 0 {
+                        re += "?";
+                    }
+                    if below(12) == 0 {
+                        re += quantifiers[below(quantifiers.len())];
+                    }
+                }
+            }
+            re += &")".repeat(depth);
+            if below(3) == 0 {
+                re += "|a";
+            }
+            all.extend(Pattern::new(&re));
+        }
+        all
+    }
+
+    #[test]
+    fn no_match_is_longer_than_the_limit_for_it() {
+        let texts = ["ab\n  a=1\nbba", "aaab b\r\n\n]}1", "\u{e9}*{a.AB-\n\na"];
+        let mut limited = 0;
+        for re in made(3_000) {
+            for src in texts {
+                start();
+                let most = re.longest(src);
+                limited += usize::from(most < src.len());
+                // whatever the pattern would rather take, each part that it can match
+                let ends: Vec<usize> = src.char_indices().map(|(i, _)| i).collect();
+                for (n, &from) in ends.iter().enumerate() {
+                    for &to in ends[n..].iter().chain([&src.len()]) {
+                        let part = &src[from..to];
+                        assert!(
+                            part.chars().count() <= most || !re.matches(part),
+                            "{} matches {part:?}, over {most}",
+                            re.text()
+                        );
+                    }
+                }
+            }
+        }
+        // the limits do tell something
+        assert!(limited > 1_000, "{limited}");
     }
 
     #[test]
@@ -791,6 +918,11 @@ mod tests {
             (r"\Gab", r"`\G` is not supported"),
             ("(?u)a", "the flag `u`"),
             ("a**", "nothing to repeat"),
+            ("a[^b]{1}{0,}b|a", "nothing to repeat"),
+            ("a[^b]{1}?*b|a", "nothing to repeat"),
+            ("a*??", "nothing to repeat"),
+            ("a+?+", "nothing to repeat"),
+            ("(?x)a{1} {0,}", "nothing to repeat"),
             ("*a", "repetition operator must be applied"),
             ("(a", "open group"),
             ("[a", "class"),

@@ -330,7 +330,10 @@ fn matches(
         // the text is read once.
         if !by_line {
             let most = *longest.get_or_insert_with(|| re.longest(src));
-            debug_assert!(src[at..after].chars().count() <= most, "{shown}");
+            let longer = src[at..after].chars().count() > most;
+            debug_assert!(!longer, "{shown} has a match of over {most} characters");
+            let most = if longer { src.len() } else { most };
+            longest = Some(most);
             if !look.may_read(from, re.work(most.min(src.len() - at)), rule, re.text()) {
                 return;
             }
@@ -905,6 +908,31 @@ interface Post {
             r"{ regex = '\[\s+\d' }",
         );
         assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn no_pattern_takes_long() {
+        let src = "a = 1\n".repeat(20_000);
+        for re in crate::lint::pattern::tests::made(200) {
+            let cfg = format!("[lint]\nIllegalRegex = {{ regex = {:?} }}", re.text());
+            let Ok(cfg) = crate::config::Config::parse(&cfg) else {
+                panic!("{cfg}")
+            };
+            // a hundredth of what a file has, and a hundred times as long as that takes
+            let start = std::time::Instant::now();
+            crate::lint::pattern::start_with(crate::lint::pattern::MOST_WORK / 100);
+            let mut run = crate::lint::options::Run::new(
+                std::path::Path::new("A.groovy"),
+                &src,
+                &cfg.options,
+            );
+            let mut v = Vec::new();
+            run.each("IllegalRegex", &mut v, |look, o, v| {
+                super::matches(look, "IllegalRegex", false, o, v);
+            });
+            let time = start.elapsed().as_secs_f64();
+            assert!(time < 5.0, "{}: {time} s", re.text());
+        }
     }
 
     #[test]
