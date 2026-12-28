@@ -222,8 +222,8 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 |---|---|---|
 | BusyWait | off | a `while` or `for (;;)` loop that only sleeps |
 | DoubleCheckedLocking | on | `if (x == null) { synchronized (lock) { if (x == null) { x = ... } } }` on a field that isn't `volatile` |
-| InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither, or the other way round |
-| InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't, or the other way round, the ones Groovy generates for a property included |
+| InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither and only sets the field, or the other way round; not on a `volatile` field |
+| InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't and only sets the field, or the other way round, the ones Groovy generates for a property included; not on a `volatile` field |
 | NestedSynchronization | off | a `synchronized` block inside another |
 | StaticCalendarField | on | a static `Calendar` field, or one set from `Calendar.getInstance()` |
 | StaticConnection | on | a static `java.sql.Connection` field |

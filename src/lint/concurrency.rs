@@ -39,7 +39,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "InconsistentPropertyLocking",
         default: true,
-        description: "a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither, or the other way round",
+        description: "a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither and only sets the field, or the other way round; not on a `volatile` field",
         why: "A lock only works when every access takes it: the unlocked method can read a stale value, or write in the middle of a locked read.",
         bad: "class Counter {\n    private int total\n    @WithReadLock int getTotal() { total }\n    void setTotal(int t) { total = t }\n}",
         good: "class Counter {\n    private int total\n    @WithReadLock int getTotal() { total }\n    @WithWriteLock void setTotal(int t) { total = t }\n}",
@@ -48,7 +48,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "InconsistentPropertySynchronization",
         default: true,
-        description: "a `synchronized` (or `@Synchronized`) getter whose setter isn't, or the other way round, the ones Groovy generates for a property included",
+        description: "a `synchronized` (or `@Synchronized`) getter whose setter isn't and only sets the field, or the other way round, the ones Groovy generates for a property included; not on a `volatile` field",
         why: "Synchronizing only works when every access does it: the unsynchronized method can read a stale value, or write in the middle of a synchronized read.",
         bad: "class Counter {\n    private int total\n    synchronized int getTotal() { total }\n    void setTotal(int t) { total = t }\n}",
         good: "class Counter {\n    private int total\n    synchronized int getTotal() { total }\n    synchronized void setTotal(int t) { total = t }\n}",
@@ -664,20 +664,47 @@ pub(super) fn guarded_property(cx: &Cx, name: &str, m: Node) -> bool {
             .any(|a| matches!(*a, "Synchronized" | "WithReadLock" | "WithWriteLock")))
 }
 
-/// InconsistentPropertyLocking and InconsistentPropertySynchronization. For the second,
-/// CodeNarc looks only at properties, not at a private field with a getter and a setter;
-/// groovyfmt looks at both, as CodeNarc does for the first.
+/// The field that a method does nothing but read, or set.
+fn accessed<'t>(src: &'t str, m: Node<'t>) -> Option<&'t str> {
+    let s = m.child_by_field_name("body").and_then(only_statement)?;
+    let e = if s.kind() == "return_statement" {
+        s.named_child(0)?
+    } else {
+        expression(s)
+    };
+    let e = if e.kind() == "assignment_expression" {
+        e.child_by_field_name("left")?
+    } else {
+        e
+    };
+    let name = text(e, src);
+    match e.kind() {
+        "identifier" => Some(name),
+        "field_access" => name.strip_prefix("this.").filter(|n| !n.contains('.')),
+        _ => None,
+    }
+}
+
+/// Whether `word` is in `text` on its own.
+fn mentions(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+        .any(|w| w == word)
+}
+
+/// InconsistentPropertyLocking and InconsistentPropertySynchronization, where one method
+/// reads or sets a field without the lock that the other takes for it. Unlike CodeNarc, not
+/// where the first does something else, which may take a lock too, nor on a `volatile` field.
 pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     /// How a getter or setter guards its access.
     struct Access<'t> {
-        at: Node<'t>,
+        method: Node<'t>,
         name: &'t str,
         synchronized: bool,
         locked: bool,
     }
     let all = members(n);
-    let mut getters: HashMap<&str, Access> = HashMap::new();
-    let mut setters: HashMap<&str, Access> = HashMap::new();
+    let mut getters: HashMap<&str, Vec<Access>> = HashMap::new();
+    let mut setters: HashMap<&str, Vec<Access>> = HashMap::new();
     let mut guarded = false;
     for m in all
         .iter()
@@ -699,34 +726,65 @@ pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         }
         let marks = annotations(cx.src, m);
         let access = Access {
-            at: m.child_by_field_name("name").unwrap_or(m),
+            method: m,
             name,
             synchronized: has_modifier(m, "synchronized") || marks.contains(&"Synchronized"),
             locked: marks.contains(&"WithReadLock") || marks.contains(&"WithWriteLock"),
         };
         guarded |= access.synchronized || access.locked;
-        side.insert(property, access);
+        side.entry(property).or_default().push(access);
     }
     if !guarded {
         return;
     }
-    for (property, g) in &getters {
-        let Some(s) = setters.get(property) else {
+    // the fields that threads can see change late, and which of them are properties
+    let mut fields: HashMap<&str, bool> = HashMap::new();
+    let marks = annotations(cx.src, n);
+    let no_setters = marks.contains(&"Immutable") || marks.contains(&"PackageScope");
+    for m in all.iter().filter(|m| {
+        m.kind() == "field_declaration"
+            && !has_modifier(**m, "volatile")
+            && !has_modifier(**m, "final")
+    }) {
+        let property = !no_setters
+            && !["private", "protected", "public"]
+                .iter()
+                .any(|x| has_modifier(*m, x))
+            && !annotations(cx.src, *m).contains(&"PackageScope");
+        let names = super::unused::declarators(cx.src, *m);
+        fields.extend(names.into_iter().map(|(name, _)| (name, property)));
+    }
+    fn id<'t>(method: Node<'t>) -> Node<'t> {
+        method.child_by_field_name("name").unwrap_or(method)
+    }
+    for (property, gs) in &getters {
+        let Some(ss) = setters.get(property) else {
             continue;
         };
-        for (rule, a, b, how) in [
-            ("InconsistentPropertyLocking", g.locked, s.locked, "locked"),
+        for (rule, how, is) in [
             (
-                "InconsistentPropertySynchronization",
-                g.synchronized,
-                s.synchronized,
-                "synchronized",
+                "InconsistentPropertyLocking",
+                "locked",
+                (|a| a.locked) as fn(&Access) -> bool,
             ),
+            ("InconsistentPropertySynchronization", "synchronized", |a| {
+                a.synchronized
+            }),
         ] {
-            let (with, without) = if a { (g, s) } else { (s, g) };
-            if a != b {
+            // an overload may only pass its argument on to the one with the lock
+            let (with, others) = match (gs.iter().find(|a| is(a)), ss.iter().find(|a| is(a))) {
+                (Some(g), None) => (g, ss),
+                (None, Some(s)) => (s, gs),
+                _ => continue,
+            };
+            let open = others.iter().find(|a| {
+                accessed(cx.src, a.method).is_some_and(|f| {
+                    fields.contains_key(f) && mentions(text(with.method, cx.src), f)
+                })
+            });
+            if let Some(without) = open {
                 v.push(at(
-                    without.at,
+                    id(without.method),
                     rule,
                     format!(
                         "{} isn't {how} but {} is, so the lock protects neither",
@@ -737,27 +795,21 @@ pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         }
     }
     // the half Groovy generates for a property is never synchronized
-    for m in all.iter().filter(|m| {
-        m.kind() == "field_declaration"
-            && !["private", "protected", "public", "final"]
-                .iter()
-                .any(|x| has_modifier(**m, x))
-    }) {
-        for (name, _) in super::unused::declarators(cx.src, m.to_owned()) {
-            let mut c = name.chars();
-            let Some(first) = c.next() else { continue };
-            let property: String = first.to_uppercase().chain(c).collect();
-            let alone = match (getters.get(&*property), setters.get(&*property)) {
-                (Some(a), None) | (None, Some(a)) if a.synchronized => a,
-                _ => continue,
-            };
-            let other = if alone.name.starts_with("set") {
-                "get"
-            } else {
-                "set"
-            };
+    for (name, _) in fields.iter().filter(|(_, property)| **property) {
+        let mut c = name.chars();
+        let Some(first) = c.next() else { continue };
+        let property: String = first.to_uppercase().chain(c).collect();
+        let (own, other) = match (getters.get(&*property), setters.get(&*property)) {
+            (Some(own), None) => (own, "set"),
+            (None, Some(own)) => (own, "get"),
+            _ => continue,
+        };
+        let Some(alone) = own.iter().find(|a| a.synchronized) else {
+            continue;
+        };
+        if mentions(text(alone.method, cx.src), name) {
             v.push(at(
-                alone.at,
+                id(alone.method),
                 "InconsistentPropertySynchronization",
                 format!("{} is synchronized but the {other}{property} Groovy generates isn't, so the lock protects neither", alone.name),
             ));
@@ -836,12 +888,94 @@ mod tests {
 
     #[test]
     fn inconsistent_guards() {
-        let src = "class A {\n  int a, b, c, d\n  private e, f\n  @WithReadLock def getX() { 1 }\n  void setX(x) { }\n  @WithWriteLock void setY(y) { }\n  boolean isY() { true }\n  @WithReadLock def getZ() { 1 }\n  @WithWriteLock def setZ(z) { }\n  synchronized int getE() { e }\n  void setE(x) { e = x }\n  @groovy.transform.Synchronized void setA(int x) { a = x }\n  synchronized getB() { b }\n  synchronized void setB(int x) { b = x }\n  synchronized getF() { f }\n  synchronized get() { 1 }\n  void set(x) { }\n}\n";
-        assert_eq!(lines(src, "InconsistentPropertyLocking"), vec![5, 7]);
-        assert_eq!(
-            lines(src, "InconsistentPropertySynchronization"),
-            vec![11, 12]
-        );
+        let locking = "InconsistentPropertyLocking";
+        let synchronizing = "InconsistentPropertySynchronization";
+        let f = |rule: &str, members: &str| lines(&format!("class A {{\n{members}\n}}\n"), rule);
+        for (members, at) in [
+            (
+                "private x\n@WithReadLock def getX() { x }\nvoid setX(a) { x = a }",
+                vec![4],
+            ),
+            (
+                "private x\n@WithWriteLock void setX(a) { x = a }\ndef isX() { return this.x }",
+                vec![4],
+            ),
+            (
+                "private x\n@WithReadLock def getX() { x }\n@WithWriteLock void setX(a) { x = a }",
+                vec![],
+            ),
+        ] {
+            assert_eq!(f(locking, members), at, "{members}");
+        }
+        for (members, at) in [
+            (
+                "private x\nsynchronized getX() { x }\nvoid setX(a) { this.x = a }",
+                vec![4],
+            ),
+            (
+                "private x\n@groovy.transform.Synchronized void setX(a) { x = a }\ndef getX() { x }",
+                vec![4],
+            ),
+            // the other is Groovy's
+            ("int x, y\nsynchronized int getY() { y }", vec![3]),
+            ("int x\nsynchronized void setX(int a) { x = a }", vec![3]),
+            // both, or none of the two
+            (
+                "int x\nsynchronized getX() { x }\nsynchronized void setX(int a) { x = a }",
+                vec![],
+            ),
+            ("private x\nsynchronized getX() { x }", vec![]),
+            (
+                "private x\nsynchronized get() { x }\nvoid set(a) { x = a }",
+                vec![],
+            ),
+            // Groovy makes no setter
+            (
+                "@PackageScope String x\nsynchronized String getX() { x }",
+                vec![],
+            ),
+            ("final x = []\nsynchronized getX() { x }", vec![]),
+            // an overload that calls the one with the lock
+            (
+                "private x\nsynchronized getX() { x }\nsynchronized void setX(String a) { x = a }\nvoid setX(Integer a) { setX(a.toString()) }",
+                vec![],
+            ),
+            (
+                "private x\nsynchronized getX() { x }\nvoid setX(Integer a) { setX(a.toString()) }\nsynchronized void setX(String a) { x = a }",
+                vec![],
+            ),
+            // each thread sees the last value of a volatile field
+            (
+                "private volatile x\nsynchronized void setX(a) { x = a }\ndef getX() { x }",
+                vec![],
+            ),
+            (
+                "volatile int x\nsynchronized void setX(int a) { x = a }",
+                vec![],
+            ),
+            // it takes the lock in another way, or needs none
+            (
+                "private x\nsynchronized void setX(a) { x = a }\ndef getX() { synchronized (this) { x } }",
+                vec![],
+            ),
+            (
+                "private x\nsynchronized void setX(a) { x = a }\ndef getX() { read() }",
+                vec![],
+            ),
+            (
+                "private x, y\nsynchronized void setX(a) { x = a }\ndef getX() { y }",
+                vec![],
+            ),
+            (
+                "private x\nsynchronized void setX(a) { x = a }\nboolean isX() { true }",
+                vec![],
+            ),
+        ] {
+            assert_eq!(f(synchronizing, members), at, "{members}");
+        }
+        // a class whose properties have no setter
+        let src = "@Immutable\nclass A {\n  int x\n  synchronized getX() { x }\n}\n";
+        assert_eq!(lines(src, synchronizing), []);
     }
 
     #[test]
