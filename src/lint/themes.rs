@@ -1502,7 +1502,11 @@ pub(super) mod tests {
             .flat_map(|r| [r.bad, r.good])
             .collect();
         let run = |src: &str, on: On, rule: &str| -> Vec<Violation> {
-            let with = options::with_example(rule);
+            let with = if rule.is_empty() {
+                Options::default()
+            } else {
+                options::with_example(rule)
+            };
             let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
             crate::lint::lint_with(Path::new("Example.groovy"), src, &cx).unwrap_or_default()
