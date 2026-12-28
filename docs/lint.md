@@ -447,7 +447,7 @@ Where these differ from CodeNarc on purpose:
 - ClassStartsWithBlankLine and ClassEndsWithBlankLine don't ask for blank lines in a class with nothing in it, and find some that CodeNarc misses since it goes by where the class starts.
 - BlankLineBeforePackage reports a run of blank lines once.
 - The Block rules also look after a brace with a comment beside it, and at a block whose header takes several lines.
-- TrailingComma goes by where the last element ends, so `[a, {` ... `}]` isn't reported.
+- TrailingComma asks for a comma only where the `]` is on a line after the last element, for maps as for lists, and doesn't take a comma after the `]` (`[..],`) for one before it.
 
 ### Jenkinsfiles
 
