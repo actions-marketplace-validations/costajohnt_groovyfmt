@@ -335,7 +335,7 @@ fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
             table.row(src, stmt, v);
         }
         if matches!(last, B::Then | B::Expect) {
-            unasserted(src, tree, stmt, None, false, v);
+            unasserted(src, tree, stmt, v);
         }
     }
     if !successors(last).contains(&B::End) {
@@ -416,20 +416,35 @@ pub(super) fn discarded(n: Node, src: &str) -> bool {
 
 /// SpockUnassertedCondition: in a then: or expect: block Spock asserts only top-level
 /// expression statements. A comparison nested in `if`, a loop, `switch`, `try` or a
-/// `.each { }` closure is evaluated and dropped (checked with Spock 2.4). `inside` names
-/// the construct around `n` once it is no longer at the top level (for a closure, its
+/// `.each { }` closure is evaluated and dropped (checked with Spock 2.4).
+fn unasserted<'a>(src: &'a str, tree: &Lazy, stmt: Node<'a>, v: &mut Vec<Violation>) {
+    // on a stack of its own: nested code can be deeper than the thread's
+    let mut todo = vec![(stmt, None, false)];
+    while let Some((n, inside, with)) = todo.pop() {
+        let Some((inside, with)) = unasserted_at(src, tree, n, inside, with, v) else {
+            continue;
+        };
+        let from = todo.len();
+        let mut c = n.walk();
+        todo.extend(n.named_children(&mut c).map(|k| (k, inside, with)));
+        todo[from..].reverse();
+    }
+}
+
+/// `unasserted` at `n` itself, and what `inside` and `with` are for the nodes in it, None if
+/// they aren't looked at. `inside` names the construct around `n` once it is no longer at the top level (for a closure, its
 /// method's name). `with` is set in a `with { }` or `verifyAll { }` closure Spock asserts:
 /// there it asserts what an `if` or a loop holds too, but not what a `.each { }` closure
 /// holds (`x.with { xs.each { it == 2 } }`). In a closure that drops its conditions, Groovy's
 /// `it.with { }` drops them too, unlike Spock's own `with(it) { }` (all checked with Spock 2.4).
-fn unasserted<'a>(
+fn unasserted_at<'a>(
     src: &'a str,
     tree: &Lazy,
-    n: Node,
+    n: Node<'a>,
     inside: Option<&'a str>,
     with: bool,
     v: &mut Vec<Violation>,
-) {
+) -> Option<(Option<&'a str>, bool)> {
     let (inside, with) = match n.kind() {
         "if_statement" if !with => (Some("an if"), false),
         "for_statement" | "for_in_statement" | "while_statement" | "do_while_statement"
@@ -448,10 +463,10 @@ fn unasserted<'a>(
                 // `x.with { }`, Groovy's, in a closure that drops its conditions
                 Some("with") if inside.is_some() && field.is_some() => (inside, false),
                 Some("with" | "verifyAll") if inside.is_none() => (None, true),
-                _ => return,
+                _ => return None,
             }
         }
-        "lambda_expression" | "class_body" | "switch_arrow_case" => return,
+        "lambda_expression" | "class_body" | "switch_arrow_case" => return None,
         _ => (inside, with),
     };
     if let Some(ctx) = inside
@@ -470,11 +485,9 @@ fn unasserted<'a>(
             "SpockUnassertedCondition",
             format!("This condition is inside {ctx} in a Spock then: or expect: block, so Spock never asserts it; add `assert`, or check it with verifyAll {{ }} or verifyEach"),
         ));
-        return;
+        return None;
     }
-    for c in n.named_children(&mut n.walk()) {
-        unasserted(src, tree, c, inside, with, v);
-    }
+    Some((inside, with))
 }
 
 /// A comparison, an instanceof or `in` test, a predicate call (`xs.contains(x)`, see
@@ -482,29 +495,38 @@ fn unasserted<'a>(
 /// statement made only of checks, with nothing it could be run for (`x != null && x.close()`
 /// is not one).
 fn is_condition(e: Node, src: &str, reads: bool) -> bool {
-    let op = || e.child_by_field_name("operator").map(|o| text(o, src));
-    match e.kind() {
-        "parenthesized_expression" => e
-            .named_child(0)
-            .is_some_and(|x| is_condition(x, src, reads)),
-        "instanceof_expression" | "identity_expression" | "membership_expression" => true,
-        "unary_expression" => {
-            op() == Some("!")
-                && e.child_by_field_name("operand")
-                    .is_some_and(|x| is_condition(x, src, reads))
-        }
-        "binary_expression" => match op() {
-            Some("==" | "!=" | "<" | "<=" | ">" | ">=") => true,
-            Some("&&" | "||") => ["left", "right"].iter().all(|f| {
-                e.child_by_field_name(f)
-                    .is_some_and(|x| is_condition(x, src, reads))
-            }),
+    // what has to be one too, on a stack of its own: a chain of `&&` can be deep
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        let op = || e.child_by_field_name("operator").map(|o| text(o, src));
+        let known = match e.kind() {
+            "parenthesized_expression" => {
+                todo.extend(e.named_child(0));
+                e.named_child_count() > 0
+            }
+            "instanceof_expression" | "identity_expression" | "membership_expression" => true,
+            "unary_expression" => {
+                todo.extend(e.child_by_field_name("operand"));
+                op() == Some("!")
+            }
+            "binary_expression" => match op() {
+                Some("==" | "!=" | "<" | "<=" | ">" | ">=") => true,
+                Some("&&" | "||") => {
+                    todo.extend(e.child_by_field_name("left"));
+                    todo.extend(e.child_by_field_name("right"));
+                    true
+                }
+                _ => false,
+            },
+            "method_invocation" => is_predicate(e, src),
+            "field_access" | "safe_navigation_expression" => reads && is_property_read(e),
             _ => false,
-        },
-        "method_invocation" => is_predicate(e, src),
-        "field_access" | "safe_navigation_expression" => reads && is_property_read(e),
-        _ => false,
+        };
+        if !known {
+            return false;
+        }
     }
+    true
 }
 
 /// Whether a property read in the statement `n` is a check: not when a `try` around it may
