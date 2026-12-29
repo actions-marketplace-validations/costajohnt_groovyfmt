@@ -1738,6 +1738,11 @@ mod tests {
             "A = 'b'\nB = \"${env.X}\"\nC = credentials('c')\nD = currentBuild.getNumber()\nE = readFile 'Version'\nF = 'a' + \"b\" + 1\nG = 1\nH = true\nI = '''x\ny'''\n_J = ('k')\nK = -1",
         );
         assert_eq!(rules(&src), vec![]);
+        // a comment in the parentheses is no value
+        let src = env(
+            "A = (/* c */ 'a')\nB = ('a' /* c */)\nC = (/* c */ ('a')) + (// c\n'b')\nD = (/* c */ env.X)",
+        );
+        assert_eq!(rules(&src), vec![("JenkinsEnvironmentEntry", 8)]);
         // #222: a declaration of one variable with a value is an entry (horizon-sdv's
         // `def kubernetesBasicPodTemplate = \"\"\"...`); its key and value are checked the same.
         // `def H = 1, I = 2` is two such declarations (#287).

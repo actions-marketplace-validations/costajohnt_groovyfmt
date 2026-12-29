@@ -343,7 +343,8 @@ fn code_lines(src: &str, nodes: &[Node]) -> Vec<bool> {
             }
         }
     };
-    let mut from = 0;
+    // a byte order mark is no code
+    let mut from = if src.starts_with('\u{feff}') { 3 } else { 0 };
     for n in nodes.iter().filter(|n| n.kind() != "annotation") {
         see(&src[from..n.start_byte()], true);
         see(&src[n.byte_range()], false);
@@ -649,6 +650,18 @@ mod tests {
             .filter(|l| l % 2 == 1)
             .collect();
         assert_eq!(lines, vec![1, 7]);
+        // and groovyfmt's own: an end with a name ends that rule, a bare one all of them
+        let src = "// groovyfmt-ignore-start UnusedImport, UnnecessarySemicolon\nimport a.B;\n// groovyfmt-ignore-end UnusedImport\nimport a.C;\n// groovyfmt-ignore-end\nimport a.D;\n";
+        let mut got = rules(src);
+        got.sort_by_key(|r| (r.1, r.0));
+        assert_eq!(
+            got,
+            vec![
+                ("UnusedImport", 4),
+                ("UnnecessarySemicolon", 6),
+                ("UnusedImport", 6)
+            ]
+        );
     }
 
     /// What is on its line, before or after it, decides what a groovyfmt-ignore covers.
@@ -679,6 +692,15 @@ mod tests {
             (
                 "import a.B /* groovyfmt-ignore UnusedImport\n */\nimport a.C\n",
                 vec![3],
+            ),
+            // a byte order mark is no code
+            (
+                "\u{feff}// groovyfmt-ignore UnusedImport\nimport a.B\nimport a.C\n",
+                vec![3],
+            ),
+            (
+                "\u{feff}import a.B // groovyfmt-ignore UnusedImport\nimport a.C\n",
+                vec![2],
             ),
             // a colon after the word
             (
