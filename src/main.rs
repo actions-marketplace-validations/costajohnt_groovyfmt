@@ -708,7 +708,9 @@ fn import_codenarc(a: &Args) -> i32 {
         _ => Path::new("."),
     });
     if dirs.any(has_nextflow) {
-        say("#\n# There are Nextflow files (*.nf) here. npm-groovy-lint lints them, and so does groovyfmt --lint as\n# long as it reads npm-groovy-lint's configuration. With a .groovyfmt.toml it doesn't look for them.");
+        say(
+            "#\n# There are Nextflow files (*.nf) here. npm-groovy-lint lints them, and so does groovyfmt --lint as\n# long as it reads npm-groovy-lint's configuration. With a .groovyfmt.toml it doesn't look for them.",
+        );
     }
     0
 }

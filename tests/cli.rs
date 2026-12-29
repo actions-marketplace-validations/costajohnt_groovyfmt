@@ -4419,11 +4419,20 @@ fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
     // converted, they are no longer linted, and the result says so
     let convert = |args: &[&str]| stdout(&run(&d.0, args, None));
     let out = convert(&["--import-codenarc", ".groovylintrc.json"]);
-    assert!(out.contains("# There are Nextflow files (*.nf) here."), "{out}");
-    d.write("rules.xml", "<ruleset><rule class='org.codenarc.rule.basic.DeadCodeRule'/></ruleset>");
+    assert!(
+        out.contains("# There are Nextflow files (*.nf) here."),
+        "{out}"
+    );
+    d.write(
+        "rules.xml",
+        "<ruleset><rule class='org.codenarc.rule.basic.DeadCodeRule'/></ruleset>",
+    );
     d.write("other/.groovylintrc.json", npm);
     for f in ["rules.xml", "other/.groovylintrc.json"] {
-        assert!(!convert(&["--import-codenarc", f]).contains("Nextflow"), "{f}");
+        assert!(
+            !convert(&["--import-codenarc", f]).contains("Nextflow"),
+            "{f}"
+        );
     }
     // Nextflow's typed syntax isn't Groovy
     d.write(
