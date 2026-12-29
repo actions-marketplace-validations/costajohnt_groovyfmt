@@ -578,9 +578,13 @@ def layout(ps):
     print(f'{sum(total.values()):6} in all: ' + ', '.join(f'{v} {k}' for k, v in total.most_common()))
 
 
+KINDS = 'ngl1', 'gf1', 'gff', 'gfs'
+
+
 def fix(p):
-    """The fixes of each on a copy, and again on the result: DIR/fixed/ngl1, ngl2, gf1, gf2, and gff, which is gf1
-    formatted. Then what npm-groovy-lint reports in ngl1, gf1 and gff."""
+    """The fixes of each on a copy, and again on the result: DIR/fixed/ngl1, ngl2, gf1, gf2, gff, which is gf1
+    formatted, and gfs, which is gf1 formatted with normalize_spacing. Then what npm-groovy-lint reports in ngl1, gf1,
+    gff and gfs."""
     check(p)
     at = lambda k: f'{W}/fixed/{k}/{name(p)}'
     run = f'{W}/run'
@@ -597,7 +601,15 @@ def fix(p):
         r = subprocess.run([*gf_args(p), *args, '.'], cwd=f'{at(b)}/{p[2]}', capture_output=True, text=True, errors='replace')
         if r.returncode > 1:
             print(r.stderr[-500:])
-    for k in 'ngl1', 'gf1', 'gff':
+    copy(at('gf1'), at('gfs'))
+    os.makedirs(at('gfs') + '/.git', exist_ok=True)
+    toml = subprocess.run([A.groovyfmt, '--import-codenarc', config(p)], capture_output=True, text=True, check=True).stdout
+    with open(at('gfs') + '/.groovyfmt.toml', 'w') as o:
+        o.write('normalize_spacing = true\n' + toml)
+    r = subprocess.run([A.groovyfmt, '.'], cwd=f'{at("gfs")}/{p[2]}', capture_output=True, text=True, errors='replace')
+    if r.returncode > 1:
+        print(r.stderr[-500:])
+    for k in KINDS:
         o = out(p, 'after-' + k)
         if os.path.exists(o):
             os.remove(o)
@@ -662,10 +674,10 @@ def version(jar):
 
 
 def fixed(ps):
-    kinds = 'ngl1', 'gf1', 'gff'
+    kinds = KINDS
     rows = []
     n = collections.defaultdict(collections.Counter)
-    files = {k: [] for k in ('before', 'ngl1', 'ngl2', 'gf1', 'gf2', 'gff')}
+    files = {k: [] for k in ('before', 'ngl2', 'gf2', *KINDS)}
     for p in ps:
         for k in files:
             root = where(p) if k == 'before' else os.path.normpath(f'{W}/fixed/{k}/{name(p)}/{p[2]}')
@@ -676,7 +688,7 @@ def fixed(ps):
         want = {x[2] for k in ('before', *kinds) for i, x in enumerate(files[k]) if k == 'before' or text[k][i] != text['before'][i]}
         trees[version(jar)] = parsed(jar, sorted(want))
     for i, (p, f, path) in enumerate(files['before']):
-        for k, again in ('ngl1', 'ngl2'), ('gf1', 'gf2'), ('gff', None):
+        for k, again in ('ngl1', 'ngl2'), ('gf1', 'gf2'), ('gff', None), ('gfs', None):
             if text[k][i] == text['before'][i]:
                 n[k]['unchanged'] += 1
             else:
