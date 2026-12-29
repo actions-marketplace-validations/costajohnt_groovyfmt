@@ -76,6 +76,7 @@
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 - `DeadCode` took time that grew with the square of the nesting: each jump in nested blocks now costs the same however deep it is.
 - Linting a long `else if` chain, or comparisons in deeply nested blocks, takes linear time.
+- A long line with many `#` or `\/`, or with many closures, calls or indexes that open and don't close, is read in time that grows with its length. 64 KB of `a#` on one line took 16 s, and 1 MB of `a{` 7 s; they now take 0.2 s and 0.8 s.
 
 ## 0.33.0 (2026-12-28)
 
