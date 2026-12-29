@@ -5193,6 +5193,97 @@ fn an_option_value_after_an_equals_sign_need_not_be_utf8() {
 
 #[cfg(unix)]
 #[test]
+fn a_baseline_that_is_a_pipe_is_refused_unopened() {
+    let d = Dir::new("baseline-fifo");
+    d.write("A.groovy", "class A { }\n");
+    d.write(".groovyfmt.toml", "baseline = \"b.json\"\n");
+    let made = Command::new("mkfifo").arg(d.0.join("b.json")).status();
+    assert!(made.unwrap().success());
+    // opening it would wait for a writer
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("not a regular file"), "{}", stderr(&o));
+}
+
+#[test]
+fn every_mode_runs_with_a_pattern() {
+    let d = Dir::new("patterns-modes");
+    let src = "class a {\n  def TODO\n}\n";
+    let modes: &[&[&str]] = &[
+        &["A.groovy"],
+        &["--check", "A.groovy"],
+        &["--check", "--diff", "A.groovy"],
+        &["--lines", "1:2", "A.groovy"],
+        &["--stdin"],
+        &["--stdin", "--stdin-filepath", "A.groovy"],
+        &["--syntax", "A.groovy"],
+        &["--stats", "A.groovy"],
+        &["--errors", "A.groovy"],
+        &["--tree", "A.groovy"],
+        &["--suggest-style", "A.groovy"],
+        // these lint
+        &["--lint", "A.groovy"],
+        &["--lint", "--stdin"],
+        &["--lint", "--stdin", "--stdin-filepath", "A.groovy"],
+        &["--lint", "--fix", "A.groovy"],
+        &["--lint", "--fix", "--diff", "A.groovy"],
+        &["--lint", "--baseline", "b.json", "A.groovy"],
+        &["--lint", "--write-baseline=b.json", "A.groovy"],
+        &["--rules"],
+        &["--explain", "IllegalRegex"],
+        &["--import-codenarc", "c.json"],
+    ];
+    for (re, valid) in [("TODO", true), ("(TODO", false)] {
+        let toml = format!(
+            "[lint]\nIllegalRegex = {{ regex = '{re}' }}\nClassName = {{ regex = '{re}' }}\n"
+        );
+        d.write(".groovyfmt.toml", &toml);
+        d.write("b.json", "{\"version\": 1, \"entries\": []}");
+        d.write(
+            "c.json",
+            &format!("{{\"rules\": {{\"IllegalRegex\": {{\"regex\": \"{re}\"}}}}}}"),
+        );
+        let first_lint = modes.iter().position(|m| m[0] == "--lint").unwrap();
+        for (i, args) in modes.iter().enumerate() {
+            d.write("A.groovy", src);
+            let o = run(&d.0, args, Some(src));
+            let e = stderr(&o);
+            assert!(
+                !e.contains("panicked") && o.status.code().is_some(),
+                "{args:?}: {e}"
+            );
+            // `--import-codenarc` leaves it out with a note
+            let refused = !valid && i >= first_lint && args[0] != "--import-codenarc";
+            assert_eq!(e.contains("open group"), refused, "{args:?}: {e}");
+            if args[0] == "--lint" && valid && !args.contains(&"--write-baseline=b.json") {
+                let out = stdout(&o) + &e;
+                assert!(out.contains("IllegalRegex"), "{args:?}: {out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_run_that_only_formats_compiles_no_pattern() {
+    let d = Dir::new("patterns-unused");
+    d.write("A.groovy", "class A { }\n");
+    let one = |i| format!("{{ regex = '(?:a{{90}}){{40}}{i}' }}");
+    let all: Vec<String> = (0..100).map(one).collect();
+    let toml = format!("[lint]\nIllegalRegex = [{}]\n", all.join(", "));
+    d.write(".groovyfmt.toml", &toml);
+    let o = run(&d.0, &["--check", "A.groovy"], None);
+    assert_ne!(o.status.code(), Some(2), "{}", stderr(&o));
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert_eq!(o.status.code(), Some(2));
+    let e = stderr(&o);
+    assert!(
+        e.contains(".groovyfmt.toml: ") && e.contains("more than 8 MB"),
+        "{e}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn config_from_a_pipe() {
     // `--config <(...)`: a FIFO, not a regular file
     let d = Dir::new("config-fifo");

@@ -1403,11 +1403,11 @@ def d = ''
             checks("while (x());;;\nf()\n"),
             ("while (x());\nf()\n".into(), 2, 1)
         );
-        // the last statement of a `case`: one of the run has to stay, which takes a round for
-        // each halving of it, not for each `;`
-        let case = |n| format!("switch (x) {{\ncase 1:\n/*\n*/ {}\n}}\n", ";".repeat(n));
-        let (t, f, n) = checks(&case(64));
-        assert_eq!((t, f), (case(1), 63));
+        // our parser reads `return` and the next line as one statement: one of the run has to
+        // stay, which takes a round for each halving of it, not for each `;`
+        let ret = |n| format!("def f(x) {{\nif (x) return{}\n3\n}}\n", ";".repeat(n));
+        let (t, f, n) = checks(&ret(64));
+        assert_eq!((t, f), (ret(1), 63));
         assert!(n <= 40, "{n} checks");
         for src in [
             "FOO;;;\nbar()\n",
@@ -1419,6 +1419,37 @@ def d = ''
         // a report is still for the last of a run only
         let lines = lint("a();;;\n").unwrap();
         assert_eq!(lines.iter().map(|v| v.col).collect::<Vec<_>>(), [6]);
+    }
+
+    /// Groovy 3+ takes no label right before the `}` of a `switch`
+    #[test]
+    fn the_only_semicolon_of_a_last_label_stays() {
+        let switch = |last: &str| format!("switch (x) {{\ncase 1:\n    a()\n{last}\n}}\n");
+        for last in [
+            "default:;",
+            "default: ;",
+            "case 2: ; // nothing",
+            "default:\n    ;",
+            "default:\n    // b\n    ;",
+            "default: /* c */ ;",
+            // the outer one too
+            "case 2:\n    switch (y) {\n    default: ;\n    }",
+        ] {
+            assert_eq!(fixed(&switch(last)), Fix::Nothing, "{last}");
+            assert_eq!(lint(&switch(last)).unwrap(), [], "{last}");
+        }
+        for (last, want) in [
+            ("default: ;;", "default: ;"),
+            ("default: b();", "default: b()"),
+            ("case 2: ;\ndefault: b()", "case 2: \ndefault: b()"),
+            ("default: ; b();", "default: ; b()"),
+            ("case 2 -> b();", "case 2 -> b()"),
+        ] {
+            let Fix::Fixed(t, _) = fixed(&switch(last)) else {
+                panic!("{last}")
+            };
+            assert_eq!(t, switch(want), "{last}");
+        }
     }
 
     #[test]

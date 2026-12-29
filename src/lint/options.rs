@@ -55,7 +55,7 @@ enum Value {
     Int(i64),
     Bool(bool),
     Names(Names),
-    Regex(Box<Pattern>),
+    Regex(Pattern),
     Text(String),
     /// As written, and the bits of each set (`generic::MODIFIERS`).
     Modifiers(String, Vec<u8>),
@@ -213,6 +213,14 @@ impl Value {
         }
     }
 
+    /// Compiles a pattern (`Pattern::check`).
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Value::Regex(p) => p.check().map_err(|e| format!(": {e}")),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether it is a pattern or a list of names.
     fn asks(&self) -> bool {
         matches!(self, Value::Names(_) | Value::Regex(_))
@@ -272,13 +280,13 @@ impl Preset {
                 return Err(" must be a string of names separated by commas".into());
             }
             (Preset::Regex(_), String(t)) => {
-                Value::Regex(Box::new(Pattern::new(t).map_err(|e| format!(": {e}"))?))
+                Value::Regex(Pattern::new(t).map_err(|e| format!(": {e}"))?)
             }
             (Preset::Regex(_), _) => {
                 return Err(" must be a string that holds a regular expression".into());
             }
             (Preset::Regexes(_), String(t)) => {
-                Value::Regex(Box::new(Pattern::any(t).map_err(|e| format!(": {e}"))?))
+                Value::Regex(Pattern::any(t).map_err(|e| format!(": {e}"))?)
             }
             (Preset::Regexes(_), _) => {
                 return Err(" must be a string of regular expressions separated by commas".into());
@@ -346,8 +354,13 @@ pub fn from_codenarc(rule: &str, name: &str, value: &str) -> Result<toml::Value,
         _ => Some(toml::Value::String(value.into())),
     };
     let to = to.unwrap_or_else(|| toml::Value::String(value.into()));
-    match o.default.read(&to) {
-        Ok(_) => Ok(to),
+    let read = o.default.read(&to).and_then(|v| match v.check() {
+        // that is for the config as a whole
+        Err(_) if pattern::over() => Ok(()),
+        checked => checked,
+    });
+    match read {
+        Ok(()) => Ok(to),
         Err(e) => Err(e.trim_start_matches([':', ' ']).to_string()),
     }
 }
@@ -406,6 +419,7 @@ impl Options {
             ));
         };
         let value = o.default.read(to);
+        let value = value.and_then(|v| v.check().map(|()| v));
         let value = value.map_err(|e| format!("`lint.{}.{name}`{e}", rule.name))?;
         let all = self.set.entry(rule.name).or_default();
         // as in CodeNarc, an empty setting of an option without a default is none

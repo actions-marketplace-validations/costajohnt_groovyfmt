@@ -11,13 +11,26 @@ use regex_lite::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
-/// A regular expression from an option, as written and compiled.
+/// A regular expression from an option. All with the same text are one, which is compiled once.
 #[derive(Clone, Debug)]
-pub struct Pattern {
+pub struct Pattern(Arc<Shared>);
+
+#[derive(Debug)]
+struct Shared {
     text: String,
+    /// The regular expression, where `text` is a list of them (`Pattern::any`).
+    java: Option<String>,
     number: usize,
+    reach: Reach,
+    /// Made when it is first needed, or by `Pattern::check`.
+    made: OnceLock<Made>,
+}
+
+#[derive(Debug)]
+struct Compiled {
     /// Matches a whole name, as Groovy's `==~`.
     whole: Regex,
     /// Finds a match in a text, as Groovy's `=~`.
@@ -25,8 +38,73 @@ pub struct Pattern {
     /// The most work each character of a text can take to look for a match in: about the states
     /// of the compiled pattern, each of which can be alive at each character.
     work: usize,
-    reach: Reach,
     longest: Option<Longest>,
+}
+
+/// A pattern that was compiled, or why it can't be.
+#[derive(Debug)]
+struct Made {
+    compiled: Result<Compiled, String>,
+    /// The memory it takes, and where that is counted. One that can't be compiled counts as
+    /// the largest that can, for the time it took to find out.
+    size: usize,
+    counted: Arc<AtomicUsize>,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.counted.fetch_sub(self.size, Ordering::Relaxed);
+    }
+}
+
+/// Set by a run that doesn't lint, which needs no pattern: `Pattern::check` then does nothing.
+pub static UNUSED: AtomicBool = AtomicBool::new(false);
+
+/// The most memory all compiled patterns may take together, in bytes. That is room for 300 of
+/// the largest in public configurations, and bounds the time it takes to compile them too.
+pub const MOST_MEMORY: usize = 8 << 20;
+
+/// The patterns in use on this thread, which loads all configs of a run.
+#[derive(Default)]
+struct Pool {
+    /// By whether it is a list, and the text.
+    known: HashMap<(bool, String), Weak<Shared>>,
+    size: Arc<AtomicUsize>,
+    /// While a `Hold` lives, all that were asked for.
+    held: Option<Vec<Pattern>>,
+}
+
+thread_local! {
+    static POOL: RefCell<Pool> = RefCell::default();
+}
+
+/// Whether the patterns in use take more than `MOST_MEMORY`.
+pub fn over() -> bool {
+    POOL.with_borrow(|p| p.size.load(Ordering::Relaxed) > MOST_MEMORY)
+}
+
+/// The error for a config where `over` is true.
+pub fn too_much() -> String {
+    format!(
+        "with its regular expressions, those of the configurations in use take more than {} MB of memory, the most allowed",
+        MOST_MEMORY >> 20
+    )
+}
+
+/// While it lives, patterns stay compiled that nothing else uses: a configuration that is
+/// converted has each one read twice.
+pub struct Hold(Option<Vec<Pattern>>);
+
+pub fn hold() -> Hold {
+    Hold(POOL.with_borrow_mut(|p| p.held.replace(Vec::new())))
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        // dropped after the borrow ends
+        let _held = POOL.with_borrow_mut(|p| std::mem::replace(&mut p.held, before));
+    }
 }
 
 /// How far on in a text a match can go.
@@ -246,12 +324,13 @@ pub struct Counted<'o> {
 impl Counted<'_> {
     fn ask(&self, s: &str, whole: bool) -> bool {
         let p = self.pattern;
+        let number = p.0.number;
         let answer = || if whole { p.matches(s) } else { p.finds(s) };
-        ask(self.rule, p.number, whole, s, p.work(s.len()), answer).unwrap_or(true)
+        ask(self.rule, number, whole, s, p.work(s.len()), answer).unwrap_or(true)
     }
 
     pub fn text(&self) -> &str {
-        &self.pattern.text
+        self.pattern.text()
     }
 
     /// `Pattern::matches`.
@@ -267,7 +346,7 @@ impl Counted<'_> {
 
 impl PartialEq for Pattern {
     fn eq(&self, other: &Pattern) -> bool {
-        self.text == other.text
+        self.text() == other.text()
     }
 }
 
@@ -281,11 +360,33 @@ const STATE: usize = 32;
 /// The longest pattern taken: real ones have at most a few hundred bytes.
 const MAX_PATTERN: usize = 10_000;
 
-impl Pattern {
-    pub fn new(java: &str) -> Result<Pattern, String> {
-        if java.len() > MAX_PATTERN {
-            return Err(format!("longer than {MAX_PATTERN} bytes"));
+/// The patterns in a list of them.
+fn items(list: &str) -> Vec<&str> {
+    let (mut all, mut start, mut depth) = (Vec::new(), 0, 0usize);
+    let mut escaped = false;
+    for (i, c) in list.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
         }
+        match c {
+            '\\' => escaped = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                all.push(list[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    all.push(list[start..].trim());
+    all.retain(|p| !p.is_empty());
+    all
+}
+
+impl Compiled {
+    /// The pattern `java`, and the memory it takes.
+    fn new(java: &str) -> Result<(Compiled, usize), String> {
         let re = translate(java)?;
         // in both, `.` leaves out `\r` too, and `(?m)$` matches before `\r\n`
         let within = |re: &str, size| RegexBuilder::new(re).crlf(true).size_limit(size).build();
@@ -312,103 +413,168 @@ impl Pattern {
         let whole = build(&format!(r"\A(?:{re})\z"))
             .or_else(|_| build(&format!("\\A(?:{re}\n)\\z")))
             .map_err(|e| e.to_string())?;
-        let reach = reach(java);
-        Ok(Pattern {
-            text: java.to_string(),
-            number: number(),
+        let longest = (reach(java) != Reach::Line)
+            .then(|| Longest::new(&re))
+            .flatten();
+        let runs = longest.as_ref().map_or(0, |l| l.work * STATE);
+        let compiled = Compiled {
             whole,
             part,
             work,
-            reach,
-            longest: (reach != Reach::Line).then(|| Longest::new(&re)).flatten(),
+            longest,
+        };
+        Ok((compiled, 2 * limit + runs))
+    }
+}
+
+impl Pattern {
+    /// The pattern `java`. What can be wrong with it is an error here or in `check`.
+    pub fn new(java: &str) -> Result<Pattern, String> {
+        Pattern::shared(java, false, || {
+            translate(java)?;
+            Ok(None)
         })
+    }
+
+    /// The one with this `text` that is in use, or a new one of what `read` makes of it.
+    fn shared(
+        text: &str,
+        list: bool,
+        read: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Pattern, String> {
+        if text.len() > MAX_PATTERN {
+            return Err(format!("longer than {MAX_PATTERN} bytes"));
+        }
+        let key = (list, text.to_string());
+        let known = POOL.with_borrow(|p| p.known.get(&key).and_then(Weak::upgrade));
+        let pattern = match known {
+            Some(p) => Pattern(p),
+            None => {
+                let java = read()?;
+                let p = Arc::new(Shared {
+                    text: text.to_string(),
+                    number: number(),
+                    reach: reach(java.as_deref().unwrap_or(text)),
+                    java,
+                    made: OnceLock::new(),
+                });
+                POOL.with_borrow_mut(|pool| {
+                    if pool.known.len() >= 64 && pool.known.len().is_power_of_two() {
+                        pool.known.retain(|_, p| p.strong_count() > 0);
+                    }
+                    pool.known.insert(key, Arc::downgrade(&p));
+                });
+                Pattern(p)
+            }
+        };
+        POOL.with_borrow_mut(|p| p.held.iter_mut().for_each(|h| h.push(pattern.clone())));
+        Ok(pattern)
+    }
+
+    fn made(&self) -> &Result<Compiled, String> {
+        let p = &*self.0;
+        let compile = || {
+            // `a)|(b` is only right as a part of something else
+            for one in p.java.iter().flat_map(|_| items(&p.text)) {
+                translate(one)
+                    .and_then(|re| {
+                        let re = RegexBuilder::new(&re).size_limit(MAX_SIZE).build();
+                        re.map_err(|e| e.to_string())
+                    })
+                    .map_err(|e| format!("{}: {e}", super::quoted(one)))?;
+            }
+            Compiled::new(p.java.as_deref().unwrap_or(&p.text))
+        };
+        let made = p.made.get_or_init(|| {
+            let (compiled, size) = match compile() {
+                Ok((c, size)) => (Ok(c), size),
+                Err(e) => (Err(e), 2 * MAX_SIZE),
+            };
+            let counted = POOL.with_borrow(|p| p.size.clone());
+            counted.fetch_add(size, Ordering::Relaxed);
+            Made {
+                compiled,
+                size,
+                counted,
+            }
+        });
+        &made.compiled
+    }
+
+    /// Compiles it: an error is what is wrong with it, or `too_much`. A config is checked when
+    /// it is loaded, before anything is matched.
+    pub fn check(&self) -> Result<(), String> {
+        if UNUSED.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if !over() {
+            self.made().as_ref().map_err(String::clone)?;
+        }
+        if over() { Err(too_much()) } else { Ok(()) }
+    }
+
+    /// It is compiled here if it wasn't checked. One that can't be, which `check` would have
+    /// said, matches nothing.
+    fn compiled(&self) -> Option<&Compiled> {
+        let made = self.made().as_ref();
+        debug_assert!(made.is_ok(), "{} was not checked", self.text());
+        made.ok()
     }
 
     /// Any one of several, separated by commas: `check.*,verify[A-Z]{1,2}`. A comma in brackets
     /// or after a `\` belongs to the pattern it is in.
     pub fn any(list: &str) -> Result<Pattern, String> {
-        let (mut all, mut start, mut depth) = (Vec::new(), 0, 0usize);
-        let mut escaped = false;
-        for (i, c) in list.char_indices() {
-            if std::mem::take(&mut escaped) {
-                continue;
+        Pattern::shared(list, true, || {
+            for p in items(list) {
+                translate(p).map_err(|e| format!("{}: {e}", super::quoted(p)))?;
             }
-            match c {
-                '\\' => escaped = true,
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    all.push(list[start..i].trim());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        all.push(list[start..].trim());
-        all.retain(|p| !p.is_empty());
-        if list.len() > MAX_PATTERN {
-            return Err(format!("longer than {MAX_PATTERN} bytes"));
-        }
-        // `a)|(b` is only right as a part of something else
-        for p in &all {
-            translate(p)
-                .and_then(|re| {
-                    RegexBuilder::new(&re)
-                        .size_limit(MAX_SIZE)
-                        .build()
-                        .map_err(|e| e.to_string())
-                })
-                .map_err(|e| format!("{}: {e}", super::quoted(p)))?;
-        }
-        let any: Vec<String> = all.iter().map(|p| format!("(?:{p})")).collect();
-        let text = list.to_string();
-        Ok(Pattern {
-            text,
-            ..Pattern::new(&any.join("|"))?
+            let any: Vec<String> = items(list).iter().map(|p| format!("(?:{p})")).collect();
+            Ok(Some(any.join("|")))
         })
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        &self.0.text
     }
 
     /// `matches` for an option of `rule`; `None` where that is too much work.
     pub fn ask(&self, rule: &'static str, s: &str) -> Option<bool> {
-        ask(rule, self.number, true, s, self.work(s.len()), || {
+        ask(rule, self.0.number, true, s, self.work(s.len()), || {
             self.matches(s)
         })
     }
 
     /// Whether the whole of `s` matches: Groovy's `s ==~ pattern`.
     pub fn matches(&self, s: &str) -> bool {
-        self.whole.is_match(s)
+        self.compiled().is_some_and(|c| c.whole.is_match(s))
     }
 
     /// Whether some part of `s` matches: Groovy's `s =~ pattern`.
     pub fn finds(&self, s: &str) -> bool {
-        self.part.is_match(s)
+        self.compiled().is_some_and(|c| c.part.is_match(s))
     }
 
     /// The first part of `s` from byte `from` on that matches. Finding it can take reading all
     /// of the rest of `s`.
     pub fn find_at(&self, s: &str, from: usize) -> Option<std::ops::Range<usize>> {
-        self.part.find_at(s, from).map(|m| m.range())
+        self.compiled()?.part.find_at(s, from).map(|m| m.range())
     }
 
     /// The most work a search of `chars` characters can take (`spend`).
     pub fn work(&self, chars: usize) -> usize {
-        self.work.saturating_mul(chars.saturating_add(1))
+        let work = self.compiled().map_or(0, |c| c.work);
+        work.saturating_mul(chars.saturating_add(1))
     }
 
     pub fn reach(&self) -> Reach {
-        self.reach
+        self.0.reach
     }
 
     /// How long a match in `src` can be at most, as far as this can tell without looking for
     /// one, and as far as `spend` allows.
     pub fn longest(&self, src: &str) -> usize {
-        self.longest
-            .as_ref()
+        self.compiled()
+            .and_then(|c| c.longest.as_ref())
             .and_then(|l| {
                 let work = l.work.saturating_mul(src.len() + 1);
                 (l.runs.is_empty() || spend(work)).then(|| l.of(src))
@@ -883,6 +1049,13 @@ pub mod tests {
         }
     }
 
+    /// The pattern `java`, compiled, whatever the others in use take.
+    fn compiled(java: &str) -> Result<Pattern, String> {
+        let p = Pattern::new(java)?;
+        p.made().as_ref().map_err(String::clone)?;
+        Ok(p)
+    }
+
     /// Patterns made of small parts, the same ones each time. Those that aren't supported
     /// are left out.
     pub fn made(count: usize) -> Vec<Pattern> {
@@ -940,7 +1113,7 @@ pub mod tests {
             if below(3) == 0 {
                 re += "|a";
             }
-            all.extend(Pattern::new(&re));
+            all.extend(compiled(&re));
         }
         all
     }
@@ -1103,12 +1276,12 @@ pub mod tests {
             ("a\\", "escapes nothing"),
             ("a{2", "a `{` without its `}`"),
         ] {
-            let e = Pattern::new(re).expect_err(re);
+            let e = compiled(re).expect_err(re);
             assert!(e.contains(why), "{re}: {e}");
         }
         assert!(Pattern::new(&"a".repeat(MAX_PATTERN + 1)).is_err());
         // a pattern that would need gigabytes is refused, not built
-        assert!(Pattern::new("((a{1000}){1000}){1000}").is_err());
+        assert!(compiled("((a{1000}){1000}){1000}").is_err());
     }
 
     #[test]

@@ -27,8 +27,11 @@ const MAX_XML_DEPTH: usize = 8;
 const MAX_REFS: usize = 8;
 /// For a whole import: ruleset references followed, distinct files read and bytes read.
 /// Each file is read and interpreted once (`Import::cache`), and every rule list holds each
-/// rule at most once per state and severity, so a reference repeated or fanned out costs little.
-const MAX_REF_COUNT: usize = 100_000;
+/// rule at most once per state and severity. A reference copies the rules it names, which counts
+/// as so many bytes more.
+const MAX_REF_COUNT: usize = 10_000;
+/// The longest path a reference may have, in bytes. No system opens a longer one.
+const MAX_PATH: usize = 4_096;
 const MAX_FILES: usize = 256;
 const MAX_TOTAL_BYTES: u64 = 16 << 20;
 const NAMESPACE: &str = "http://codenarc.org/ruleset/1.0";
@@ -147,6 +150,15 @@ struct Inst {
 }
 
 impl Inst {
+    /// About the memory it takes.
+    fn size(&self) -> u64 {
+        let text = |v: &Val| match v {
+            Val::Lit(s) | Val::Code(s) => s.len(),
+        };
+        let props = self.props.iter().map(|(p, v)| 64 + p.len() + text(v));
+        (128 + self.name.len() + self.why.len() + props.sum::<usize>()) as u64
+    }
+
     fn new(name: &str, on: bool, severity: Option<Severity>, why: String) -> Inst {
         Inst {
             name: name.into(),
@@ -241,6 +253,10 @@ pub struct Import {
     cache: HashMap<PathBuf, Vec<Inst>>,
     refs: usize,
     bytes: u64,
+    /// The size of the rules that references copied, and of `looked`.
+    copied: u64,
+    /// Each file asked for, read or not there, and how it was then (`crate::lint::stamp`).
+    pub(crate) looked: HashMap<PathBuf, Option<crate::lint::Stamp>>,
     /// A whole-import limit was reached; the import fails with this.
     fatal: Option<String>,
 }
@@ -306,6 +322,8 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
         cache: HashMap::new(),
         refs: 0,
         bytes: 0,
+        copied: 0,
+        looked: HashMap::new(),
         fatal: None,
     };
     // rulesets first: codenarc.properties adjusts the rules they define, as in CodeNarc
@@ -506,6 +524,22 @@ impl Import {
         if self.fatal.is_some() {
             return None;
         }
+        let rules = self.referenced(path, from, line)?;
+        self.copied += rules.iter().map(Inst::size).sum::<u64>();
+        (!self.copies_too_much()).then_some(rules)
+    }
+
+    fn copies_too_much(&mut self) -> bool {
+        let over = self.copied > MAX_TOTAL_BYTES;
+        if over {
+            self.fatal = Some(format!(
+                "its ruleset references, with the rules they copy, take more than {MAX_TOTAL_BYTES} bytes"
+            ));
+        }
+        over
+    }
+
+    fn referenced(&mut self, path: &str, from: &Path, line: usize) -> Option<Vec<Inst>> {
         self.refs += 1;
         if self.refs > MAX_REF_COUNT {
             self.fatal = Some(format!(
@@ -551,13 +585,29 @@ impl Import {
             self.lose(from, line, format!("{path}: not read, an absolute path"));
             return None;
         }
+        if rel.len() > MAX_PATH {
+            self.lose(
+                from,
+                line,
+                format!("not read, a path of over {MAX_PATH} bytes"),
+            );
+            return None;
+        }
         // relative to the referencing file's directory, or to a directory above it (CodeNarc
         // reads `file:` paths from where the build runs), but only ever inside the input's
-        // own directory
+        // own directory. Each place looked in counts.
         let mut outside = false;
         let here = self.reading.last().cloned().unwrap_or_default();
         for d in here.ancestors().skip(1) {
-            let Ok(real) = std::fs::canonicalize(d.join(rel)) else {
+            let at = d.join(rel);
+            self.copied += 128 + at.as_os_str().len() as u64;
+            // before the read, so a change after it is seen
+            let seen = self.looked.entry(at.clone());
+            seen.or_insert_with(|| crate::lint::stamp(&at));
+            if self.copies_too_much() {
+                return None;
+            }
+            let Ok(real) = std::fs::canonicalize(&at) else {
                 continue;
             };
             if !real.is_file() {
@@ -2620,7 +2670,7 @@ mod tests {
             "one.groovy",
             "ruleset {\n    ruleset('rulesets/basic.xml')\n}\n",
         );
-        let many = "    ruleset('one.groovy')\n".repeat(10_000);
+        let many = "    ruleset('one.groovy')\n".repeat(1_000);
         let f = d.write("many.groovy", &format!("ruleset {{\n{many}}}\n"));
         let im = import(&[f]).unwrap();
         assert_eq!(im.cache.len(), 2);
@@ -2628,7 +2678,7 @@ mod tests {
         assert!(im.insts.len() <= 2 * RULES.len());
         assert!(im.states()["DeadCode"]);
         // each with a setting of its own: a bounded number is kept
-        let own: String = (0..5_000)
+        let own: String = (0..500)
             .map(|k| format!("    ruleset('one.groovy') {{ DeadCode {{ x = {k} }} }}\n"))
             .collect();
         let f = d.write("own.groovy", &format!("ruleset {{\n{own}}}\n"));
@@ -2683,6 +2733,44 @@ mod tests {
         let f = d.write("cap/top.groovy", &format!("ruleset {{\n{refs}}}\n"));
         let e = import(&[f]).err().unwrap();
         assert!(e.contains(&format!("more than {MAX_FILES} files")), "{e}");
+        // a reference counts what it copies: a file of 0.9 MB, 2,000 times
+        let long = "x".repeat(15_000);
+        let rule = format!(
+            "<rule class=\"org.codenarc.rule.size.LineLengthRule\"><property name=\"ignoreLineRegex\" value=\"{long}N\"/></rule>"
+        );
+        let rules: String = (0..60).map(|k| rule.replace('N', &k.to_string())).collect();
+        let xml = |inside: &str| format!("<ruleset xmlns=\"{NAMESPACE}\">{inside}</ruleset>");
+        d.write("big.xml", &xml(&rules));
+        let refs = "<ruleset-ref path=\"big.xml\"/>";
+        let few = d.write("few.xml", &xml(&refs.repeat(10)));
+        assert!(import(&[few]).is_ok());
+        let many = d.write("many.xml", &xml(&refs.repeat(2_000)));
+        let e = import(&[many]).err().unwrap();
+        assert!(e.contains("with the rules they copy, take more"), "{e}");
+        // so does each place it is looked for in
+        let long = "y".repeat(1_500);
+        let refs = |n: usize| -> String {
+            (0..n)
+                .map(|k| format!("<ruleset-ref path=\"{long}{k}.xml\"/>"))
+                .collect()
+        };
+        d.write("1/2/3/far.xml", &xml(&refs(100)));
+        let top = d.write("top.xml", &xml("<ruleset-ref path=\"1/2/3/far.xml\"/>"));
+        let im = import(std::slice::from_ref(&top)).unwrap();
+        assert!(im.looked.len() > 4 * 100);
+        let size: usize = im.looked.keys().map(|p| p.as_os_str().len()).sum();
+        assert!(im.copied > size as u64);
+        for k in 0..5 {
+            let refs = refs(600).replace("yyy", &format!("y{k}y"));
+            d.write(&format!("1/2/3/{k}.xml"), &xml(&refs));
+        }
+        let all = (0..5).map(|k| format!("<ruleset-ref path=\"1/2/3/{k}.xml\"/>"));
+        d.write("top.xml", &xml(&all.collect::<String>()));
+        let e = import(&[top]).err().unwrap();
+        assert!(e.contains("with the rules they copy, take more"), "{e}");
+        let far = format!("<ruleset-ref path=\"{}\"/>", "z".repeat(MAX_PATH + 1));
+        let im = import(&[d.write("path.xml", &xml(&far))]).unwrap();
+        assert!(im.looked.is_empty() && im.toml().contains("a path of over 4096 bytes"));
     }
 
     #[test]
