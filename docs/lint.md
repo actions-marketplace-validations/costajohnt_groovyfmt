@@ -267,7 +267,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | ClassNameSameAsFilename | off | a file whose only top-level code is one class, interface, enum, trait or annotation type, named other than the file less its `.groovy` (a naming convention); a file with any other top-level code is a script and isn't checked |
 | Groovy24EmptyElement | on | an empty argument, list element or map entry, `foo(a,,b)`, `[a, , b]`, `[a: 1,, b: 2]`: Groovy 2.4 (Hubitat, SmartThings) drops it, and Groovy 3 and later reject the file. It is on by default because the extra comma never does anything, so removing it is safe on every version. The formatter keeps it as written. Fixable |
 
-A block holding only a comment doesn't count as empty.
+A block holding only a comment doesn't count as empty. CodeNarc reports one for EmptyIfStatement, EmptyElseBlock, EmptyTryBlock and EmptyCatchBlock.
 
 ### Imports
 
@@ -333,6 +333,7 @@ A name counts as used wherever it appears outside comments, as a name or as a wo
 
 - A member reached through a computed name (`this."groupBy_${kind}"` or `"parse_$kind"()`) counts as used when its name starts with the literal part.
 - `getProperty(name)`, `invokeMethod(name, args)` or `this[name]` with a computed name count as a use of every private member, as does any mention of `metaClass`.
+- A declaration that ends a closure, or a method that returns a value, isn't reported: its value is what is returned.
 - A declaration the grammar misreads, `final ClassNode name` without a value (read as a variable named `ClassNode`), is left alone.
 
 #### Private members used from other files

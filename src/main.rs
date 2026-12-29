@@ -598,6 +598,12 @@ fn main() {
                 Mode::Tree => tree(&files),
                 _ => fmt(&files, &links, &cfgs, &a),
             };
+            // once, however many configurations there are
+            if matches!(a.mode, Mode::Lint)
+                && let Some(l) = files.iter().find_map(|f| cfgs[f].layout.as_ref())
+            {
+                eprintln!("groovyfmt: {l}");
+            }
             let lints = matches!(a.mode, Mode::Lint | Mode::LintStats);
             if lints || matches!(a.mode, Mode::Write | Mode::Check) {
                 notices(files.iter().map(|f| &*cfgs[f]), lints);

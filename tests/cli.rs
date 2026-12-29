@@ -4383,6 +4383,46 @@ const NPM: &str = r#"{ // as npm-groovy-lint has it
   }
 }"#;
 
+/// `--lint` says once that it leaves the rules on layout to the formatter.
+#[test]
+fn lint_names_the_layout_rules_it_leaves_out() {
+    let d = Dir::new("npm-layout");
+    let line = "groovyfmt: .groovylintrc.json turns on Indentation and TrailingWhitespace. --lint doesn't report layout; `groovyfmt --check` fails on files that aren't formatted\n";
+    let rules = |r: &str| format!("{{\"rules\": {{{r}}}}}");
+    let both = rules("\"Indentation\": \"warning\", \"formatting.TrailingWhitespace\": \"info\"");
+    d.write(".groovylintrc.json", &both);
+    d.write("sub/.groovylintrc.json", &both);
+    d.write("A.groovy", "f()\n");
+    d.write("sub/B.groovy", "f()\n");
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!((stdout(&o).as_str(), stderr(&o).as_str()), ("", line));
+    assert_eq!(o.status.code(), Some(0));
+    let o = run(&d.0, &["--lint", "--output-format", "json"], None);
+    assert!(!stdout(&o).contains("layout") && stderr(&o) == line);
+    // not where the formatter runs, for a buffer, or in the list of rules
+    for (args, input) in [
+        (&["--check"][..], None),
+        (&["--lint", "--stdin"], Some("f()\n")),
+        (&["--rules"], None),
+    ] {
+        let o = run(&d.0, args, input);
+        assert!(!stderr(&o).contains("layout"), "{args:?}: {}", stderr(&o));
+    }
+    // one that is off, or takes a setting, isn't named
+    d.write(
+        ".groovylintrc.json",
+        &rules(
+            "\"Indentation\": \"off\", \"SpaceAfterComma\": \"info\", \"UnusedImport\": \"info\"",
+        ),
+    );
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert!(!stderr(&o).contains("layout"), "{}", stderr(&o));
+    // nor with a config of groovyfmt's own
+    d.write(".groovylintrc.json", &both);
+    d.write(".groovyfmt.toml", "");
+    assert_eq!(stderr(&run(&d.0, &["--lint", "."], None)), "");
+}
+
 #[test]
 fn npm_groovy_lints_configuration_is_read() {
     let d = Dir::new("npm-config");
