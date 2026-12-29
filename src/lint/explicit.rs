@@ -6,7 +6,7 @@
 
 use super::ast::{operator, unparen};
 use super::options::{Opt, Preset, RuleOptions};
-use super::shorter::is_whole;
+use super::shorter::{MOST_CODE, is_whole};
 use super::simplify::moved;
 use super::themes::{Cx, arguments, called, type_name};
 use super::unnecessary::next_statement;
@@ -480,13 +480,25 @@ fn from_the_left(op: &str) -> bool {
     op != "**"
 }
 
+/// Whether the fix of the call around `n`, of the same method, takes in `n`: `n.plus(c)`.
+/// Each call of a long chain would otherwise go through all of those before it.
+fn is_in_chain<'t>(cx: &Cx<'t, '_>, n: Node<'t>, op: &str) -> bool {
+    let around = cx
+        .parent(n)
+        .filter(|p| p.child_by_field_name("object") == Some(n))
+        .and_then(|p| cx.parent(p))
+        .filter(|c| c.byte_range().len() <= MOST_CODE);
+    around.is_some_and(|c| operation(cx, c).is_some_and(|o| o.op == op && o.on == n))
+}
+
 /// `on op a`, where `on` can be calls of the same method: `a.plus(b).plus(c)` is `a + b + c`.
-fn operands<'t>(cx: &Cx<'t, '_>, call: &Operation<'t>) -> String {
+fn operands<'t>(cx: &Cx<'t, '_>, n: Node<'t>, call: &Operation<'t>) -> String {
     let src = cx.src;
     let op = call.op;
     let mut on = call.on;
     let mut args = vec![call.args[0]];
-    while from_the_left(op)
+    let outer = from_the_left(op) && !is_in_chain(cx, n, op);
+    while outer
         && let Some(o) = operation(cx, on)
         && o.op == op
         && o.on.kind() != "closure"
@@ -575,7 +587,7 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
                     text(args[1], src)
                 ),
                 _ => {
-                    let whole = operands(cx, &call);
+                    let whole = operands(cx, n, &call);
                     if bare { whole } else { format!("({whole})") }
                 }
             })
@@ -844,6 +856,10 @@ mod tests {
             std::hint::black_box(walk(&format!("x = a{}\n", ".plus(b).c".repeat(n))));
         };
         crate::scaling::assert_scales_up_to("a chain of calls", chain, 50, 800, 4, 8);
+        let same = |n: usize| {
+            std::hint::black_box(walk(&format!("x = a{}\n", ".plus(b)".repeat(n))));
+        };
+        crate::scaling::assert_scales_up_to("a chain of one operator", same, 50, 400, 4, 8);
         let line = |n: usize| {
             let one = "a.putAt(b, c.getAt(0)); d.leftShift(new ArrayList()); ";
             std::hint::black_box(walk(&format!("{}\n", one.repeat(n))));
