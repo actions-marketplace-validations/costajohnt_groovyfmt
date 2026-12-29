@@ -14,7 +14,7 @@ use super::ast::{annotations, has_modifier, is_comment, params, unparen};
 use super::generic::references;
 use super::options::{Opt, Preset, RuleOptions};
 use super::style::{
-    PUBLIC, is_anonymous, is_method, lambda_parameters, parameter_name, visibility,
+    PUBLIC, is_anonymous, lambda_parameters, parameter_name, visibility,
 };
 use super::themes::{
     Cx, On, arguments, block_statements, called, closure_parameters, is_static, is_type, members,
@@ -319,8 +319,11 @@ const ORDER: On = On::of(&["PublicMethodsBeforeNonPublicMethods"]);
 
 /// What the rules know about the file, and what the walk is in.
 struct State<'t> {
-    /// The packages of which the file imports every class.
-    stars: Vec<String>,
+    /// Whether the file imports every class of `java.sql`, of `java.security`, or of a package
+    /// such as `javax.inject`.
+    all_of_sql: bool,
+    all_of_security: bool,
+    all_of_inject: bool,
     types: OnceCell<Types<'t>>,
     /// The closures around the node: where each ends, and the parameter of the innermost one
     /// that `collect` calls, unless a closure in that has a parameter of the same name.
@@ -333,23 +336,31 @@ struct State<'t> {
     thrown: HashMap<&'t str, Vec<usize>>,
 }
 
+const SECURITY: &str = "java.security";
 const NEW_DEATH: &str = "new ThreadDeath";
 
 /// Every rule here, on a file.
 pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
-    let stars = cx
-        .all()
-        .filter(|n| n.kind() == "import_declaration")
-        .filter(|n| import_has(*n, ".*") && !import_has(*n, "static"))
-        .map(|n| import_name(n, cx.src).0);
     let mut s = State {
-        stars: stars.collect(),
+        all_of_sql: false,
+        all_of_security: false,
+        all_of_inject: false,
         types: OnceCell::new(),
         closures: Vec::new(),
         collected: HashSet::new(),
         deaths: Vec::new(),
         thrown: HashMap::new(),
     };
+    let stars = cx
+        .all()
+        .filter(|n| n.kind() == "import_declaration")
+        .filter(|n| import_has(*n, ".*") && !import_has(*n, "static"));
+    for n in stars {
+        let package = import_name(n, cx.src).0;
+        s.all_of_sql |= package == "java.sql";
+        s.all_of_security |= package == SECURITY;
+        s.all_of_inject |= package.ends_with("inject");
+    }
     methods(cx, &s, None, &block_statements(cx.root()), v);
     crate::preorder(cx.root(), |n| {
         while s.closures.pop_if(|c| c.0 <= n.start_byte()).is_some() {}
@@ -521,7 +532,7 @@ fn declared<'t>(cx: &Cx, n: Node<'t>, v: &mut Vec<Violation>) {
 /// Whether `t` is `java.util.Date`: not where the file imports all of `java.sql`, whose own
 /// comes first.
 fn is_date(cx: &Cx, s: &State, t: &str) -> bool {
-    cx.is_jdk(t, "java.util", "Date") && !(t == "Date" && s.stars.iter().any(|p| p == "java.sql"))
+    cx.is_jdk(t, "java.util", "Date") && !(t == "Date" && s.all_of_sql)
 }
 
 fn date(n: Node) -> Violation {
@@ -671,8 +682,9 @@ fn class<'t>(cx: &Cx<'t, '_>, s: &State<'t>, n: Node<'t>, v: &mut Vec<Violation>
     }
     methods(cx, s, Some(n), &all, v);
     let fields = fields(src, n, &all);
+    let final_name = is_final(n).then(|| name_of(src, n));
     for f in &fields {
-        field(cx, n, f, is_final(n), v);
+        field(cx, final_name, f, v);
     }
     if n.kind() == "class_declaration" {
         if has_modifier(n, "abstract") {
@@ -734,10 +746,11 @@ fn fields<'t>(src: &'t str, class: Node<'t>, all: &[Node<'t>]) -> Vec<Field<'t>>
     out
 }
 
-fn field(cx: &Cx, class: Node, f: &Field, is_final: bool, v: &mut Vec<Violation>) {
+/// The rules on a field, of the class `final_name` if that is final.
+fn field(cx: &Cx, final_name: Option<&str>, f: &Field, v: &mut Vec<Violation>) {
     let name = quoted(f.name);
-    if is_final && f.is_protected {
-        v.push(protected(class, f.id, "field", f.name, cx.src));
+    if let Some(class) = final_name.filter(|_| f.is_protected) {
+        v.push(protected(class, f.id, "field", f.name));
     }
     if cx.is_jdk(f.of_type, "java.util", "Optional") {
         v.push(at(
@@ -766,8 +779,8 @@ fn field(cx: &Cx, class: Node, f: &Field, is_final: bool, v: &mut Vec<Violation>
     }
 }
 
-fn protected(class: Node, id: Node, what: &str, name: &str, src: &str) -> Violation {
-    let (name, class) = (quoted(name), name_of(src, class));
+fn protected(class: &str, id: Node, what: &str, name: &str) -> Violation {
+    let name = quoted(name);
     at(
         id,
         "FinalClassWithProtectedMember",
@@ -819,7 +832,6 @@ fn without_abstract<'t>(
 
 /// NonFinalSubclassOfSensitiveInterface, on a class that a subclass can extend.
 fn sensitive(cx: &Cx, s: &State, n: Node, v: &mut Vec<Violation>) {
-    const PACKAGE: &str = "java.security";
     const PARENTS: &[&str] = &[
         "Permission",
         "BasicPermission",
@@ -834,15 +846,15 @@ fn sensitive(cx: &Cx, s: &State, n: Node, v: &mut Vec<Violation>) {
         let full = match cx.imported_as(&p) {
             Some(full) => full,
             None if PARENTS.contains(&p.as_str())
-                && s.stars.iter().any(|star| star == PACKAGE)
-                && cx.is_jdk(&p, PACKAGE, &p) =>
+                && s.all_of_security
+                && cx.is_jdk(&p, SECURITY, &p) =>
             {
-                &format!("{PACKAGE}.{p}")
+                &format!("{SECURITY}.{p}")
             }
             None => p.as_str(),
         };
         let name = full
-            .strip_prefix(PACKAGE)
+            .strip_prefix(SECURITY)
             .and_then(|name| name.strip_prefix('.'));
         if let Some(name) = name.filter(|name| PARENTS.contains(name)) {
             v.push(at(
@@ -878,7 +890,7 @@ fn singleton(cx: &Cx, s: &State, n: Node, fields: &[Field], v: &mut Vec<Violatio
         .any(|a| {
             let a = name_of(cx.src, a);
             cx.is_jdk(a, "groovy.lang", "Singleton")
-                && !(a == "Singleton" && s.stars.iter().any(|p| p.ends_with("inject")))
+                && !(a == "Singleton" && s.all_of_inject)
         });
     let own = |f: &&Field| f.is_static && f.of_type == name;
     let untyped = |f: &&Field| f.is_static && f.of_type.is_empty() && holds(f);
@@ -909,8 +921,13 @@ fn methods<'t>(
     let src = cx.src;
     let is_abstract =
         class.is_some_and(|c| c.kind() == "class_declaration" && has_modifier(c, "abstract"));
-    let is_final = class.is_some_and(is_final);
-    let parent = Overrides::default();
+    // what the class says is looked at once, not for each method
+    let class_name = class
+        .filter(|c| is_type(c.kind()))
+        .map(|c| name_of(src, c));
+    let final_name = class_name.filter(|_| class.is_some_and(is_final));
+    let above = OnceCell::new();
+    let above = || above.get_or_init(|| s.types(cx).above_class(cx, class));
     let mut hidden = false;
     for m in all
         .iter()
@@ -920,7 +937,7 @@ fn methods<'t>(
         let id = m.child_by_field_name("name").unwrap_or(m);
         let name = name_of(src, m);
         let shown = quoted(name);
-        let constructor = !is_method(src, m, class);
+        let constructor = is_constructor(src, m, class_name);
         for p in params(m) {
             let t = p.child_by_field_name("type");
             if t.is_some_and(|t| is_optional(cx, t)) {
@@ -935,10 +952,10 @@ fn methods<'t>(
                 ));
             }
         }
-        if is_final && has_modifier(m, "protected") {
+        if let Some(class) = final_name.filter(|_| has_modifier(m, "protected")) {
             let what = if constructor { "constructor" } else { "method" };
             if constructor || !annotations(src, m).contains(&"Override") {
-                v.extend(class.map(|c| protected(c, id, what, name, src)));
+                v.push(protected(class, id, what, name));
             }
         }
         if constructor {
@@ -982,7 +999,12 @@ fn methods<'t>(
                 ));
             }
         }
-        if name == "clone" && class.is_some_and(|c| not_cloneable(cx, s, c, m)) {
+        if name == "clone"
+            && class.is_some()
+            && params(m).is_empty()
+            && !is_static(m)
+            && above().is_not_cloneable
+        {
             v.push(at(
                 id,
                 "CloneWithoutCloneable",
@@ -990,7 +1012,7 @@ fn methods<'t>(
             ));
         }
         if cx.on.any(OVERRIDES)
-            && let Some(of) = parent.of(cx, s, class, m)
+            && let Some(of) = overridden(cx, s.types(cx), above(), m)
         {
             v.push(at(
                 id,
@@ -1067,15 +1089,10 @@ fn does_nothing(cx: &Cx, m: Node) -> bool {
     }
 }
 
-/// CloneWithoutCloneable: whether `m` is the `clone()` of a class that surely isn't Cloneable.
-fn not_cloneable<'t>(cx: &Cx<'t, '_>, s: &State<'t>, class: Node<'t>, m: Node) -> bool {
-    if !params(m).is_empty() || is_static(m) || annotations(cx.src, class).contains(&"AutoClone") {
-        return false;
-    }
-    let types = s.types(cx);
-    let parents = parents(cx, class);
-    let (all, known) = types.above(&parents);
-    known && !all.iter().any(|t| types.all[*t].is_cloneable)
+/// Whether `m` is a constructor of the class of that name. The grammar also reads
+/// `static a() { }`, without a type, as one.
+fn is_constructor(src: &str, m: Node, class_name: Option<&str>) -> bool {
+    m.kind() == "constructor_declaration" && class_name == Some(name_of(src, m))
 }
 
 const OVERRIDE_RULE: &str = "MissingOverrideAnnotation";
@@ -1095,94 +1112,94 @@ const OBJECT: &[&str] = &[
     "toString()",
 ];
 
-/// The types above one class, worked out for its first method.
-#[derive(Default)]
-struct Overrides(OnceCell<Vec<usize>>);
+/// What the file shows of the types above a class.
+struct Above {
+    /// Those it declares, the nearest first.
+    types: Vec<usize>,
+    /// The class itself, if it has a name.
+    own: Option<usize>,
+    /// CloneWithoutCloneable: whether the class surely isn't Cloneable.
+    is_not_cloneable: bool,
+    is_spec: bool,
+}
 
-impl Overrides {
-    /// MissingOverrideAnnotation: the name of a type above `class` that has the method `m`.
-    fn of<'t>(
-        &self,
-        cx: &Cx<'t, '_>,
-        s: &State<'t>,
-        class: Option<Node<'t>>,
-        m: Node<'t>,
-    ) -> Option<&'t str> {
-        if has_modifier(m, "private")
-            || is_static(m)
-            || annotations(cx.src, m).contains(&"Override")
-        {
-            return None;
-        }
+/// MissingOverrideAnnotation: the name of a type above a class that has its method `m`.
+fn overridden<'t>(
+    cx: &Cx<'t, '_>,
+    types: &Types<'t>,
+    above: &Above,
+    m: Node<'t>,
+) -> Option<&'t str> {
+    let name = name_of(cx.src, m);
+    if has_modifier(m, "private")
+        || is_static(m)
+        || annotations(cx.src, m).contains(&"Override")
         // Spock runs the ones of the parents as well
-        let name = name_of(cx.src, m);
-        if matches!(name, "setup" | "cleanup" | "setupSpec" | "cleanupSpec")
-            && class.is_some_and(|c| {
-                let parents = parents(cx, c);
-                parents
-                    .iter()
-                    .any(|p| p.ends_with("Spec") || p.ends_with("Specification"))
-            })
-        {
-            return None;
-        }
-        let types = s.types(cx);
-        let above = self
-            .0
-            .get_or_init(|| class.map_or_else(Vec::new, |c| types.above(&parents(cx, c)).0));
-        let mut parameters = signature(cx.src, class, m);
-        let mut found = None;
-        // the compiler makes a method without each parameter that has a default, from the last
-        // on: all have to override one
-        let defaults = parameters.iter().filter(|p| p.1).count();
-        if defaults > MOST_DEFAULTS {
-            return None;
-        }
-        for _ in 0..=defaults {
-            let signature = joined(name, &parameters);
-            let of = match types.methods.get(&signature) {
-                Some(declared) => above.iter().find(|t| declared.contains(t)),
-                None => None,
-            };
-            let object = || OBJECT.contains(&signature.as_str()).then_some("Object");
-            found = Some(of.map(|t| types.all[*t].name).or_else(object)?);
-            if let Some(last) = parameters.iter().rposition(|p| p.1) {
-                parameters.remove(last);
-            }
-        }
-        found
+        || (above.is_spec && matches!(name, "setup" | "cleanup" | "setupSpec" | "cleanupSpec"))
+    {
+        return None;
     }
+    let mut parameters = signature(cx.src, above.own.map(|i| &types.all[i].bounds), m);
+    let mut found = None;
+    // the compiler makes a method without each parameter that has a default, from the last
+    // on: all have to override one
+    let defaults = parameters.iter().filter(|p| p.1).count();
+    if defaults > MOST_DEFAULTS {
+        return None;
+    }
+    for _ in 0..=defaults {
+        let signature = joined(name, &parameters);
+        let of = match types.methods.get(&signature) {
+            Some(declared) => above.types.iter().find(|t| declared.contains(t)),
+            None => None,
+        };
+        let object = || OBJECT.contains(&signature.as_str()).then_some("Object");
+        found = Some(of.map(|t| types.all[*t].name).or_else(object)?);
+        if let Some(last) = parameters.iter().rposition(|p| p.1) {
+            parameters.remove(last);
+        }
+    }
+    found
+}
+
+/// What each type parameter of a class or method extends.
+type Bounds<'t> = HashMap<&'t str, String>;
+
+fn bounds<'t>(src: &'t str, of: Node<'t>) -> Bounds<'t> {
+    let mut bounds = HashMap::new();
+    let Some(list) = of.child_by_field_name("type_parameters") else {
+        return bounds;
+    };
+    let mut c = list.walk();
+    for p in list.named_children(&mut c) {
+        let mut c = p.walk();
+        let bound = p
+            .named_children(&mut c)
+            .skip(1)
+            .find(|b| !is_comment(*b))
+            .map_or_else(|| "Object".into(), |b| plain(src, b));
+        bounds.insert(name_of(src, p), bound);
+    }
+    bounds
 }
 
 /// The type of each parameter of a method, and whether it has a default. A type parameter is
 /// what it extends.
-fn signature(src: &str, class: Option<Node>, m: Node) -> Vec<(String, bool)> {
+fn signature(src: &str, of_class: Option<&Bounds>, m: Node) -> Vec<(String, bool)> {
     let all = params(m);
     if all.is_empty() {
         return Vec::new();
     }
-    let mut bounds: HashMap<&str, String> = HashMap::new();
-    for of in class.into_iter().chain([m]) {
-        let Some(list) = of.child_by_field_name("type_parameters") else {
-            continue;
-        };
-        let mut c = list.walk();
-        for p in list.named_children(&mut c) {
-            let mut c = p.walk();
-            let bound = p
-                .named_children(&mut c)
-                .skip(1)
-                .find(|b| !is_comment(*b))
-                .map_or_else(|| "Object".into(), |b| plain(src, b));
-            bounds.insert(name_of(src, p), bound);
-        }
-    }
+    let own = bounds(src, m);
     all.into_iter()
         .map(|p| {
             let t = p
                 .child_by_field_name("type")
                 .map_or_else(|| "Object".into(), |t| plain(src, t));
-            let t = bounds.get(t.as_str()).cloned().unwrap_or(t);
+            let bound = own
+                .get(t.as_str())
+                .or_else(|| of_class?.get(t.as_str()));
+            let t = bound.cloned().unwrap_or(t);
             (t, p.child_by_field_name("default").is_some())
         })
         .collect()
@@ -1207,23 +1224,16 @@ fn joined(name: &str, parameters: &[(String, bool)]) -> String {
 }
 
 /// The types that a class extends and implements, by the names the code has for them.
-fn parents(cx: &Cx, n: Node) -> Vec<String> {
+fn parents(src: &str, n: Node) -> Vec<String> {
     match n.kind() {
         "object_creation_expression" => n
             .child_by_field_name("type")
-            .map(|t| type_name(cx.src, t))
-            .into_iter()
-            .collect(),
-        // the enum it is of
-        "enum_constant" => cx
-            .parent(n)
-            .and_then(|b| cx.parent(b))
-            .map(|e| name_of(cx.src, e).to_string())
+            .map(|t| type_name(src, t))
             .into_iter()
             .collect(),
         _ => ["superclass", "super_interfaces", "extends_interfaces"]
             .into_iter()
-            .flat_map(|clause| named_types(cx.src, n, clause))
+            .flat_map(|clause| named_types(src, n, clause))
             .collect(),
     }
 }
@@ -1234,15 +1244,20 @@ struct Type<'t> {
     name: &'t str,
     parents: Vec<String>,
     is_cloneable: bool,
+    bounds: Bounds<'t>,
     /// The names of its methods with a body and of those without.
     concrete: HashSet<&'t str>,
     open: Vec<&'t str>,
+    /// Of an interface or trait: see `Types::needed`.
+    needed: OnceCell<Vec<&'t str>>,
 }
 
 struct Types<'t> {
     all: Vec<Type<'t>>,
     /// Where each is, by its name; `None` for a name that two have.
     by_name: HashMap<&'t str, Option<usize>>,
+    /// Where each is, by its node.
+    by_node: HashMap<usize, usize>,
     /// The types that declare a method, by its name and the types of its parameters.
     methods: HashMap<String, HashSet<usize>>,
 }
@@ -1259,6 +1274,7 @@ impl<'t> Types<'t> {
         let mut types = Types {
             all: Vec::new(),
             by_name: HashMap::new(),
+            by_node: HashMap::new(),
             methods: HashMap::new(),
         };
         for n in cx.all().filter(|n| is_type(n.kind())) {
@@ -1268,7 +1284,8 @@ impl<'t> Types<'t> {
                 .entry(name)
                 .and_modify(|known| *known = None)
                 .or_insert(Some(i));
-            let parents = parents(cx, n);
+            types.by_node.insert(n.id(), i);
+            let parents = parents(src, n);
             let is_cloneable = annotations(src, n).contains(&"AutoClone")
                 || parents
                     .iter()
@@ -1278,13 +1295,15 @@ impl<'t> Types<'t> {
                 name,
                 parents,
                 is_cloneable,
+                bounds: bounds(src, n),
                 concrete: HashSet::new(),
                 open: Vec::new(),
+                needed: OnceCell::new(),
             };
             let mut seen = HashSet::new();
             for m in members(n) {
-                if !m.kind().ends_with("_declaration")
-                    || !is_method(src, m, Some(n))
+                if !matches!(m.kind(), "method_declaration" | "constructor_declaration")
+                    || is_constructor(src, m, Some(name))
                     || has_modifier(m, "private")
                     || is_static(m)
                 {
@@ -1296,7 +1315,7 @@ impl<'t> Types<'t> {
                 } else if seen.insert(method) {
                     one.open.push(method);
                 }
-                let signature = joined(method, &signature(src, Some(n), m));
+                let signature = joined(method, &signature(src, Some(&one.bounds), m));
                 types.methods.entry(signature).or_default().insert(i);
             }
             types.all.push(one);
@@ -1313,10 +1332,61 @@ impl<'t> Types<'t> {
             .map(|i| &self.all[i])
     }
 
-    /// The types of the file that `parents` name and all above those, the nearest first, and
-    /// whether that is all there are.
-    fn above(&self, parents: &[String]) -> (Vec<usize>, bool) {
-        let mut found: Vec<usize> = Vec::new();
+    /// What is above a class, an anonymous one or a constant of an enum, or a script.
+    fn above_class(&self, cx: &Cx<'t, '_>, class: Option<Node<'t>>) -> Above {
+        let own = class.and_then(|c| self.by_node.get(&c.id()).copied());
+        let unnamed;
+        let mut first = Vec::new();
+        let parents: &[String] = match (own, class) {
+            (Some(i), _) => &self.all[i].parents,
+            (None, Some(c)) if c.kind() == "enum_constant" => {
+                let of = cx.parent(c).and_then(|body| cx.parent(body));
+                first.extend(of.and_then(|e| self.by_node.get(&e.id())));
+                &[]
+            }
+            (None, Some(c)) => {
+                unnamed = parents(cx.src, c);
+                &unnamed
+            }
+            (None, None) => &[],
+        };
+        let (types, known) = self.above(first, parents);
+        let cloneable = own.iter().chain(&types).any(|t| self.all[*t].is_cloneable);
+        Above {
+            is_not_cloneable: known && !cloneable,
+            is_spec: parents
+                .iter()
+                .any(|p| p.ends_with("Spec") || p.ends_with("Specification")),
+            types,
+            own,
+        }
+    }
+
+    /// UnsafeImplementationAsMap: the methods that an object of the type `of` needs, as neither
+    /// that nor a type above it has a body for them. Of the ones above, `MOST_OPEN` are looked
+    /// at: many types can have the same ones above.
+    fn needed(&self, of: &'_ Type<'t>) -> Vec<&'t str> {
+        const MOST_OPEN: usize = 200;
+        let (above, _) = self.above(Vec::new(), &of.parents);
+        let above: Vec<&Type> = above.into_iter().map(|i| &self.all[i]).collect();
+        let inherited = above.iter().flat_map(|t| &t.open).take(MOST_OPEN);
+        let mut seen = HashSet::new();
+        of.open
+            .iter()
+            .chain(inherited)
+            .copied()
+            .filter(|name| {
+                !matches!(*name, "equals" | "hashCode" | "toString")
+                    && !of.concrete.contains(name)
+                    && !above.iter().any(|t| t.concrete.contains(name))
+                    && seen.insert(*name)
+            })
+            .collect()
+    }
+
+    /// The types `found` and those of the file that `parents` name, and all above them, the
+    /// nearest first, and whether that is all there are.
+    fn above(&self, mut found: Vec<usize>, parents: &[String]) -> (Vec<usize>, bool) {
         let (mut known, mut looked, mut next) = (true, 0, 0);
         let mut names = parents;
         loop {
@@ -1373,23 +1443,10 @@ fn as_map<'t>(cx: &Cx<'t, '_>, s: &State<'t>, n: Node<'t>, v: &mut Vec<Violation
             _ => return,
         };
     }
-    let (above, _) = types.above(&of.parents);
-    let above: Vec<&Type> = above.into_iter().map(|i| &types.all[i]).collect();
-    let mut missing: Vec<&str> = Vec::new();
-    let open = std::iter::once(&of).chain(&above).flat_map(|t| &t.open);
-    for name in open {
-        let has = keys.contains(name)
-            || missing.contains(name)
-            || matches!(*name, "equals" | "hashCode" | "toString")
-            || of.concrete.contains(name)
-            || above.iter().any(|t| t.concrete.contains(name));
-        if !has {
-            missing.push(name);
-            if missing.len() > SHOWN {
-                break;
-            }
-        }
-    }
+    // each one passed over is a key of this map
+    let needed = of.needed.get_or_init(|| types.needed(of));
+    let missing = needed.iter().filter(|name| !keys.contains(*name));
+    let mut missing: Vec<_> = missing.take(SHOWN + 1).map(|name| quoted(name)).collect();
     if missing.is_empty() {
         return;
     }
@@ -1948,6 +2005,60 @@ a.collect { b -> new C() { def f() { b.collect { c } } } }
                 std::hint::black_box(walk(&format!("{start}{}{end}", one.repeat(n))));
             };
             crate::scaling::assert_scales_up_to(what, run, 50, 800, 4, 8);
+        }
+        // what a class says is looked at once, not for each member
+        let list = |n: usize, f: &dyn Fn(usize) -> String, by: &str| {
+            (0..n).map(f).collect::<Vec<_>>().join(by)
+        };
+        let types = |n| list(n, &|i| format!("T{i}"), ", ");
+        let interfaces = |n| list(n, &|i| format!("I{i}"), ", ");
+        let open = |n| list(n, &|i| format!("def m{i}()\n"), "");
+        let bodies = |n| list(n, &|i| format!("def m{i}() {{ }}\n"), "");
+        let sources: [(&str, &dyn Fn(usize) -> String); 8] = [
+            ("type parameters", &|n| {
+                let methods = list(n, &|i| format!("def m{i}(T{i} a) {{ }}\n"), "");
+                format!("class A<{}> {{\n{methods}}}\n", types(n))
+            }),
+            ("parents of a setup", &|n| {
+                let methods = list(n, &|i| format!("def setup(B{i} a) {{ }}\n"), "");
+                format!("class A implements {} {{\n{methods}}}\n", interfaces(n))
+            }),
+            ("parents of a clone", &|n| {
+                let methods = "def clone() { }\n".repeat(n);
+                format!("class A implements {} {{\n{methods}}}\n", interfaces(n))
+            }),
+            ("casts to one interface", &|n| {
+                let casts = "x = [a: 1] as J\n".repeat(n);
+                let (p, j) = (bodies(n), open(n));
+                format!("trait P {{\n{p}}}\ninterface J extends P {{\n{j}}}\n{casts}")
+            }),
+            ("casts to many interfaces", &|n| {
+                let casts = |i| format!("interface J{i} extends P {{ }}\nx = [a: 1] as J{i}\n");
+                format!(
+                    "trait Q {{\n{}}}\ninterface P extends Q {{\n{}}}\n{}",
+                    bodies(n),
+                    open(n),
+                    list(n, &casts, "")
+                )
+            }),
+            ("fields of an enum", &|n| {
+                format!("enum A {{\nB;\n{}}}\n", "protected int a\n".repeat(n))
+            }),
+            ("constants of an enum", &|n| {
+                let constants = list(n, &|i| format!("B{i} {{ def a() {{ }} }}"), ",\n");
+                format!("enum A {{\n{constants}\n}}\n")
+            }),
+            ("star imports", &|n| {
+                let imports = list(n, &|i| format!("import a{i}.*\n"), "");
+                let uses = "new Date()\n@Singleton class A extends Permission { }\n".repeat(n);
+                format!("{imports}{uses}")
+            }),
+        ];
+        for (what, source) in sources {
+            let run = |n: usize| {
+                std::hint::black_box(walk(&source(n)));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 125, 2_000, 4, 8);
         }
         // a line of classes, each below all before it, and casts to the last
         let run = |n: usize| {

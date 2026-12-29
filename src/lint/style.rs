@@ -422,7 +422,7 @@ pub(super) fn is_anonymous(n: Node) -> bool {
 
 /// Whether `n` is a method of `class`, or of the script without one. The grammar also reads
 /// `static a() { }`, without a type, as a constructor.
-pub(super) fn is_method(src: &str, n: Node, class: Option<Node>) -> bool {
+fn is_method(src: &str, n: Node, class: Option<Node>) -> bool {
     n.kind() == "method_declaration"
         || n.kind() == "constructor_declaration"
             && class.is_none_or(|c| !is_type(c.kind()) || name_of(src, c) != name_of(src, n))
