@@ -330,21 +330,38 @@ UnsafeImplementationAsMap = false
 UseCollectMany = true
 UseCollectNested = true
 VolatileLongOrDoubleField = true
+JavadocConsecutiveEmptyLines = true
+JavadocEmptyAuthorTag = true
+JavadocEmptyExceptionTag = true
+JavadocEmptyFirstLine = true
+JavadocEmptyLastLine = true
+JavadocEmptyParamTag = true
+JavadocEmptyReturnTag = true
+JavadocEmptySeeTag = true
+JavadocEmptySinceTag = true
+JavadocEmptyThrowsTag = true
+JavadocEmptyVersionTag = true
+JavadocMissingExceptionDescription = true
+JavadocMissingParamDescription = true
+JavadocMissingThrowsDescription = true
+GrailsDomainGormMethods = false
+GrailsDomainHasEquals = true
+GrailsDomainHasToString = true
+GrailsDomainReservedSqlKeywordName = true
+GrailsDomainStringPropertyMaxSize = true
+GrailsDomainWithServiceReference = true
+GrailsDuplicateConstraint = true
+GrailsDuplicateMapping = true
+GrailsPublicControllerMethod = true
+GrailsServletContextReference = true
+GrailsStatelessService = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (43):
-#   ChainedTest, CoupledTestCase, GrailsDomainHasEquals, GrailsDomainHasToString,
-#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
-#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
-#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
-#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
-#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
-#   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
-#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, SpockIgnoreRestUsed,
+# Enabled in the source, no groovyfmt equivalent yet (19):
+#   ChainedTest, CoupledTestCase, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+#   JUnitFailWithoutMessage, JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions,
+#   JUnitTearDownCallsSuper, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
+#   JUnitUnnecessaryThrowsException, SpockIgnoreRestUsed,
 #   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
 #   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
 #   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation
