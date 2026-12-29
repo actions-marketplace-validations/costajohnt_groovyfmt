@@ -282,6 +282,14 @@ pub(crate) fn import_name<'a>(d: Node, src: &'a str) -> (String, &'a str) {
     (name.map_or_else(String::new, |n| dotted(n, src)), symbol)
 }
 
+/// Whether the word at `at` ends a full name that starts with `package`, as `C` does in `a.b.C`.
+pub(crate) fn ends_full_name(src: &str, at: usize, package: &str) -> bool {
+    let before = src[..at].strip_suffix('.');
+    before
+        .and_then(|b| b.strip_suffix(package))
+        .is_some_and(|b| !b.ends_with(|c| java_part(c) || matches!(c, '.' | '$' | '@')))
+}
+
 /// The property names a static import of an accessor (`getFoo`, by its alias if it has
 /// one) is also used under: `foo` and `Foo` (#181).
 pub(crate) fn import_property_names(d: Node, src: &str) -> Vec<String> {
@@ -345,10 +353,8 @@ impl Used {
         if !self.may_be(word) {
             return;
         }
-        let package = src[..n.start_byte()]
-            .strip_suffix('.')
-            .and_then(|before| before.strip_suffix(self.packages.get(word)?.as_str()));
-        if package.is_none_or(|b| b.ends_with(|c| java_part(c) || matches!(c, '.' | '$' | '@'))) {
+        let package = self.packages.get(word);
+        if !package.is_some_and(|p| ends_full_name(src, n.start_byte(), p)) {
             self.see(word);
         }
     }
@@ -361,6 +367,91 @@ impl Used {
 impl<'a> Extend<&'a str> for Used {
     fn extend<I: IntoIterator<Item = &'a str>>(&mut self, words: I) {
         words.into_iter().for_each(|w| self.see(w));
+    }
+}
+
+/// Where a `$` of `t`, a piece of a double-quoted string, starts nothing: Groovy wants a name or
+/// `{` after it. `more`: an interpolation comes after `t`.
+fn lone_dollar(t: &str) -> Option<usize> {
+    let b = t.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            // a letter of any alphabet starts a name, and Groovy 2.4 reads `\u0061` as one
+            b'$' if !matches!(
+                b.get(i + 1),
+                Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{' | 128..)
+            ) && !t[i + 1..].starts_with("\\u") =>
+            {
+                return Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// UnescapedDollar, once for each string. `nodes` and `about` as for `imports`.
+pub(super) fn unescaped_dollars(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Violation>) {
+    let one = |after: &str| match after.as_bytes().first() {
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{') => false,
+        Some(_) => {
+            lone_dollar(&format!("${}", after.chars().take(2).collect::<String>())).is_some()
+        }
+        None => true,
+    };
+    if !src.split('$').skip(1).any(one) {
+        return;
+    }
+    let strings = nodes
+        .iter()
+        .zip(about)
+        .filter(|(_, k)| k.0 == "string_literal");
+    for (&n, _) in strings {
+        let t = text(n, src);
+        if !t.starts_with('"') || !t.contains('$') {
+            continue;
+        }
+        let quotes = if t.len() >= 6 && t.starts_with("\"\"\"") {
+            3
+        } else {
+            1
+        };
+        let mut from = n.start_byte() + quotes;
+        let mut found = None;
+        let mut c = n.walk();
+        for part in n.named_children(&mut c) {
+            if part.kind().ends_with("_interpolation") {
+                found = found.or_else(|| Some(from + lone_dollar(&src[from..part.start_byte()])?));
+                from = part.end_byte();
+            }
+        }
+        // the grammar leaves some interpolations as text, with strings of their own in them
+        let rest = &src[from..(n.end_byte() - quotes).max(from)];
+        if !rest.contains("${") {
+            found = found.or_else(|| Some(from + lone_dollar(rest)?));
+        }
+        let Some(start) = found else { continue };
+        let before = &src[n.start_byte()..start];
+        let line = n.start_position().row + 1 + before.matches('\n').count();
+        let col = match before.rfind('\n') {
+            Some(i) => before.len() - i,
+            None => n.start_position().column + before.len() + 1,
+        };
+        v.push(Violation {
+            line,
+            col,
+            end_line: line,
+            end_col: col + 1,
+            span: start..start + 1,
+            ..at(
+                n,
+                "UnescapedDollar",
+                "Groovy wants a name or { after $ in a double-quoted string; write \\$ for the character".into(),
+            )
+        });
     }
 }
 

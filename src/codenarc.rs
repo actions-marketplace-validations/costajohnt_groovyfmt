@@ -2070,6 +2070,7 @@ mod tests {
                         | "StringLeftShiftDiscarded"
                         | "NegatedInCheck"
                         | "VoidMethodReturnsValue"
+                        | "UnescapedDollar"
                         | "UnintendedRegexPattern"
                         | "ContradictoryComparison"
                         | "ImpossibleSizeCheck"

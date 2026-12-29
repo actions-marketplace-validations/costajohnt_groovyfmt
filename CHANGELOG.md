@@ -26,6 +26,7 @@
 - An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
 - 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
 - VoidMethodReturnsValue (on by default) reports a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile.
+- UnescapedDollar (on by default) reports a `$` in a double-quoted string with neither a name nor `{` after it, as in `"echo $(date)"`, which Groovy doesn't compile.
 
 ### Changed
 

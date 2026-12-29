@@ -412,9 +412,18 @@ pub(super) const LATE_RULES: &[Rule] = &[
         name: "VoidMethodReturnsValue",
         default: true,
         description: "a return with a value in a void method, a constructor or a static initializer",
-        why: "Groovy doesn't compile it: `Cannot use return statement with an expression on a method that returns void`. `return null` is allowed. A Jenkins pipeline does run it, as Jenkins rewrites the methods first, so in a Jenkinsfile and in `vars/*.groovy` only a method with `@NonCPS` is reported.",
+        why: "Groovy doesn't compile it: `Cannot use return statement with an expression on a method that returns void`. `return null` is allowed. A Jenkins pipeline does run it, as Jenkins rewrites the methods first, so in one only a method with `@NonCPS` is reported.",
         bad: "class Build {\n    void stop(int code) {\n        return code > 0\n    }\n}",
         good: "class Build {\n    boolean stop(int code) {\n        return code > 0\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "UnescapedDollar",
+        default: true,
+        description: "a `$` in a double-quoted string with neither a name nor `{` after it",
+        why: "Groovy doesn't compile the file: in a double-quoted string a `$` starts an interpolation. It is common in shell scripts, `$(date)` or `awk '{print $1}'`. Write `\\$`, or use single quotes when the string has no interpolation.",
+        bad: "def day = sh(script: \"echo $(date +%F)\", returnStdout: true)",
+        good: "def day = sh(script: \"echo \\$(date +%F)\", returnStdout: true)",
         fixable: false,
     },
 ];
@@ -499,12 +508,13 @@ pub(super) fn check<'a>(
     let mut chained = HashSet::new();
     let mut concurrent = None;
     let around = std::cell::LazyCell::new(|| types_around(nodes));
+    let pipeline = std::cell::LazyCell::new(|| super::jenkins::is_pipeline(path, tree));
     // where the last of the methods ends that may not return a value
     let mut void_end = 0;
     for &n in nodes {
         let kind = n.kind();
         if n.start_byte() < void_end && kind == "return_statement" {
-            void_return(path, src, tree, n, &around, v);
+            void_return(src, tree, n, &around, &pipeline, v);
         } else if returns_nothing(src, n, kind) {
             void_end = void_end.max(n.end_byte());
         }
@@ -786,10 +796,24 @@ mod tests {
             ("vars/build.groovy", vec![3]),
             ("Jenkinsfile", vec![3]),
             ("a/build.groovy", vec![1, 3]),
+            ("a/build.jenkins", vec![3]),
         ] {
             let found = super::super::lint_file(std::path::Path::new(path), src).unwrap();
             let lines = found.iter().filter(|v| v.rule == "VoidMethodReturnsValue");
             assert_eq!(lines.map(|v| v.line).collect::<Vec<_>>(), want, "{path}");
+        }
+        // a pipeline under any name shows it at its top level
+        for (code, found) in [
+            ("pipeline { }", 0),
+            ("node('linux') { sh 'x' }", 0),
+            ("node { sh 'x' }", 0),
+            ("@Library('x') _", 0),
+            ("library 'x'", 0),
+            ("nodes()", 1),
+            ("def f() { node('x') }", 1),
+        ] {
+            let src = format!("void f() {{ return 1 }}\n{code}\n");
+            assert_eq!(rules(&src, "VoidMethodReturnsValue").len(), found, "{code}");
         }
     }
 

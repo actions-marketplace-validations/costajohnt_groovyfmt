@@ -76,11 +76,11 @@ pub(super) fn returns_nothing(src: &str, n: Node, kind: &str) -> bool {
 /// VoidMethodReturnsValue: the value of the `return` at `n`, in a method, constructor or static
 /// initializer that has none. A `return` belongs to the closure, lambda or method right around it.
 pub(super) fn void_return(
-    path: &std::path::Path,
     src: &str,
     tree: &Lazy,
     n: Node,
     around: &HashMap<usize, Node>,
+    pipeline: &bool,
     v: &mut Vec<Violation>,
 ) {
     let mut c = n.walk();
@@ -110,10 +110,7 @@ pub(super) fn void_return(
     if name == "main" && tree.parent(m).is_some_and(|p| p.kind() == "source_file") {
         return;
     }
-    let file = path.file_name().map(|f| f.to_string_lossy());
-    if (file.is_some_and(|f| crate::is_jenkinsfile(&f)) || super::super::library_step(path))
-        && !annotations(src, m).contains(&"NonCPS")
-    {
+    if !annotations(src, m).contains(&"NonCPS") && *pipeline {
         return;
     }
     let what = match kind {
