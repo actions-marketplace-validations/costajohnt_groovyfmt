@@ -963,6 +963,22 @@ mod tests {
             };
             crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
         }
+        // ComparisonOfTwoConstants, on a name in each comparison
+        for (what, unit, close) in [
+            ("else if", "if (a == 1) { b() } else ", "c()\n"),
+            ("a comparison in each block", "if (a == 1) {\n", "}\n"),
+        ] {
+            let run = |n: usize| {
+                let end = if close == "}\n" {
+                    close.repeat(n)
+                } else {
+                    close.into()
+                };
+                let src = format!("{}{end}", unit.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
         // EqualsOverloaded, which reads the superclass
         let run = |n: usize| {
             let class =
