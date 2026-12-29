@@ -1,7 +1,7 @@
 //! Rules on strings, lists, sets and maps.
 
 use super::super::ast::{
-    Lazy, call_args, called_method, is_comment, is_path, operator, plain_quoted, unparen,
+    Lazy, call_args, called_method, is_comment, is_path, operator, plain_quoted, unparen, variables,
 };
 use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use super::conditions::plain_subject;
@@ -166,46 +166,44 @@ pub(super) fn string_local<'a>(
             tree.node(*all[..i].last()?)
         });
         if let Some(x) = earlier {
-            let d = match x.kind() {
-                "variable_declarator" => tree.parent(x)?,
-                _ => x,
+            let d = tree.parent(x)?;
+            let d = match d.kind() {
+                "variable_declarator" => tree.parent(d)?,
+                _ => d,
             };
             if d.kind() != "local_variable_declaration" {
                 return None;
             }
             let ty = d.child_by_field_name("type").map(|t| text(t, src));
-            let literal = x
-                .child_by_field_name("value")
-                .is_some_and(|v| v.kind() == "string_literal" && !has_interpolation(v));
-            return (ty == Some("String") || ty.is_none() && literal).then_some(p);
+            let literal = || {
+                let list = || {
+                    let is_literal =
+                        |v: Node| v.kind() == "string_literal" && !has_interpolation(v);
+                    let all = variables(d).into_iter();
+                    all.filter(|(_, value)| value.is_some_and(is_literal))
+                        .map(|(name, _)| (text(name, src).to_string(), name))
+                        .collect()
+                };
+                tree.names(d, "literals", list).contains_key(name)
+            };
+            return (ty == Some("String") || ty.is_none() && literal()).then_some(p);
         }
         before = p.start_byte();
     }
     None
 }
 
-/// The locals the statements of `block` declare: the declarator of each, or the declaration
-/// when it has no declarators or is one of a tuple.
+/// The locals the statements of `block` declare, with their names.
 fn locals<'a>(src: &str, block: Node<'a>) -> Vec<(String, Node<'a>)> {
     let mut out = Vec::new();
     let mut c = block.walk();
     for d in block.named_children(&mut c) {
-        let tuple = d.kind() == "multi_assignment_declaration";
-        if !tuple && d.kind() != "local_variable_declaration" {
-            continue;
-        }
-        let name = |x: Node| Some(text(x.child_by_field_name("name")?, src).to_string());
-        if !tuple && let Some(name) = name(d) {
-            out.push((name, d));
-            continue;
-        }
-        let mut c = d.walk();
-        for x in d.named_children(&mut c) {
-            if (tuple || x.kind() == "variable_declarator")
-                && let Some(name) = name(x)
-            {
-                out.push((name, if tuple { d } else { x }));
-            }
+        if matches!(
+            d.kind(),
+            "local_variable_declaration" | "multi_assignment_declaration"
+        ) {
+            let names = variables(d).into_iter().map(|(name, _)| name);
+            out.extend(names.map(|name| (text(name, src).to_string(), name)));
         }
     }
     out
@@ -592,9 +590,14 @@ pub(super) fn modified_while_iterating<'a>(
     while let Some(s) = stack.pop() {
         let d = s.node;
         let kind = d.kind();
-        if (matches!(kind, "variable_declarator" | "closure_parameter")
-            && d.child_by_field_name("name")
-                .is_some_and(|x| text(x, src) == name))
+        // `List xs = f()` has the name itself, without a declarator
+        let declares = matches!(
+            kind,
+            "variable_declarator" | "closure_parameter" | "local_variable_declaration"
+        ) && d
+            .children_by_field_name("name", &mut d.walk())
+            .any(|x| text(x, src) == name);
+        if declares
             || (d != body && kind == "closure" && !s.closure_ok)
         {
             // a variable of the same name shadows the collection; a closure that may run
