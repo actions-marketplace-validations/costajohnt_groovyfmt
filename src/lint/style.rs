@@ -63,7 +63,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "JUnitPublicProperty",
         default: false,
-        description: "a property (a field without `public`, `protected` or `private`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec",
+        description: "a property (a field without `public`, `protected`, `private` or an annotation) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec",
         why: "Nothing outside a test class reads its fields, so they can be private.",
         bad: "class CartTest {\n    def cart = new Cart()\n}",
         good: "class CartTest {\n    private cart = new Cart()\n}",
@@ -312,19 +312,10 @@ pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
             "field_declaration" | "local_variable_declaration" | "multi_assignment_declaration" => {
                 declaration(cx, n, v);
             }
-            "closure_parameter" => {
-                implementation(cx, n.child_by_field_name("type"), v);
-                if uses
-                    && name_of(src, n) == "it"
-                    && !cx
-                        .options
-                        .bool("ImplicitClosureParameter", "allowUsingItAsParameterName")
-                {
-                    v.push(at(
-                        n.child_by_field_name("name").unwrap_or(n),
-                        "ImplicitClosureParameter",
-                        "`it` is the name of the parameter that isn't declared".into(),
-                    ));
+            "closure_parameter" => parameter_of_closure(cx, n, v),
+            "lambda_expression" => {
+                for p in lambda_parameters(n) {
+                    parameter_of_closure(cx, p, v);
                 }
             }
             "object_creation_expression" => new(cx, n, v),
@@ -417,15 +408,53 @@ fn is_method(src: &str, n: Node, class: Option<Node>) -> bool {
             && class.is_none_or(|c| !is_type(c.kind()) || name_of(src, c) != name_of(src, n))
 }
 
+/// The parameters of a lambda, `a -> b` or `(a, b) -> c`.
+fn lambda_parameters(n: Node) -> Vec<Node> {
+    let Some(p) = n.child_by_field_name("parameters") else {
+        return Vec::new();
+    };
+    if p.kind() == "formal_parameter" {
+        return vec![p];
+    }
+    let mut c = p.walk();
+    let all = p.named_children(&mut c);
+    all.filter(|p| p.kind() == "formal_parameter").collect()
+}
+
+/// The name of a parameter; the one of `a -> b` is no more than that.
+fn parameter_name<'t>(src: &'t str, p: Node<'t>) -> &'t str {
+    text(p.child_by_field_name("name").unwrap_or(p), src)
+}
+
 /// The parameters of a method or closure.
 fn declared<'t>(src: &'t str, n: Node<'t>, kind: Kind) -> HashSet<&'t str> {
     match kind {
         Kind::Method => params(n).into_iter().map(|p| name_of(src, p)).collect(),
+        Kind::Closure(_) if n.kind() == "lambda_expression" => {
+            let all = lambda_parameters(n).into_iter();
+            all.map(|p| parameter_name(src, p)).collect()
+        }
         Kind::Closure(_) => child(n, "closure_parameters").map_or_else(HashSet::new, |p| {
             let mut c = p.walk();
             p.named_children(&mut c).map(|p| name_of(src, p)).collect()
         }),
         _ => HashSet::new(),
+    }
+}
+
+/// ImplementationAsType and ImplicitClosureParameter, on a parameter of a closure or lambda.
+fn parameter_of_closure(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    const RULE: &str = "ImplicitClosureParameter";
+    implementation(cx, n.child_by_field_name("type"), v);
+    if parameter_name(cx.src, n) == "it"
+        && cx.on.any(USES)
+        && !cx.options.bool(RULE, "allowUsingItAsParameterName")
+    {
+        v.push(at(
+            n.child_by_field_name("name").unwrap_or(n),
+            RULE,
+            "`it` is the name of the parameter that isn't declared".into(),
+        ));
     }
 }
 
@@ -656,12 +685,14 @@ fn getter(cx: &Cx, n: Node, class: Option<Node>, fields: &Fields, v: &mut Vec<Vi
 const PUBLIC: usize = 0;
 const VISIBLE: [&str; 3] = ["public", "protected", "private"];
 
-/// Where in `VISIBLE` a method is. One for its package counts as private.
+/// Where in `VISIBLE` a method is, or past its end for one with `@PackageScope`.
 fn visibility(cx: &Cx, m: Node) -> usize {
     if has_modifier(m, "protected") {
         1
-    } else if has_modifier(m, "private") || annotations(cx.src, m).contains(&"PackageScope") {
+    } else if has_modifier(m, "private") {
         2
+    } else if annotations(cx.src, m).contains(&"PackageScope") {
+        VISIBLE.len()
     } else {
         PUBLIC
     }
@@ -699,8 +730,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
     for f in all.iter().filter(|m| m.kind() == "field_declaration") {
         let fixed = n.kind() == "interface_declaration" || is_static(*f);
         let marked = annotations(src, *f);
-        let property =
-            !VISIBLE.iter().any(|m| has_modifier(*f, m)) && !marked.contains(&"PackageScope");
+        let property = !VISIBLE.iter().any(|m| has_modifier(*f, m)) && marked.is_empty();
         let could = !entity
             && marked.iter().all(|a| *a == "SuppressWarnings")
             && has_modifier(*f, "private")
@@ -756,7 +786,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
 /// StaticMethodsBeforeInstanceMethods, on the members of a class or a script's statements.
 fn static_methods(cx: &Cx, class: Option<Node>, all: &[Node], v: &mut Vec<Violation>) {
     const RULE: &str = "StaticMethodsBeforeInstanceMethods";
-    let mut instance = [false; VISIBLE.len()];
+    let mut instance = [false; VISIBLE.len() + 1];
     let methods = all
         .iter()
         .filter(|m| m.kind().ends_with("_declaration") && is_method(cx.src, **m, class));
@@ -773,8 +803,7 @@ fn static_methods(cx: &Cx, class: Option<Node>, all: &[Node], v: &mut Vec<Violat
                 m.child_by_field_name("name").unwrap_or(*m),
                 RULE,
                 format!(
-                    "The {} static method {} is below an instance method",
-                    VISIBLE[i],
+                    "The static method {} is below an instance method as visible as it",
                     quoted(name)
                 ),
             ));
@@ -1057,9 +1086,11 @@ mod tests {
             "a.each { b.it() }\n",
             "a.each { it('b') }\n",
             "def f(it) { it }\n",
+            "a.each(b -> c(b))\n",
         ] {
             assert!(found(rule, src).is_empty(), "{src}");
         }
+        assert_eq!(found(rule, "a.b(it -> c)\na.b((it) -> c)\n"), [1, 2]);
         let to = "{ allowUsingItAsParameterName = true }";
         assert_eq!(with("A.groovy", src, rule, to), [1, 3, 5, 5]);
     }
@@ -1069,7 +1100,7 @@ mod tests {
         let rule = "JUnitPublicProperty";
         let class = |name: &str| {
             format!(
-                "class {name} {{\n  def a = 1\n  static final B = 1, c\n  private d\n  public e\n  protected f\n  @PackageScope g\n}}\n"
+                "class {name} {{\n  def a = 1\n  static final B = 1, c\n  private d\n  public e\n  protected f\n  @PackageScope g\n  @Rule h\n}}\n"
             )
         };
         assert_eq!(found(rule, &class("ATest")), [2, 3, 3]);
@@ -1135,11 +1166,16 @@ mod tests {
         let rule = "ParameterReassignment";
         let src = "def f(a, b) {\n  a = 1\n  c.each { d ->\n    d = 2\n    b = 3\n  }\n}\nclass A { A(e) {\n  e = 1 } }\n";
         assert_eq!(found(rule, src), [2, 4, 5, 9]);
+        assert_eq!(
+            found(rule, "a(b -> b = 2)\na((b, c) -> { c = 2 })\n"),
+            [1, 2]
+        );
         for src in [
             "def f(a) { a += 1; a.b = 2; a[0] = 3; b = a; this.a = 4 }\n",
             "def f(a) { new B() { def g() { a = 1 } } }\n",
             "def f(a) { }\na = 1\n",
             "def f(a) { a == 1 }\n",
+            "a = 1\nb(c -> a = 2)\n",
         ] {
             assert!(found(rule, src).is_empty(), "{src}");
         }
@@ -1199,6 +1235,8 @@ mod tests {
         let src = "class A {\n  static a() { }\n  def b() { }\n  private static c() { }\n  private d() { }\n  private static e() { }\n  static f() { }\n}\nclass B { static g() { } }\n";
         assert_eq!(found(rule, src), [6, 7]);
         assert_eq!(found(rule, "def a() { }\nstatic b() { }\n"), [2]);
+        let own = "class A {\n  @PackageScope def a() { }\n  static b() { }\n  private static c() { }\n  @PackageScope static d() { }\n}\n";
+        assert_eq!(found(rule, own), [5]);
         assert!(with("A.groovy", src, rule, "{ ignoreMethodNames = 'b,e' }").is_empty());
     }
 

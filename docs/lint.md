@@ -786,7 +786,7 @@ Where these differ from CodeNarc on purpose:
 | GetterMethodCouldBeProperty | off | a public `getX()` that only returns a number, string, boolean or `null`, a constant, or a name that starts with a capital; the option `ignoreMethodsWithOverrideAnnotation` leaves out those with `@Override` |
 | ImplementationAsType | off | a variable, field, parameter or return type declared as a collection class such as `ArrayList` or `ConcurrentHashMap`, or as `GregorianCalendar` |
 | ImplicitClosureParameter | off | each use of `it` in a closure without parameters, and, unless the option `allowUsingItAsParameterName` is on, a parameter named `it` |
-| JUnitPublicProperty | off | a property (a field without `public`, `protected` or `private`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec |
+| JUnitPublicProperty | off | a property (a field without `public`, `protected`, `private` or an annotation) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec |
 | JavaIoPackageAccess | off | `new File(...)`, `new FileOutputStream(...)`, `new FileReader(...)` or `new RandomAccessFile(...)`; not in test files |
 | NestedForLoop | off | a `for` in another `for` |
 | NoDouble | off | a field, variable, parameter of a method or return type declared as `double` or `Double` |
@@ -800,11 +800,11 @@ None of these has a fix. Another file can see the change (a name, a type, the or
 Where they differ from CodeNarc on purpose:
 
 - CouldBeSwitchStatement looks at `if`s that follow one another, not at one inside another, and reports a run of them once. A comparison with the value on the left (`1 == x`) doesn't count.
-- JUnitPublicProperty leaves Spock specs alone, where `def x = ...` is the usual way to set up what a feature uses.
+- JUnitPublicProperty leaves Spock specs alone, where `def x = ...` is the usual way to set up what a feature uses. It also leaves out a property with an annotation, which the framework may need to be public, as JUnit 4 does for `@Rule`.
 - JavaIoPackageAccess leaves a class of the same name alone that the file imports from another package, and so does ImplementationAsType.
 - ParameterReassignment also looks at the parameters of a constructor.
 - PrivateFieldCouldBeFinal leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
-- StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file.
+- StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
 
 ### JUnit tests
 
