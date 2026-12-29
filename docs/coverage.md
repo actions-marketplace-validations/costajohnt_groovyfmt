@@ -50,21 +50,24 @@ Against [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) 19.0.3 (C
 
 | task | npm-groovy-lint | groovyfmt |
 |---|---|---|
-| lint, the 147 rules both have, from a cold start | 13.1 s | 0.060 s |
-| the same, server running, every file changed | 5.9 s | |
-| the same, server running, no file changed | 3.5 s | |
-| lint, each tool's default rules, from a cold start | 12.3 s | 0.045 s |
+| lint, the 368 rules both have, from a cold start | 20.5 s | 0.167 s |
+| the same, server running, every file changed | 10.2 s | |
+| the same, server running, no file changed | 3.6 s | |
+| lint, each tool's default rules, from a cold start | 12.7 s | 0.053 s |
 | the same, server running, every file changed | 5.5 s | |
-| format, server running, `--nolintafter` | 7.7 s | 0.179 s |
-| format, from a cold start, `--nolintafter` | 17.3 s | |
+| format, server running, `--nolintafter` | 7.1 s | 0.130 s |
+| format, from a cold start, `--nolintafter` | 17.7 s | |
+
+How the two compare on 27 projects that use npm-groovy-lint, in reports, fixes and time, is on [a page of its own](comparison.md).
 
 npm-groovy-lint starts a server that later runs reuse, and caches the results of files that haven't changed. groovyfmt has neither, so it has one time per task.
 
-The groovyfmt figures are for the static Linux binary built from commit 7d6260c, which 0.33.0 differs from only in version numbers and documentation. The Linux binaries of 0.32.1 and earlier are slower: their memory allocator held them back ([changelog](../CHANGELOG.md)).
+Measured on 2026-12-29. The groovyfmt figures are for the static Linux binary of 0.34.0. The Linux binaries of 0.32.1 and earlier are slower: their memory allocator held them back ([changelog](../CHANGELOG.md)).
 
 What to know when reading them:
 
-- With the 147 shared rules npm-groovy-lint reports 5,828 violations and groovyfmt 5,627. We didn't compare them one by one.
+- The 368 rules are those with the same name in both, each with its default options. npm-groovy-lint has 22 more, on layout, which groovyfmt's formatter covers.
+- With the 368 shared rules npm-groovy-lint reports 28,387 violations and groovyfmt 27,202. We didn't compare them one by one.
 - The default rule sets differ: npm-groovy-lint's has 149 rules, and groovyfmt has 87 on by default.
 - The two formatters don't do the same work. npm-groovy-lint applies the fixes of 40 layout rules (indentation, braces, blank lines, spacing), and groovyfmt by default re-indents, trims trailing whitespace and collapses blank lines.
 - Without `--nolintafter`, `npm-groovy-lint --format` lints everything again once it has formatted. That run hadn't finished after 10 minutes, when we stopped it, and we don't know why. Earlier versions of this page gave only that result.
