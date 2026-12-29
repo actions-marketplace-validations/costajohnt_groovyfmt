@@ -302,6 +302,34 @@ ParameterReassignment = true
 PrivateFieldCouldBeFinal = false
 StaticFieldsBeforeInstanceFields = true
 StaticMethodsBeforeInstanceMethods = true
+AbstractClassWithPublicConstructor = false
+AbstractClassWithoutAbstractMethod = false
+AssignCollectionSort = true
+AssignCollectionUnique = true
+CloneWithoutCloneable = false
+ConstantsOnlyInterface = false
+DirectConnectionManagement = false
+EmptyMethodInAbstractClass = false
+FinalClassWithProtectedMember = false
+JdbcConnectionReference = false
+JdbcResultSetReference = false
+JdbcStatementReference = false
+MissingOverrideAnnotation = false
+NoFloat = true
+NoJavaUtilDate = true
+NonFinalSubclassOfSensitiveInterface = false
+OptionalCollectionReturnType = false
+OptionalField = false
+OptionalMethodParameter = false
+PublicInstanceField = false
+PublicMethodsBeforeNonPublicMethods = true
+StatelessSingleton = false
+SwallowThreadDeath = false
+SystemRunFinalizersOnExit = false
+UnsafeImplementationAsMap = false
+UseCollectMany = true
+UseCollectNested = true
+VolatileLongOrDoubleField = false
 JavadocConsecutiveEmptyLines = true
 JavadocEmptyAuthorTag = true
 JavadocEmptyExceptionTag = true
@@ -329,10 +357,8 @@ GrailsServletContextReference = false
 GrailsStatelessService = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (10):
-#   AssignCollectionSort, AssignCollectionUnique, NoFloat, NoJavaUtilDate,
-#   OneTopLevelClass, PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
-#   SpaceBeforeCommentDelimiter, UseCollectMany, UseCollectNested
+# Enabled in the source, no groovyfmt equivalent yet (3):
+#   OneTopLevelClass, SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

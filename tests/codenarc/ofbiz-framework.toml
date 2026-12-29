@@ -302,6 +302,34 @@ ParameterReassignment = false
 PrivateFieldCouldBeFinal = true
 StaticFieldsBeforeInstanceFields = true
 StaticMethodsBeforeInstanceMethods = true
+AbstractClassWithPublicConstructor = true
+AbstractClassWithoutAbstractMethod = true
+AssignCollectionSort = true
+AssignCollectionUnique = true
+CloneWithoutCloneable = false
+ConstantsOnlyInterface = true
+DirectConnectionManagement = true
+EmptyMethodInAbstractClass = true
+FinalClassWithProtectedMember = true
+JdbcConnectionReference = true
+JdbcResultSetReference = false
+JdbcStatementReference = true
+MissingOverrideAnnotation = false
+NoFloat = true
+NoJavaUtilDate = true
+NonFinalSubclassOfSensitiveInterface = true
+OptionalCollectionReturnType = false
+OptionalField = false
+OptionalMethodParameter = false
+PublicInstanceField = true
+PublicMethodsBeforeNonPublicMethods = true
+StatelessSingleton = true
+SwallowThreadDeath = true
+SystemRunFinalizersOnExit = true
+UnsafeImplementationAsMap = false
+UseCollectMany = true
+UseCollectNested = true
+VolatileLongOrDoubleField = true
 JavadocConsecutiveEmptyLines = true
 JavadocEmptyAuthorTag = true
 JavadocEmptyExceptionTag = true
@@ -329,21 +357,14 @@ GrailsServletContextReference = true
 GrailsStatelessService = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (40):
-#   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AssignCollectionSort, AssignCollectionUnique, ChainedTest, ConstantsOnlyInterface,
-#   CoupledTestCase, DirectConnectionManagement, EmptyMethodInAbstractClass,
-#   FinalClassWithProtectedMember, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
+# Enabled in the source, no groovyfmt equivalent yet (19):
+#   ChainedTest, CoupledTestCase, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
 #   JUnitFailWithoutMessage, JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions,
 #   JUnitTearDownCallsSuper, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
-#   JUnitUnnecessaryThrowsException, JdbcConnectionReference, JdbcStatementReference,
-#   NoFloat, NoJavaUtilDate, NonFinalSubclassOfSensitiveInterface, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, SpockIgnoreRestUsed, StatelessSingleton,
-#   SwallowThreadDeath, SystemRunFinalizersOnExit, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField
+#   JUnitUnnecessaryThrowsException, SpockIgnoreRestUsed,
+#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
+#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
+#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

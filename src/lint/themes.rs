@@ -6,7 +6,7 @@
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, avoided, braces, calls, concurrency, conventions, design, duplicates,
+    Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
     exceptions, explicit, generic, grails, import_has, import_name, javadoc, junit, layout,
     logging, naming, security, serialization, shorter, simplify, sizes, style, unnecessary,
 };
@@ -39,6 +39,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    classes::RULES,
     javadoc::RULES,
     grails::RULES,
 ];
@@ -197,7 +198,9 @@ const SIMPLIFY: On = On::theme(simplify::RULES);
 const EXPLICIT: On = On::theme(explicit::RULES);
 const AVOIDED: On = On::theme(avoided::RULES);
 /// The rules of `style`, which have a pass of their own.
-const STYLE: On = On::theme(style::RULES);
+const STYLE: On = On::theme(style::RULES).and(On::of(&["NoFloat"]));
+/// Those of `classes`, which have one too.
+const CLASSES: On = On::theme(classes::RULES);
 /// The rules of `javadoc`, which have a pass of their own.
 pub(super) const JAVADOC: On = On::theme(javadoc::RULES);
 const GRAILS: On = On::theme(grails::RULES);
@@ -255,6 +258,7 @@ pub(super) const NOT_IN_TESTS: &[&str] = &[
     "JavaIoPackageAccess",
     "FileCreateTempFile",
     "InsecureRandom",
+    "UnsafeImplementationAsMap",
     "UnusedObject",
     "StaticDateFormatField",
     "StaticSimpleDateFormatField",
@@ -1636,6 +1640,9 @@ pub(super) fn check<'t>(
     }
     if on.any(STYLE) {
         style::file(&cx, v);
+    }
+    if on.any(CLASSES) {
+        classes::file(&cx, v);
     }
     if grails {
         grails::servlet_context(&cx, leaves, v);

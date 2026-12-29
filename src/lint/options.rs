@@ -8,8 +8,8 @@
 use super::pattern::{self, Counted, Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{
-    Rule, Violation, avoided, braces, conventions, design, duplicates, explicit, general, generic,
-    grails, javadoc, layout, naming, shorter, simplify, sizes, style, unnecessary, unused,
+    Rule, Violation, avoided, braces, classes, conventions, design, duplicates, explicit, general,
+    generic, grails, javadoc, layout, naming, shorter, simplify, sizes, style, unnecessary, unused,
 };
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
@@ -78,6 +78,7 @@ const PARTS: &[&[RuleOptions]] = &[
     explicit::OPTIONS,
     avoided::OPTIONS,
     style::OPTIONS,
+    classes::OPTIONS,
     javadoc::OPTIONS,
     grails::OPTIONS,
 ];

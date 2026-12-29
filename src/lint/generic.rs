@@ -444,8 +444,8 @@ fn on_line(
 }
 
 /// Code that names a class or something in it.
-struct Reference<'t> {
-    node: Node<'t>,
+pub(super) struct Reference<'t> {
+    pub node: Node<'t>,
     name: Cow<'t, str>,
     kind: Kind,
 }
@@ -462,7 +462,7 @@ enum Kind {
 
 impl Reference<'_> {
     /// The names in it that may be a class.
-    fn classes(&self) -> impl Iterator<Item = &str> {
+    pub fn classes(&self) -> impl Iterator<Item = &str> {
         let whole = (self.kind != Kind::Package).then_some(&*self.name);
         self.starts().chain(whole)
     }
@@ -494,7 +494,7 @@ const OTHER_NAMES: &[&str] = &[
 ];
 
 /// The names of classes in the file, as the code has them. One of over 255 bytes is none.
-fn references<'t>(src: &'t str, root: Node<'t>) -> Vec<Reference<'t>> {
+pub(super) fn references<'t>(src: &'t str, root: Node<'t>) -> Vec<Reference<'t>> {
     let mut found = Vec::new();
     let mut add = |node: Node<'t>, name: Cow<'t, str>, kind| {
         if name.len() <= LONGEST_NAME && !name.is_empty() {

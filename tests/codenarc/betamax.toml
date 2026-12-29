@@ -302,6 +302,34 @@ ParameterReassignment = true
 PrivateFieldCouldBeFinal = true
 StaticFieldsBeforeInstanceFields = true
 StaticMethodsBeforeInstanceMethods = true
+AbstractClassWithPublicConstructor = true
+AbstractClassWithoutAbstractMethod = true
+AssignCollectionSort = true
+AssignCollectionUnique = true
+CloneWithoutCloneable = false
+ConstantsOnlyInterface = true
+DirectConnectionManagement = true
+EmptyMethodInAbstractClass = true
+FinalClassWithProtectedMember = true
+JdbcConnectionReference = true
+JdbcResultSetReference = true
+JdbcStatementReference = true
+MissingOverrideAnnotation = false
+NoFloat = true
+NoJavaUtilDate = true
+NonFinalSubclassOfSensitiveInterface = true
+OptionalCollectionReturnType = true
+OptionalField = true
+OptionalMethodParameter = true
+PublicInstanceField = true
+PublicMethodsBeforeNonPublicMethods = true
+StatelessSingleton = true
+SwallowThreadDeath = true
+SystemRunFinalizersOnExit = true
+UnsafeImplementationAsMap = false
+UseCollectMany = true
+UseCollectNested = true
+VolatileLongOrDoubleField = true
 JavadocConsecutiveEmptyLines = false
 JavadocEmptyAuthorTag = false
 JavadocEmptyExceptionTag = false
@@ -329,23 +357,15 @@ GrailsServletContextReference = true
 GrailsStatelessService = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (46):
-#   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AssignCollectionSort, AssignCollectionUnique, ChainedTest, ConstantsOnlyInterface,
-#   CoupledTestCase, CrapMetric, DirectConnectionManagement, EmptyMethodInAbstractClass,
-#   FinalClassWithProtectedMember, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
-#   JUnitFailWithoutMessage, JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions,
-#   JUnitTearDownCallsSuper, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
-#   JUnitUnnecessaryThrowsException, JdbcConnectionReference, JdbcResultSetReference,
-#   JdbcStatementReference, NoFloat, NoJavaUtilDate, NoScriptBindings,
-#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
-#   OptionalField, OptionalMethodParameter, PublicInstanceField,
-#   PublicMethodsBeforeNonPublicMethods, StatelessSingleton, SwallowThreadDeath,
-#   SystemRunFinalizersOnExit, UseAssertEqualsInsteadOfAssertTrue,
+# Enabled in the source, no groovyfmt equivalent yet (21):
+#   ChainedTest, CoupledTestCase, CrapMetric, JUnitAssertAlwaysFails,
+#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
+#   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
+#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   NoScriptBindings, OneTopLevelClass, UseAssertEqualsInsteadOfAssertTrue,
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField
+#   UseAssertTrueInsteadOfNegation
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

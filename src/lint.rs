@@ -120,6 +120,7 @@ const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    classes::RULES,
     javadoc::RULES,
     grails::RULES,
 ];
@@ -170,6 +171,7 @@ mod avoided;
 mod basic;
 mod braces;
 mod calls;
+mod classes;
 mod concurrency;
 mod conventions;
 mod design;

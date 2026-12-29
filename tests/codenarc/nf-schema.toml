@@ -299,6 +299,34 @@ ParameterReassignment = false
 PrivateFieldCouldBeFinal = false
 StaticFieldsBeforeInstanceFields = false
 StaticMethodsBeforeInstanceMethods = false
+AbstractClassWithPublicConstructor = false
+AbstractClassWithoutAbstractMethod = false
+AssignCollectionSort = false
+AssignCollectionUnique = false
+CloneWithoutCloneable = false
+ConstantsOnlyInterface = false
+DirectConnectionManagement = false
+EmptyMethodInAbstractClass = false
+FinalClassWithProtectedMember = false
+JdbcConnectionReference = false
+JdbcResultSetReference = false
+JdbcStatementReference = false
+MissingOverrideAnnotation = false
+NoFloat = false
+NoJavaUtilDate = false
+NonFinalSubclassOfSensitiveInterface = true
+OptionalCollectionReturnType = false
+OptionalField = false
+OptionalMethodParameter = false
+PublicInstanceField = false
+PublicMethodsBeforeNonPublicMethods = false
+StatelessSingleton = false
+SwallowThreadDeath = true
+SystemRunFinalizersOnExit = true
+UnsafeImplementationAsMap = false
+UseCollectMany = false
+UseCollectNested = false
+VolatileLongOrDoubleField = true
 JavadocConsecutiveEmptyLines = false
 JavadocEmptyAuthorTag = false
 JavadocEmptyExceptionTag = false
@@ -325,7 +353,3 @@ GrailsPublicControllerMethod = false
 GrailsServletContextReference = false
 GrailsStatelessService = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
-
-# Enabled in the source, no groovyfmt equivalent yet (4):
-#   NonFinalSubclassOfSensitiveInterface, SwallowThreadDeath, SystemRunFinalizersOnExit,
-#   VolatileLongOrDoubleField
