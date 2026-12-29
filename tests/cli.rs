@@ -5193,6 +5193,39 @@ fn an_option_value_after_an_equals_sign_need_not_be_utf8() {
 
 #[cfg(unix)]
 #[test]
+fn a_baseline_that_is_a_pipe_is_refused_unopened() {
+    let d = Dir::new("baseline-fifo");
+    d.write("A.groovy", "class A { }\n");
+    d.write(".groovyfmt.toml", "baseline = \"b.json\"\n");
+    let made = Command::new("mkfifo").arg(d.0.join("b.json")).status();
+    assert!(made.unwrap().success());
+    // opening it would wait for a writer
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("not a regular file"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_run_that_only_formats_compiles_no_pattern() {
+    let d = Dir::new("patterns-unused");
+    d.write("A.groovy", "class A { }\n");
+    let one = |i| format!("{{ regex = '(?:a{{90}}){{40}}{i}' }}");
+    let all: Vec<String> = (0..100).map(one).collect();
+    let toml = format!("[lint]\nIllegalRegex = [{}]\n", all.join(", "));
+    d.write(".groovyfmt.toml", &toml);
+    let o = run(&d.0, &["--check", "A.groovy"], None);
+    assert_ne!(o.status.code(), Some(2), "{}", stderr(&o));
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert_eq!(o.status.code(), Some(2));
+    let e = stderr(&o);
+    assert!(
+        e.contains(".groovyfmt.toml: ") && e.contains("more than 8 MB"),
+        "{e}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn config_from_a_pipe() {
     // `--config <(...)`: a FIFO, not a regular file
     let d = Dir::new("config-fifo");

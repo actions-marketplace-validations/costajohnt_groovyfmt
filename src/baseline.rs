@@ -166,15 +166,16 @@ impl Baseline {
         Ok(Baseline { files })
     }
 
-    /// Read `file` as source files are read: a regular file (checked on the opened handle,
-    /// so not a directory, FIFO or device), at most `MAX_FILE_BYTES`, UTF-8. Errors name the
+    /// Read `file` as source files are read: a regular file (checked before it is opened, as
+    /// opening a FIFO waits for a writer, and on the opened handle), at most `MAX_FILE_BYTES`, UTF-8. Errors name the
     /// file and the problem, never its content.
     pub fn load(file: &Path) -> Result<Baseline, String> {
         let err = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::display_path(file));
         let not_file = || err(&"the baseline is not a regular file");
-        // Windows refuses to open a directory at all, with "Access is denied"
-        let f = std::fs::File::open(file)
-            .map_err(|e| if file.is_dir() { not_file() } else { err(&e) })?;
+        if !std::fs::metadata(file).map_err(|e| err(&e))?.is_file() {
+            return Err(not_file());
+        }
+        let f = std::fs::File::open(file).map_err(|e| err(&e))?;
         let meta = f.metadata().map_err(|e| err(&e))?;
         if !meta.is_file() {
             return Err(not_file());

@@ -624,7 +624,9 @@ RequiredRegex = { regex = 'Copyright \d{4}', violationMessage = "no license head
 
 groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different names to IllegalClassReference and IllegalSubclass, as in CodeNarc. `*.Mailer,Mailer` takes both.
 
-So that a config can't hold up a run or fill the memory, there are two limits for one file:
+So that a config can't hold up a run or fill the memory, all regular expressions of the configs a run uses may take 8 MB of memory together, once compiled. Equal ones count once. The largest in public configurations take less than 26 KB. A config that goes over that is an error, which names it and the option. A run that only formats compiles none, so `--check` doesn't tell of it, nor of all that can be wrong with a regular expression.
+
+For one file there are two limits more:
 
 - The patterns and lists of names in all options together get 600 million steps, which can take several seconds: 3 for the slowest pattern measured on an idle build machine, 6 for one on a busy server. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
 - All settings of these rules and of those on sizes together make at most 100,000 reports.
@@ -1217,7 +1219,7 @@ With `-v` it also prints, on stderr, each ruleset read, each rule with whether i
 - Any other ruleset a configuration references is read only from inside the directory of the file named on the command line. It is looked up from the referencing file's directory and the directories above it, since CodeNarc reads `file:` paths from where the build runs. URLs (`http:` and the like), absolute paths and paths that lead out of that directory, symlinks included, are reported and skipped.
 - The XML reader takes CodeNarc's ruleset schema only. It refuses DTDs, entities other than XML's own and character references, and nesting deeper than 8.
 - Files over 1 MiB are refused, and rulesets may reference each other at most 8 deep. A directory, FIFO or device named as a ruleset is never opened.
-- Each file is read once however often it is referenced. An import that would follow more than 100,000 references, or read more than 256 files or 16 MiB in all, stops with an error.
+- Each file is read once however often it is referenced. An import that would follow more than 10,000 references, read more than 256 files or 16 MiB in all, or copy more than 16 MiB of rules by its references, stops with an error.
 - Text from a configuration (paths, values, statements) is printed with control characters escaped and `##[` defused, so it stays inside its comment and can't pass for a CI workflow command.
 - The exit status is 0 when it printed a table, and 2 when a file can't be read or isn't a CodeNarc configuration.
 
