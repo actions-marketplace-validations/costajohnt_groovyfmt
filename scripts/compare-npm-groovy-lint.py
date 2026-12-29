@@ -33,7 +33,7 @@ compiles), a source in another encoding, a link that leaves it, and any configur
 network, no home directory and no capabilities, and can only write to an empty directory of its
 own (Linux, `unshare` and `setpriv`).
 """
-import argparse, collections, difflib, json, os, re, shutil, stat, subprocess, sys, time
+import argparse, collections, difflib, json, os, re, shutil, stat, subprocess, sys, time, zipfile
 
 # repository, commit, the directory to lint ("." is the root), the configuration if it isn't in it
 PROJECTS = [l.split() for l in '''
@@ -165,6 +165,7 @@ ap.add_argument('--ngl')
 ap.add_argument('--java')
 ap.add_argument('--groovy')
 ap.add_argument('--commit', help='the commit of groovyfmt, for the page, if it is not a release')
+ap.add_argument('--keep', action='store_true', help='fix: keep what the fixes of npm-groovy-lint made in an earlier run')
 ap.add_argument('--only', default='', help='only projects whose name contains this')
 ap.add_argument('steps', nargs='+')
 A = ap.parse_args()
@@ -326,9 +327,29 @@ def gf_rules():
     return set(re.findall(r'(?m)^(?:on|off)\s+(\w+)', subprocess.run([A.groovyfmt, '--rules', '--config', '/dev/null'], capture_output=True, text=True).stdout))
 
 
-def codenarc_rules():
+# CodeNarc's rules that groovyfmt has nothing for, and why
+NO_RULE = {
+    'need the compiled classes of the code': 'ClassNotSerializable CpsCallFromNonCpsMethod ExpressionInCpsMethodNotSerializable ForbiddenCallInCpsMethod ParameterOrReturnTypeNotSerializable',
+    'needs a report on test coverage': 'CrapMetric',
+    'are on the spaces around `//` and `/*`': 'SpaceAfterCommentDelimiter SpaceBeforeCommentDelimiter',
+    'have no equivalent yet': 'ClosureInGString NoScriptBindings',
+}
+# and one that it has under another name
+OTHER_NAME = {'SpockMissingAssert': 'SpockUnassertedCondition'}
+
+
+def ngl_rules():
+    """The rules in the configuration "all" of npm-groovy-lint."""
     j = json.load(open(f'{A.ngl}/npm-groovy-lint/lib/.groovylintrc-all.json'))['rules']
     return {r.split('.')[-1] for r in j}
+
+
+def codenarc_rules():
+    """The rules in the rule sets of npm-groovy-lint's CodeNarc: some are not in its configuration "all"."""
+    d = f'{A.ngl}/npm-groovy-lint/lib/java'
+    with zipfile.ZipFile(f'{d}/{next(f for f in os.listdir(d) if f.startswith("CodeNarc-"))}') as z:
+        sets = [z.read(n).decode() for n in z.namelist() if re.fullmatch(r'rulesets/[\w-]+\.xml', n)]
+    return set(re.findall(r'''class=['"]org\.codenarc\.rule\.\w+\.(\w+)Rule['"]''', ''.join(sets)))
 
 
 def reports(p, kind):
@@ -416,6 +437,7 @@ EXTRA = [
     ('AssignmentToStaticFieldFromInstanceMethod', '', THEIRS, "a script's static @Field is missed"),
     ('UnusedVariable', r'=\s*\w+(\s*\{|\()', THEIRS, 'a variable whose only use is in its own value, where Groovy does not know it yet'),
     ('ParameterReassignment', '', THEIRS, 'a parameter of a constructor'),
+    ('NoJavaUtilDate', '', THEIRS, 'a `new Date()` in an argument of a call'),
     ('UnnecessarySetter', '', PURPOSE, 'a setter call in a closure is reported too'),
     ('Block(Starts|Ends)WithBlankLine', '', PURPOSE, 'a block whose header takes several lines is reported too'),
 ]
@@ -443,7 +465,7 @@ def missed(p, f, r, l, m, lines, st, broken):
         if 'already contains' in m and f.endswith('.nf'):
             return THEIRS, 'NglParseError: names that Nextflow accepts'
         if 'returns void' in m:
-            return LACKS, 'NglParseError: a void method that returns a value'
+            return THEIRS, 'NglParseError: a void method that returns a value, in a Jenkins pipeline, where that works'
         if '#include' in m:
             return THEIRS, "NglParseError: Hubitat's #include"
         if NOT_GROOVY.search(m):
@@ -485,11 +507,13 @@ def extra(p, f, r, l, m, lines, st, broken):
     return next((x[2:] for x in EXTRA if re.fullmatch(x[0], r) and re.search(x[1], lines[l - 1])), None)
 
 
+# groovyfmt's reports on what Groovy can't read, which npm-groovy-lint has as NglParseError
+SYNTAX = 'ParseError', 'Groovy24EmptyElement', 'UnescapedDollar'
 RULES = []
 
 
 def compare(ps):
-    RULES[:] = [gf_rules(), codenarc_rules()]
+    RULES[:] = [gf_rules(), codenarc_rules() | ngl_rules()]
     rows, picked = [], collections.Counter()
     for p in ps:
         n, g, state = load(p)
@@ -511,9 +535,9 @@ def compare(ps):
             broken = any(r == 'NglParseError' and NOT_GROOVY.search(m) for r, l, m in a)
             # npm-groovy-lint's parse error and ours are the same report, on whatever lines
             for x in [x for x in a if x[0] == 'NglParseError' and NOT_GROOVY.search(x[2])]:
-                if any(y[0] in ('ParseError', 'Groovy24EmptyElement') for y in b):
+                if any(y[0] in SYNTAX for y in b):
                     a.remove(x)
-                    b = [y for y in b if y[0] not in ('ParseError', 'Groovy24EmptyElement')]
+                    b = [y for y in b if y[0] not in SYNTAX]
                     add(*x[:2], 'same', '', x[2])
             hit = pairs(a, b, 0)
             for (r, l, m), y in hit:
@@ -619,7 +643,8 @@ def fix(p):
     run = f'{W}/run'
     os.makedirs(W + '/fixed', exist_ok=True)
     line = []
-    for a, b in (f'{W}/repos/{name(p)}', at('ngl1')), (at('ngl1'), at('ngl2')):
+    kept = A.keep and os.path.isdir(at('ngl2')) and os.path.exists(out(p, 'after-ngl1'))
+    for a, b in () if kept else ((f'{W}/repos/{name(p)}', at('ngl1')), (at('ngl1'), at('ngl2'))):
         t = time.monotonic()
         r = sandboxed(f'{run}/src/{p[2]}', [*ngl_args(p), '--noserver', '--fix', '--failon', 'none', '--output', run + '/fix.json'], out(p, 'fix'), a)
         line.append(f'{time.monotonic() - t:.1f} s, exit {r.returncode}')
@@ -638,7 +663,7 @@ def fix(p):
     r = subprocess.run([A.groovyfmt, '.'], cwd=f'{at("gfs")}/{p[2]}', capture_output=True, text=True, errors='replace')
     if r.returncode > 1:
         print(r.stderr[-500:])
-    for k in KINDS:
+    for k in KINDS[1:] if kept else KINDS:
         o = out(p, 'after-' + k)
         if os.path.exists(o):
             os.remove(o)
@@ -921,16 +946,16 @@ def page():
          'projects': len(PROJECTS), 'files': c['files']['both'], 'files only npm-groovy-lint': c['files'].get('only npm-groovy-lint', 0),
          'files only groovyfmt': c['files'].get('only groovyfmt', 0), 'reports': c['reports'], 'rules': len(gf_rules())}
     mine = [('Both report it on the same line', 'same'), ('On layout: `groovyfmt --check` does this', LAYOUT), ('Both report it, on another line', LINE),
-            ('CodeNarc or npm-groovy-lint is wrong', THEIRS), ('Left out on purpose', PURPOSE), ('groovyfmt has no such rule', LACKS),
+            ('CodeNarc or npm-groovy-lint is wrong', THEIRS), ('Left out on purpose', PURPOSE), ('groovyfmt has no rule for it', LACKS),
             ('In a directory named `build`, which groovyfmt skips', BUILD), ('groovyfmt misses it', OURS)]
     assert sum(count(g, 'npm') for _, g in mine) == c['reports'], [(g, count(g, 'npm')) for _, g in mine]
     v['reports table'] = table(['Reports of npm-groovy-lint', ''], [(a, num(count(g, 'npm'))) for a, g in mine] + [('All', num(c['reports']))])
     v['ours table'] = table(['Reports only groovyfmt has', ''], [(a, num(count(g, 'gf'))) for a, g in (
         ('CodeNarc misses it', THEIRS), ("A rule of groovyfmt's own", "a rule of groovyfmt's own"), ('In a file that npm-groovy-lint does not read', 'only in a file that groovyfmt alone reads'),
         ('Reported on purpose', PURPOSE), ('groovyfmt is wrong', OURS)) if count(g, 'gf')])
-    for n, g, side in ('missing', LACKS, 'npm'), ('purpose', PURPOSE, None), ('theirs', THEIRS, 'npm'), ('theirs missed', THEIRS, 'gf'), ('misses', OURS, None):
-        t = collections.Counter((r[1] if g != LACKS or 'void' in r[1] else r[2]) for r in rows if r[0] == g and side in (None, r[4]))
-        v[n + ' table'] = table(['Rule' if g == LACKS else 'What', 'Reports'], [(a[:1].upper() + a[1:] if a[:1] != '`' else a, num(b)) for a, b in sorted(t.items(), key=lambda x: (-x[1], x[0]))])
+    for n, g, side in ('purpose', PURPOSE, None), ('theirs', THEIRS, 'npm'), ('theirs missed', THEIRS, 'gf'), ('misses', OURS, None):
+        t = collections.Counter(r[1] for r in rows if r[0] == g and side in (None, r[4]))
+        v[n + ' table'] = table(['What', 'Reports'], [(a[:1].upper() + a[1:] if a[:1] != '`' else a, num(b)) for a, b in sorted(t.items(), key=lambda x: (-x[1], x[0]))])
         v[n] = sum(t.values())
     v['exits table'] = table(['`--failon`', 'both fail', 'both pass', 'only npm-groovy-lint fails', 'only groovyfmt fails'],
                              [(x, e['both fail'], e['both pass'], len(e['only npm-groovy-lint fails']), len(e['only groovyfmt fails'])) for x, e in c['exits'].items()])
@@ -965,6 +990,9 @@ def page():
     for a, x, y in ('only theirs', 'after-ngl1', 'after-gfs'), ('only ours', 'after-gfs', 'after-ngl1'):
         t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gfs', r)) for r in f['left']['ngl'] if at(x, r) < at(y, r) and at(x, r) < at('ngl', r)), key=lambda t: (-abs(t[2] - t[3]), t[0]))
         v[a + ' table'] = table(['Rule', 'before', 'after npm-groovy-lint', 'after groovyfmt'], t)
+    every = set().union(*f['left'].values())
+    t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gfs', r)) for r in every if max(at('after-ngl1', r), at('after-gfs', r)) > at('ngl', r)), key=lambda t: (-max(t[2:]), t[0]))
+    v['more table'] = table(['Rule', 'before', 'after npm-groovy-lint', 'after groovyfmt'], t)
     for a, x in k.items():
         assert all(x['before'].values()) and all(x['gf'].values()), (a, x)
         assert (a in UNDO) != all(x['ngl'].values()), (a, x)
@@ -980,8 +1008,13 @@ def page():
     v['memory table'] = table(['Most memory', 'npm-groovy-lint', 'with its server running', 'groovyfmt'],
                               [(a, *(f'{num(g(t[x + " mb"] for t in T))} MB' for x in ('cold', 'server', 'groovyfmt'))) for a, g in (('in the smallest run', min), ('in the largest run', max))])
     v['server first'] = s(max(t['server first'] for t in T))
-    lacks = sorted(codenarc_rules() - gf_rules() - FORMATTER)
-    v['rules missing'], v['missing rules'] = len(lacks), ', '.join(lacks)
+    have, theirs, codenarc = gf_rules(), ngl_rules(), codenarc_rules()
+    no_rule = sorted(' '.join(NO_RULE.values()).split())
+    # the page says that groovyfmt covers every rule of npm-groovy-lint, and what of CodeNarc's it doesn't
+    assert not theirs - have - FORMATTER and not count(LACKS), (theirs - have - FORMATTER, count(LACKS))
+    assert sorted(codenarc - have - FORMATTER - set(OTHER_NAME)) == no_rule and set(OTHER_NAME.values()) <= have, codenarc - have - FORMATTER
+    v.update({'their rules': len(theirs), 'rules of the same name': len(theirs & have), 'rules for the formatter': len(theirs & FORMATTER),
+              'rules of codenarc': len(codenarc), 'rules left out': len(no_rule), 'no rule list': '\n'.join(f'  - {len(x.split())} {why}: {", ".join(x.split())}' for why, x in NO_RULE.items())})
     v['cores'] = os.cpu_count()
     v.update({'total ' + x: s(total[x]) for x in ('cold', 'server', 'groovyfmt')})
     if A.commit:
@@ -989,7 +1022,7 @@ def page():
     v['date'] = time.strftime('%Y-%m-%d', time.gmtime(os.path.getmtime(f'{W}/out/sum-compare.json')))
     v['same'], v['layout stays'] = count('same', 'npm'), l['the line is in the diff'] + l['the file is flagged']
     v['stays'] = round(100 * (v['same'] + v['layout stays']) / c['reports'])
-    v['missing rule reports'] = sum(r[0] == LACKS and r[2] in lacks for r in rows)
+    v['compile reports'] = sum(r[0] == THEIRS and r[2] == 'NglParseError' for r in rows)
     v['memory'] = round(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 1e9)
     v['cpu'] = os.uname().machine
     v['node'] = subprocess.run([NODE, '--version'], capture_output=True, text=True).stdout.strip().lstrip('v')
