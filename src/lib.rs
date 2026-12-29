@@ -233,8 +233,9 @@ pub fn text<'a>(n: Node, src: &'a str) -> &'a str {
     src.get(n.byte_range()).unwrap_or("")
 }
 
-/// First ERROR or MISSING node in document order, if any.
-pub fn first_error(tree: &Tree) -> Option<Node<'_>> {
+/// First ERROR or MISSING node in document order, if any, and the node it is in, for which
+/// `Node::parent` can overflow the stack (see `syntax::describe`).
+pub fn first_error(tree: &Tree) -> Option<(Node<'_>, Option<Node<'_>>)> {
     if !tree.root_node().has_error() {
         return None;
     }
@@ -242,7 +243,7 @@ pub fn first_error(tree: &Tree) -> Option<Node<'_>> {
     loop {
         let n = c.node();
         if n.is_error() || n.is_missing() {
-            return Some(n);
+            return Some((n, c.goto_parent().then(|| c.node())));
         }
         if n.has_error() && c.goto_first_child() {
             continue;
@@ -627,6 +628,48 @@ const BUILD_FILES: &[&str] = &[
     "pom.xml",
 ];
 
+/// The memory this thread holds, for the tests that bound it.
+#[cfg(test)]
+pub(crate) mod memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    struct Counting;
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn add(bytes: usize, sign: isize) {
+        // a thread that ends frees memory after its counter is gone
+        let _ = LIVE.try_with(|l| l.set(l.get() + sign * bytes.cast_signed()));
+    }
+
+    // SAFETY: the system's allocator does all of it; the counter allocates nothing. `realloc`
+    // is the default one, which calls these two.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            add(layout.size(), 1);
+            // SAFETY: as the caller promises
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            add(layout.size(), -1);
+            // SAFETY: as the caller promises
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// In bytes. Less than zero where it freed more of what others allocated.
+    pub fn live() -> isize {
+        LIVE.get()
+    }
+}
+
 /// For the tests that guard against quadratic (or worse) blow-ups: how cost grows with input
 /// size, measured so that a loaded machine doesn't fail them. A fixed limit in seconds did:
 /// on a shared box at load 15 the linear tests took 3 to 4 times longer, in parallel with the
@@ -816,6 +859,26 @@ mod tests {
         assert_eq!(seen, 15, "a kind of each, and an error");
     }
 
+    /// `Node::parent` of an empty node looks through all levels by recursion.
+    #[test]
+    fn a_missing_node_far_down_has_a_parent() {
+        for (unit, parent) in [
+            ("!", "unary_expression"),
+            ("if (a) ", "expression_statement"),
+        ] {
+            let src = format!("x = 1\n{}", unit.repeat(30_000));
+            let kinds = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let tree = super::parse(&src);
+                    let (n, parent) = super::first_error(&tree).unwrap();
+                    (n.is_missing(), parent.unwrap().kind().to_string())
+                });
+            let kinds = kinds.unwrap().join().unwrap();
+            assert_eq!(kinds, (true, parent.to_string()), "{unit}");
+        }
+    }
+
     /// The scanner's lookaheads past a `{…}` or `(…)` stop after a fixed number of steps, so
     /// lines that each start one and never close it (or hide its close in a slashy string,
     /// which the lookahead doesn't know) parse in linear time, not quadratic.
@@ -839,11 +902,37 @@ mod tests {
             "f(/*",
             // each operand read the rest of the line for an `else` after it (#312)
             "if (x) o.f a - ",
+            // each `#` counted its column from the start of the line, or, after a lone
+            // carriage return, from the start of the file
+            "a#",
+            "a # ",
+            "\r#include a",
+            "\rin#include a",
+            // each `/` looked for the end of a slashy string past every escaped one
+            "\\/",
         ] {
             let run = |n: usize| {
                 std::hint::black_box(super::parse(&line.repeat(n)));
             };
             crate::scaling::assert_scales_up_to(&format!("{line:?}"), run, 2_000, 256_000, 4, 8);
+        }
+        // each `@` looked past all that follow for an array dimension
+        let run = |n: usize| {
+            std::hint::black_box(super::parse(&format!("f({}", "@".repeat(n))));
+        };
+        crate::scaling::assert_scales_up_to("f(@", run, 2_000, 256_000, 4, 8);
+    }
+
+    /// The scanner looks past a closure, an argument list or an index for what follows it, up
+    /// to 4,000 steps. Nested ones make it look again at each level, so a level takes from
+    /// those steps: within them the time doesn't grow with the square of the depth either.
+    #[test]
+    fn scanner_lookahead_is_linear_in_the_nesting() {
+        for open in ["a{", "${", "a.b f(", "(a?["] {
+            let run = |n: usize| {
+                std::hint::black_box(super::parse(&open.repeat(n)));
+            };
+            crate::scaling::assert_scales_up_to(&format!("{open:?}"), run, 200, 800, 4, 8);
         }
     }
 

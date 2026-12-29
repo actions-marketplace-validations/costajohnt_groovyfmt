@@ -14,7 +14,7 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::ast::{Call, Lazy, Source, call, statements, unparen};
+use super::ast::{Call, Lazy, Source, call, operator, statements, unparen};
 use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
@@ -320,6 +320,38 @@ fn step_pipelines(src: &Source, n: Node, depth: usize, v: &mut Vec<Violation>) {
             _ => {}
         }
     }
+}
+
+/// Whether Jenkins runs the file as a pipeline, by its name, by what is at its top level
+/// (`pipeline { }`, `node { }`, `library` or `@Library`), or as a class of a shared library. The
+/// last looks on disk.
+pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    let root = src.root();
+    name.is_some_and(|n| crate::is_jenkinsfile(&n))
+        || library_step(path)
+        || root.named_children(&mut root.walk()).any(|n| {
+            let t = text(n, src);
+            let first = t.split(|c: char| !(c.is_alphanumeric() || c == '_')).next();
+            n.kind() == "pipeline_statement"
+                || !n.kind().ends_with("_declaration") && matches!(first, Some("node" | "library"))
+                || t.starts_with("@Library")
+        })
+        || library_class(path)
+}
+
+/// A class of a shared library: under a `src` directory with a `vars` beside it that has a step.
+fn library_class(path: &Path) -> bool {
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let path = crate::config::normalize(&path);
+    let mut sources = path.ancestors().skip(1).filter(|d| d.ends_with("src"));
+    sources.any(|src| {
+        let steps = std::fs::read_dir(src.with_file_name("vars"));
+        let mut steps = steps.into_iter().flatten().flatten();
+        steps.any(|e| library_step(&e.path()))
+    })
 }
 
 /// A shared library's global step, `vars/<name>.groovy`, whose `call` method Jenkins runs
@@ -1017,29 +1049,32 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
 }
 
 fn env_value(n: Node, src: &Source) -> bool {
-    match n.kind() {
+    let mut n = unparen(n);
+    if matches!(
+        n.kind(),
         "string_literal" | "number_literal" | "boolean_literal" | "null_literal"
-        | "method_invocation" | "command_chain" => true,
-        // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
-        "unary_expression" => true,
-        "parenthesized_expression" => n.named_child(0).is_some_and(|c| env_value(c, src)),
-        "binary_expression" => {
-            n.child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "+")
-                && n.child_by_field_name("left")
-                    .is_some_and(|l| concat_part(l, src))
-                && n.child_by_field_name("right")
-                    .is_some_and(|r| env_literal(r, src))
-        }
-        _ => false,
+            | "method_invocation" | "command_chain"
+            // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
+            | "unary_expression"
+    ) {
+        return true;
     }
-}
-
-/// The left side of a `+` in an environment value: a literal, or another `+` of them
-/// (ModelParser.envValueForStringConcat).
-fn concat_part(n: Node, src: &Source) -> bool {
-    let n = unparen(n);
-    env_literal(n, src) || (n.kind() == "binary_expression" && env_value(n, src))
+    // a `+` has a literal on the right, and on the left one or another `+` of them
+    // (ModelParser.envValueForStringConcat)
+    while n.kind() == "binary_expression" && operator(n) == "+" {
+        let right = n.child_by_field_name("right");
+        let Some(left) = n
+            .child_by_field_name("left")
+            .filter(|_| right.is_some_and(|r| env_literal(r, src)))
+        else {
+            return false;
+        };
+        n = unparen(left);
+        if env_literal(n, src) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A literal in a `+` of an environment value. Parentheses don't count (Groovy's AST has
@@ -1735,6 +1770,11 @@ mod tests {
             "A = 'b'\nB = \"${env.X}\"\nC = credentials('c')\nD = currentBuild.getNumber()\nE = readFile 'Version'\nF = 'a' + \"b\" + 1\nG = 1\nH = true\nI = '''x\ny'''\n_J = ('k')\nK = -1",
         );
         assert_eq!(rules(&src), vec![]);
+        // a comment in the parentheses is no value
+        let src = env(
+            "A = (/* c */ 'a')\nB = ('a' /* c */)\nC = (/* c */ ('a')) + (// c\n'b')\nD = (/* c */ env.X)",
+        );
+        assert_eq!(rules(&src), vec![("JenkinsEnvironmentEntry", 8)]);
         // #222: a declaration of one variable with a value is an entry (horizon-sdv's
         // `def kubernetesBasicPodTemplate = \"\"\"...`); its key and value are checked the same.
         // `def H = 1, I = 2` is two such declarations (#287).

@@ -261,10 +261,13 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
         let body = &content[lead..];
 
         if inside_token(&mut walk, line_start, src) {
-            // Line begins inside a multi-line string or comment: emit verbatim.
+            // Line begins inside a multi-line string or comment: emit verbatim, but for the
+            // whitespace after its end.
             row_indent.push(style.cols(&content[..lead]));
             verbatim.push(true);
-            out.push((content.to_string(), eol));
+            let keep = keeps_trailing(&mut walk, line_end, src, style);
+            let text = if keep { content } else { content.trim_end() };
+            out.push((text.to_string(), eol));
             bodies.push(None);
             shifted.push(None);
         } else if body.trim().is_empty() {
@@ -287,8 +290,8 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
             if indent > MAX_INDENT {
                 return Err("nesting too deep to format");
             }
-            let keep_trailing = line_end < src.len() && inside_token(&mut walk, line_end, src);
-            let text = if keep_trailing { body } else { body.trim_end() };
+            let keep = keeps_trailing(&mut walk, line_end, src, style);
+            let text = if keep { body } else { body.trim_end() };
             row_indent.push(indent);
             verbatim.push(false);
             let pad = style.pad(indent);
@@ -400,6 +403,13 @@ impl<'t> Walk<'t> {
         }
     }
 
+    /// Whether the offset last asked about is in a comment that isn't part of a string.
+    fn in_comment(&self) -> bool {
+        self.stack.last().is_some_and(|(n, _)| {
+            kind::is(*n, kind::COMMENT) && self.tokens.last() == Some(&Some(n.start_byte()))
+        })
+    }
+
     /// The nodes whose range holds `byte`, root first and the root always, as
     /// `descendant_for_byte_range(byte, byte + 1)` and its parents would give them (an
     /// error-free tree has no empty nodes). `byte` is never less than the previous one.
@@ -460,6 +470,12 @@ fn inside_token(walk: &mut Walk, byte: usize, src: &str) -> bool {
     // the outermost starts first, so it decides for all of them
     let depth = walk.seek(byte).len();
     walk.tokens[depth - 1].is_some_and(|start| start < byte)
+}
+
+/// Whether the whitespace before `line_end` stays: it is in a string, or in a comment that
+/// `normalize_spacing` doesn't clean up.
+fn keeps_trailing(walk: &mut Walk, line_end: usize, src: &str, style: &Style) -> bool {
+    inside_token(walk, line_end, src) && !(style.normalize_spacing && walk.in_comment())
 }
 
 /// The leaf at `pos` and its ancestors.
@@ -936,6 +952,27 @@ mod tests {
     #[test]
     fn trailing_whitespace_inside_multiline_tokens_survives() {
         let src = "def s = '''abc   \nx'''\n/* a   \n b */\n";
+        assert_eq!(format(src, &Style::default()), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn trailing_whitespace_after_multiline_tokens_goes() {
+        let src = "def s = '''a \nb ''' \t\n/* a \n b */  \nx()\n/* c \n */  y()  \n";
+        let want = "def s = '''a \nb '''\n/* a \n b */\nx()\n/* c \n */  y()\n";
+        assert_eq!(fmt(src), want);
+    }
+
+    /// Only with `normalize_spacing`, and never in a string.
+    #[test]
+    fn trailing_whitespace_in_comments() {
+        let style = Style {
+            normalize_spacing: true,
+            ..Style::default()
+        };
+        let src = "/**  \r\n * a\t\r\n * \r\n \r\n */\ndef f() { } /* b \n c */\ndef s = \"\"\"d \n${x /* e \n */} \n\"\"\"\ndef t = '''/* \n */ \n'''\n";
+        let want = "/**\r\n * a\r\n *\r\n\r\n */\ndef f() { } /* b\n c */\ndef s = \"\"\"d \n${x /* e \n */} \n\"\"\"\ndef t = '''/* \n */ \n'''\n";
+        assert_eq!(format(src, &style), Outcome::Formatted(want.into()));
+        assert_eq!(format(want, &style), Outcome::Unchanged);
         assert_eq!(format(src, &Style::default()), Outcome::Unchanged);
     }
 

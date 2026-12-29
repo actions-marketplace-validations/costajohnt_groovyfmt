@@ -120,6 +120,10 @@ const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    classes::RULES,
+    javadoc::RULES,
+    grails::RULES,
+    unit_tests::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -168,6 +172,7 @@ mod avoided;
 mod basic;
 mod braces;
 mod calls;
+mod classes;
 mod concurrency;
 mod conventions;
 mod design;
@@ -178,14 +183,16 @@ mod explicit;
 mod general;
 mod generic;
 mod gradle;
+mod grails;
 mod imports;
+mod javadoc;
 mod jenkins;
 mod junit;
 mod layout;
 mod logging;
 mod naming;
 pub mod options;
-mod pattern;
+pub mod pattern;
 mod security;
 mod serialization;
 mod shorter;
@@ -195,17 +202,17 @@ mod spock;
 mod style;
 mod suppress;
 mod themes;
+mod unit_tests;
 mod unnecessary;
 mod unused;
 
 pub(crate) use ast::Source;
 pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
-use general::{
-    constant_value, has_interpolation, import_has, is_empty_block, is_literal, rebound, words,
-};
+use general::{constant_value, has_interpolation, is_empty_block, is_literal, rebound, words};
 pub(crate) use general::{
-    dollar_names, dotted, hubitat_include, import_name, import_property_names, joins_declaration,
+    dollar_names, dotted, ends_full_name, hubitat_include, import_has, import_name,
+    import_property_names, joins_declaration,
 };
 pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
 pub(crate) use jenkins::library_step;
@@ -405,6 +412,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let local = std::cell::OnceCell::new();
     let source = ast::lazy(src, tree.root_node());
     general::imports(src, &nodes, &about, &mut v);
+    general::unescaped_dollars(src, &nodes, &about, &mut v);
     jenkins::check(path, src, &source, tree.root_node(), &mut v);
     gradle::check(path, &source, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
@@ -449,7 +457,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         directives,
         themed,
     ] = by_module;
-    basic::check(src, &source, &basic_nodes, &mut v);
+    basic::check(path, src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(
         src,
@@ -470,6 +478,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     }
     if base.themes.any(themes::CONVENTIONS) {
         conventions::check(path, src, base.options, &nodes, &about, &mut v);
+    }
+    if base.themes.any(themes::JAVADOC) {
+        javadoc::check(src, base.themes, base.options, &nodes, &about, &mut v);
     }
     if base.themes.any(themes::DUPLICATES) && !themes::is_test_file(path) {
         duplicates::check(src, base.themes, base.options, &nodes, &about, &mut v);
@@ -634,6 +645,23 @@ fn own_lines(src: &str, n: Node) -> Option<Edit> {
     )
 }
 
+/// The file to run the examples of `rule` in, for the rules on files of one kind; else `other`.
+#[cfg(test)]
+pub(crate) fn example_path(rule: &str, other: &'static str) -> &'static str {
+    match rule {
+        "GrailsDomainGormMethods" => other,
+        "JUnitAssertEqualsConstantActualValue" => "CartTest.groovy",
+        "GrailsStatelessService" => "grails-app/services/BookService.groovy",
+        "GrailsPublicControllerMethod" | "GrailsServletContextReference" => {
+            "grails-app/controllers/BookController.groovy"
+        }
+        _ if rule.starts_with("GrailsD") => "grails-app/domain/Book.groovy",
+        _ if rule.starts_with("Jenkins") => "Jenkinsfile",
+        _ if rule.starts_with("Gradle") => "build.gradle",
+        _ => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::themes::tests::unthemed;
@@ -778,6 +806,82 @@ mod tests {
         // a `$` in a single-quoted string is text
         let src = "import a.X\ndef s = '''\n\"${X}\"\n'''\n";
         assert_eq!(rules(src), vec![("UnusedImport", 1)]);
+    }
+
+    /// `a.b.C` is that class without the import too.
+    #[test]
+    fn a_full_name_is_no_use_of_the_import() {
+        for (used, unused) in [
+            ("a.b.C.f()", true),
+            ("new a.b.C()", true),
+            ("a.b.C x = null", true),
+            ("x = a.b.C", true),
+            ("a.b.C.f(); C.f()", false),
+            ("new a.b.C(C)", false),
+            ("x.a.b.C.f()", false),
+            ("b.C.f()", false),
+            ("d.C.f()", false),
+            ("C.f()", false),
+            ("f(\"${a.b.C.x}\")", false),
+            ("// a.b.C", false),
+        ] {
+            let src = format!("import a.b.C\n{used}\n");
+            let found = rules(&src);
+            assert_eq!(found.contains(&("UnusedImport", 1)), unused, "{used}");
+        }
+        // which class `C` is hangs on both imports
+        let both = "import a.b.C\nimport d.C\na.b.C.f()\n";
+        assert!(rules(both).iter().all(|(rule, _)| *rule != "UnusedImport"));
+        // the alias is another name, and a static import another thing
+        let src = "import a.b.C as D\nimport static a.b.C.x\na.b.C.f(D, x)\n";
+        assert_eq!(rules(src), vec![]);
+    }
+
+    #[test]
+    fn unescaped_dollar() {
+        // each tried on Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3; `false` compiles on one of them
+        for (code, found) in [
+            (r#""a $(b)""#, true),
+            (r#""$ a""#, true),
+            (r#""a$""#, true),
+            (r#""""$""""#, true),
+            (r#""$1""#, true),
+            (r#""\\$(a)""#, true),
+            (r#""$a$""#, true),
+            (r#""${a}$(b)""#, true),
+            (r#""${"$(b)"}""#, true),
+            (r#"["$(a)": 1]"#, true),
+            ("\"\"\"a\n $\n\"\"\"", true),
+            (r#""\$(a)""#, false),
+            (r#""$a ${a} $a.b""#, false),
+            (r#""$é""#, false),
+            (r#""$\u0061""#, false),
+            ("'$(a)'", false),
+            ("'''$(a)'''", false),
+            ("/$(a)$/", false),
+            ("$/$(a)/$", false),
+            ("a // $(b)", false),
+            // the grammar reads `"${` in `"""` as text
+            (r#""""f("${'$'}b/${'$'}c")""""#, false),
+            (r#""""{"v":"${a("${b}", '$1')}"}""""#, false),
+        ] {
+            let found_in = |src: &str| {
+                let vs = lint(src).unwrap();
+                vs.iter().filter(|v| v.rule == "UnescapedDollar").count()
+            };
+            let n = found_in(&format!("x = {code}\n"));
+            assert_eq!(n, usize::from(found), "{code}");
+        }
+        // at the dollar, and once for a string
+        let mut vs = lint("x = \"\"\"a\n  ${b} $(c) $(d)\n\"\"\"\n").unwrap();
+        vs.retain(|v| v.rule == "UnescapedDollar");
+        assert_eq!((vs.len(), vs[0].line, vs[0].col), (1, 2, 8));
+        let run = |n: usize| {
+            let one = "${a} $(b) ".repeat(n);
+            let src = format!("x = \"{one}\"\n{}", "y = \"$ a\"\n".repeat(n));
+            std::hint::black_box(lint(&src).unwrap());
+        };
+        crate::scaling::assert_scales_up_to("lone dollars", run, 250, 8_000, 4, 8);
     }
 
     #[test]
@@ -934,14 +1038,14 @@ mod tests {
             ("size", "x = ", "a.size() < 0 && ", "", "b ? 1 : 2\n", 4_000),
             // JenkinsEnvBooleanComparison
             ("env", "", "if (env.A == true) { a() }\n", "", "", 64_000),
-            // SpockUnassertedCondition, which recurses: a debug build's stack ends below 1,600
+            // SpockUnassertedCondition
             (
                 "spock",
                 "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
                 "if (a) { b == 1\n",
                 "}\n",
                 "} }\n",
-                800,
+                1_600,
             ),
         ] {
             let run = |n: usize| {
@@ -953,6 +1057,47 @@ mod tests {
             let bound = if max == 64_000 { 8 } else { 32 };
             crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, bound);
         }
+        // the bodies of nested `finally` blocks, and the classes around the members of one
+        for (what, unit, close) in [
+            ("finally", "try { a() } finally {\n", "return 1\n}\n"),
+            // SpockUnassertedCondition, on the call around each closure
+            ("nested closures in expect", "x.each {\n", "a.b == 1\n}\n"),
+            (
+                "nested classes",
+                "class A { private int b\nprivate c() { }\nprivate static d() { }\n",
+                "}\n",
+            ),
+        ] {
+            let run = |n: usize| {
+                let (head, tail) = if what.ends_with("expect") {
+                    (
+                        "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
+                        "} }\n",
+                    )
+                } else {
+                    ("", "")
+                };
+                let src = format!("{head}{}{}{tail}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
+        // each private method named as an operator looked for it in the whole class
+        let run = |n: usize| {
+            let src = format!(
+                "class A {{\n{}}}\n",
+                "private A minus(T1 a) { a }\n".repeat(n)
+            );
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("operators", run, 1_000, 64_000, 4, 8);
+        // the last statement of a block, before the comments at its end
+        let run = |n: usize| {
+            let src = format!("def f() {{\nreturn 1\n{}}}\n", "// a\n".repeat(n));
+            let v = themes::tests::lines(&src, "UnnecessaryReturnKeyword");
+            assert_eq!(v, [2]);
+        };
+        crate::scaling::assert_scales_up_to("comments at the end", run, 1_000, 64_000, 4, 8);
         // DeadCode climbs nothing, so 4 times the nesting is 4 times the work: jumps that are the
         // last of their block, and jumps with code after them
         for (what, unit, close) in [
@@ -989,6 +1134,95 @@ mod tests {
             std::hint::black_box(lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("equals", run, 1_000, 32_000, 4, 8);
+    }
+
+    /// The deepest nesting that is linted fits the stack, here the 2 MiB of a test's thread, as
+    /// of a worker's: of all kinds of nodes that a rule follows down.
+    #[test]
+    fn the_deepest_nesting_fits_the_stack() {
+        let spec = "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n";
+        let equals = "class A { boolean equals(Object o) { return ";
+        let env = "pipeline { agent any\nenvironment { A = ";
+        for (name, head, unit, middle, close, tail) in [
+            // SpockUnassertedCondition: the code, then a condition
+            ("A.groovy", spec, "if (a) {\n", "b == 1\n", "}\n", "} }\n"),
+            ("A.groovy", spec, "a.each {\n", "b == 1\n", "}\n", "} }\n"),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nwith(a) {\n",
+                "if (a) {\n",
+                "b == 1\n",
+                "}\n",
+                "} } }\n",
+            ),
+            ("A.groovy", spec, "a.b && ", "a.b\n", "", "} }\n"),
+            ("A.groovy", spec, "if (a) { ", "a == 1", " }", "\n} }\n"),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nif (a) { b == 1",
+                " && b == 1",
+                "",
+                "",
+                " } } }\n",
+            ),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nif (a) {\n",
+                "!(",
+                "b == 1",
+                ")",
+                "\n} } }\n",
+            ),
+            // EqualsOverloaded, EqualsAndHashCode: `this.is(o) || ...`
+            ("A.groovy", equals, "false || ", "false", "", " } }\n"),
+            ("A.groovy", equals, "(", "false", ")", " } }\n"),
+            // JenkinsEnvironmentEntry
+            ("Jenkinsfile", env, "'a' + ", "'a'", "", "\n} }\n"),
+            ("Jenkinsfile", env, "(", "'a'", ")", "\n} }\n"),
+            // paths: `is_path`, `plain_subject`
+            ("A.groovy", "x = a", ".b", "", "", " == 1\n"),
+            ("A.groovy", "x = a", ".b", " != 1 || a.b != 2", "", "\n"),
+            // plain nesting
+            ("A.groovy", "", "a {\n", "b()\n", "}\n", ""),
+            ("A.groovy", "x = ", "[", "1", "]", "\n"),
+            ("A.groovy", "x = ", "a ? 1 : ", "1", "", "\n"),
+            (
+                "A.groovy",
+                "",
+                "try { a() } finally {\n",
+                "return 1\n",
+                "}\n",
+                "",
+            ),
+            ("A.groovy", "", "class A {\n", "", "}\n", ""),
+            ("build.gradle", "", "tasks.x {\n", "b 1\n", "}\n", ""),
+            (
+                "Jenkinsfile",
+                "pipeline { agent any\nstages {",
+                "stage('a') { stages {\n",
+                "",
+                "} }\n",
+                "} }\n",
+            ),
+        ] {
+            let code = |n: usize| {
+                let (open, close) = (unit.repeat(n), close.repeat(n));
+                format!("{head}{open}{middle}{close}{tail}")
+            };
+            let depth = |n: usize| {
+                let mut deepest = 0;
+                crate::preorder_depth(crate::parse(&code(n)).root_node(), |_, d| {
+                    deepest = deepest.max(d);
+                    true
+                });
+                deepest
+            };
+            let each = (depth(60) - depth(20)) / 40;
+            assert!(each > 0, "{unit}");
+            let n = 60 + (MAX_DEPTH - depth(60)) / each;
+            assert!(depth(n) + each > MAX_DEPTH, "{unit}");
+            lint_file(Path::new(name), &code(n)).unwrap_or_else(|e| panic!("{unit}: {e}"));
+        }
     }
 
     #[test]
@@ -1255,7 +1489,10 @@ mod tests {
         for (name, src) in [
             ("A.groovy", more),
             ("B.groovy", "// groovyfmt-ignore DeadCode\nprintln 1\n"),
-            ("C.groovy", "class D {\n}\n"),
+            (
+                "C.groovy",
+                "class D {\n void f() { return 1 }\n def s = \"$(a)\"\n}\n",
+            ),
             ("Jenkinsfile", jenkins),
             (
                 "Jenkinsfile",
@@ -1275,7 +1512,8 @@ mod tests {
         for r in themes::PARTS.iter().copied().flatten() {
             let with = options::with_example(r.name);
             let cx = Context::new(|_| None).with_options(&with);
-            let vs = lint_with(Path::new("Example.groovy"), r.bad, &cx).expect("parses");
+            let path = example_path(r.name, "Example.groovy");
+            let vs = lint_with(Path::new(path), r.bad, &cx).expect("parses");
             emitted.extend(vs.iter().map(|v| v.rule));
         }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
@@ -1296,11 +1534,7 @@ mod tests {
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .filter(|w| w.starts_with(|c: char| c.is_alphabetic()))
                 .collect();
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "Example.groovy",
-            };
+            let path = example_path(r.name, "Example.groovy");
             for w in words {
                 for name in [format!("{w}{long}"), format!("{long}{w}")] {
                     let src = replace_word(r.bad, w, &name);
@@ -1550,14 +1784,13 @@ mod tests {
     fn explain_examples_show_their_rule_and_fixable_matches_the_fixes() {
         for r in RULES {
             // the domain rules look at the file name
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ if r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name) => {
-                    "Example.groovy"
-                }
-                _ => "MathSpec.groovy",
+            let named = r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name);
+            let other = if named {
+                "Example.groovy"
+            } else {
+                "MathSpec.groovy"
             };
+            let path = example_path(r.name, other);
             let with = options::with_example(r.name);
             let cx = Context::new(|_| None).with_options(&with);
             let fired = |src: &str| {

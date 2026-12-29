@@ -5,7 +5,7 @@
 use super::ast::{annotations, has_modifier};
 use super::general::{dotted, import_has, import_name};
 use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
-use super::pattern::{Reach, spend_for};
+use super::pattern::{MORE_BREAKS, Pattern, Reach, spend_for};
 use super::themes::{LONGEST_NAME, On, name_of};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -267,8 +267,19 @@ fn matches(
     };
     let src = look.src;
     let shown = quoted(re.text());
+    // a line break that `^` and `$` don't know: the text ends there, or can't be read at all
+    let other = src.find(MORE_BREAKS).filter(|_| re.by_lines());
+    let src = match other {
+        Some(_) if re.reach() == Reach::End => "",
+        Some(at) => &src[..at],
+        None => src,
+    };
     if required {
         if look.may_read(0, re.work(src.len()), rule, re.text()) && !re.finds(src) {
+            if other.is_some() {
+                look.other_break(src.len(), rule, re.text());
+                return;
+            }
             v.push(missing(
                 rule,
                 format!("nothing in the file matches {shown}"),
@@ -276,6 +287,15 @@ fn matches(
         }
         return;
     }
+    search(re, src, look, rule, v);
+    if other.is_some() {
+        look.other_break(src.len(), rule, re.text());
+    }
+}
+
+/// Reports what matches `re` in `src`.
+fn search(re: &Pattern, src: &str, look: &mut Look, rule: &'static str, v: &mut Vec<Violation>) {
+    let shown = quoted(re.text());
     // One match for each line, so that a line is searched once however long it is and however
     // much in it matches.
     let by_line = re.reach() == Reach::Line;
@@ -294,7 +314,7 @@ fn matches(
         };
         let text = &src[..end];
         let text = text.strip_suffix('\r').filter(|_| by_line).unwrap_or(text);
-        let found = re.find_at(text, from);
+        let found = re.find_at(text, from, text.len() == src.len());
         if found.is_none() && !by_line {
             return;
         }
@@ -424,8 +444,8 @@ fn on_line(
 }
 
 /// Code that names a class or something in it.
-struct Reference<'t> {
-    node: Node<'t>,
+pub(super) struct Reference<'t> {
+    pub node: Node<'t>,
     name: Cow<'t, str>,
     kind: Kind,
 }
@@ -442,7 +462,7 @@ enum Kind {
 
 impl Reference<'_> {
     /// The names in it that may be a class.
-    fn classes(&self) -> impl Iterator<Item = &str> {
+    pub fn classes(&self) -> impl Iterator<Item = &str> {
         let whole = (self.kind != Kind::Package).then_some(&*self.name);
         self.starts().chain(whole)
     }
@@ -474,7 +494,7 @@ const OTHER_NAMES: &[&str] = &[
 ];
 
 /// The names of classes in the file, as the code has them. One of over 255 bytes is none.
-fn references<'t>(src: &'t str, root: Node<'t>) -> Vec<Reference<'t>> {
+pub(super) fn references<'t>(src: &'t str, root: Node<'t>) -> Vec<Reference<'t>> {
     let mut found = Vec::new();
     let mut add = |node: Node<'t>, name: Cow<'t, str>, kind| {
         if name.len() <= LONGEST_NAME && !name.is_empty() {
@@ -890,7 +910,9 @@ interface Post {
                 // where Java's `find()`, one after another, has the first of a line
                 let (mut want, mut from) = (Vec::new(), 0);
                 while let Some(m) = whole.find_at(src, from) {
-                    if want.last() != Some(&row(m.start())) {
+                    // no line starts at the end
+                    let end = m.start() == src.len() && re.starts_with("(?m)^");
+                    if want.last() != Some(&row(m.start())) && !end {
                         want.push(row(m.start()));
                     }
                     let c = src[m.end()..].chars().next().map_or(1, char::len_utf8);
@@ -910,6 +932,31 @@ interface Post {
             r"{ regex = '\[\s+\d' }",
         );
         assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn line_breaks_that_a_pattern_does_not_know() {
+        let at = |src: &str, re: &str| {
+            let v = found(
+                "A.groovy",
+                src,
+                "IllegalRegex",
+                &format!("{{ regex = '{re}' }}"),
+            );
+            let shown = |v: &(usize, String)| (v.0, v.1.starts_with("not looked for"));
+            v.iter().map(shown).collect::<Vec<_>>()
+        };
+        let src = "a = 1\ns = 'x\u{2028}y'\na = 2\n";
+        assert_eq!(at(src, "(?m)^a"), [(1, false), (2, true)]);
+        assert_eq!(at(src, "a ="), [(1, false), (3, false)]);
+        assert_eq!(at(src, "x.y"), []);
+        // blank lines, and none after the last line break
+        assert_eq!(at("a = 1\n\nb = 2\n", "(?m)^$"), [(2, false)]);
+        assert_eq!(at("a = 1\n\nb = 2\n", r"(?m)^\s*$"), [(2, false)]);
+        let need = |src| found("A.groovy", src, "RequiredRegex", "{ regex = '(?m)^b$' }");
+        assert!(need("a = 1\nb\ns = 'x\u{2028}y'\n").is_empty());
+        let v = need("s = 'x\u{2028}y'\nb\n");
+        assert!(v.len() == 1 && v[0].1.contains("U+2028"), "{v:?}");
     }
 
     #[test]

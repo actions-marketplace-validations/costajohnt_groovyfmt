@@ -9,7 +9,6 @@ use super::options::{Opt, Preset, RuleOptions};
 use super::shorter::{MOST_CODE, is_whole};
 use super::simplify::moved;
 use super::themes::{Cx, arguments, called, type_name};
-use super::unnecessary::next_statement;
 use super::{Rule, Violation, at};
 use crate::text;
 use tree_sitter::Node;
@@ -366,8 +365,8 @@ fn instantiation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     {
         return;
     }
-    // `f []` reads an index, and compiled statically the list has the type written here
-    let sure = is_whole(cx, n) && !(t.kind() == "generic_type" && cx.shorter().is_static(cx));
+    // `f []` reads an index, and compiled statically `[]` is a List, not an ArrayList
+    let sure = is_whole(cx, n) && !cx.shorter().is_static(cx);
     v.push(Violation {
         fix: same
             .filter(|_| sure)
@@ -535,6 +534,27 @@ fn is_left_of(cx: &Cx, n: Node, op: &str) -> bool {
         })
 }
 
+/// Whether the call `n` may be what a Spock interaction expects: `1 * x.plus(2) >> 7`. Any
+/// statement that only multiplies or shifts is taken for one, as the file may not show that its
+/// class is a specification.
+fn in_interaction(cx: &Cx, n: Node) -> bool {
+    let mut at = n;
+    // a longer chain is taken for one, so that each of its calls doesn't go through all of it
+    for _ in 0..20 {
+        let Some(p) = cx.parent(at) else { return false };
+        let part_of_one = match p.kind() {
+            "binary_expression" => matches!(operator(p), "*" | ">>" | ">>>"),
+            "parenthesized_expression" => true,
+            _ => return p.kind() == "expression_statement" && at != n,
+        };
+        if !part_of_one {
+            return false;
+        }
+        at = p;
+    }
+    true
+}
+
 fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     let src = cx.src;
     let Some(call) = operation(cx, n) else { return };
@@ -553,6 +573,7 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
         || is_left_of(cx, n, op);
     let sure = !cx.shorter().is_static(cx)
         && !before_word(src, n)
+        && !in_interaction(cx, n)
         && match name {
             "equals" | "compareTo" | "mod" => false,
             "getAt" | "putAt" => {
@@ -569,7 +590,7 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
                 let alone = name == "getAt"
                     || cx
                         .statement(n)
-                        .is_some_and(|s| next_statement(cx, s).is_some());
+                        .is_some_and(|s| cx.is_dropped(s) && !cx.in_conditions(s));
                 let value = args
                     .get(1)
                     .is_none_or(|a| is_operand(*a) || a.kind() == "binary_expression");
@@ -865,5 +886,103 @@ mod tests {
             std::hint::black_box(walk(&format!("{}\n", one.repeat(n))));
         };
         crate::scaling::assert_scales_up_to("a line of calls", line, 250, 8_000, 4, 8);
+    }
+
+    // each of these gave another value, or did not compile, on one of Groovy 2.4, 3, 4 and 5
+
+    #[test]
+    fn put_at_as_the_value_of_a_branch() {
+        for body in [
+            "if (c) m.putAt('a', 1)\n  else g()",
+            "switch (c) {\n    case 1: m.putAt('a', 1); break\n  }",
+            "switch (c) {\n    case 1:\n      m.putAt('a', 1)\n    case 2: g()\n  }",
+        ] {
+            let src = format!("def f(c, m) {{\n  {body}\n}}\n");
+            reports_only("ExplicitCallToPutAtMethod", &[&src]);
+        }
+        // what follows doesn't run after it
+        reports_only(
+            "ExplicitCallToPutAtMethod",
+            &["m.putAt('a', 1)\n// c\ndef f() { }\nclass B { }\n"],
+        );
+        fixes(
+            "ExplicitCallToPutAtMethod",
+            &[
+                (
+                    "m.putAt('a', 1)\ndef f() { }\ng()\n",
+                    "m['a'] = 1\ndef f() { }\ng()\n",
+                ),
+                (
+                    "switch (c) {\n  case 1:\n    m.putAt('a', 1)\n    g()\n    break\n}\n",
+                    "switch (c) {\n  case 1:\n    m['a'] = 1\n    g()\n    break\n}\n",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn spock_interactions() {
+        for (rule, call) in [
+            ("ExplicitCallToPlusMethod", "calc.plus(2)"),
+            ("ExplicitCallToGetAtMethod", "calc.getAt(0)"),
+        ] {
+            for s in [
+                format!("1 * {call} >> 7"),
+                format!("(1..3) * {call}"),
+                format!("{call} >> 7"),
+                format!("{call} >>> [7, 8]"),
+                format!("(1 * {call}) >> 7"),
+            ] {
+                reports_only(
+                    rule,
+                    &[&format!(
+                        "class A extends Specification {{\n  def f() {{\n    then:\n    {s}\n  }}\n}}\n"
+                    )],
+                );
+            }
+        }
+        fixes(
+            "ExplicitCallToGetAtMethod",
+            &[
+                ("def x = 2 * a.getAt(0)\n", "def x = 2 * a[0]\n"),
+                ("1 * f(a.getAt(0))\n", "1 * f(a[0])\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_list_literal_in_static_code() {
+        for s in [
+            "Serializable s = new ArrayList()",
+            "AbstractList s = new ArrayList()",
+            "def s = new ArrayList()",
+            "f(new ArrayList())",
+            "return new ArrayList()",
+        ] {
+            reports_only(
+                "ExplicitArrayListInstantiation",
+                &[&format!(
+                    "@groovy.transform.CompileStatic\nclass A {{\n  def g() {{ {s} }}\n}}\n"
+                )],
+            );
+        }
+        reports_only(
+            "ExplicitLinkedHashMapInstantiation",
+            &[
+                "@groovy.transform.CompileStatic\nclass A {\n  Serializable s = new LinkedHashMap()\n}\n",
+            ],
+        );
+    }
+
+    #[test]
+    fn put_at_before_what_does_not_run_and_in_conditions() {
+        reports_only(
+            "ExplicitCallToPutAtMethod",
+            &[
+                "m.putAt('a', 1)\n@interface X { }\n",
+                "def f(c, m) {\n  switch (c) {\n    case 1:\n      m.putAt('a', 1)\n      done: break\n  }\n}\n",
+                "class A extends Specification {\n  def f() {\n    then:\n    p.a == 1\n    p.putAt('b', 2)\n    p.a == 1\n  }\n}\n",
+            ],
+        );
     }
 }

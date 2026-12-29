@@ -429,13 +429,15 @@ fn file(lines: &Lines, kinds: &[(&'static str, u16)], v: &mut Vec<Violation>) {
             ..lines.on(row, "NoTabCharacter", "The file has a tab", None)
         });
     }
-    let mut last_import = None;
+    let (mut last_import, mut packaged) = (None, false);
     for (n, (kind, _)) in lines.nodes.iter().zip(kinds) {
         match *kind {
             "import_declaration" => last_import = Some(n.end_position().row),
             "package_declaration" => {
                 let (start, end) = (n.start_position().row, n.end_position().row);
-                let mut row = 0;
+                // Groovy takes one: what is before another isn't the top of the file
+                let mut row = if packaged { start } else { 0 };
+                packaged = true;
                 while row < start {
                     let from = row;
                     while row < start && lines.blank(row) && !lines.inside(row) {
@@ -980,6 +982,22 @@ pub(super) mod tests {
             fixed("package a\r\nimport b.C\r\nC.d()\r\n", &[AFTER, IMPORTS]).unwrap(),
             "package a\r\n\r\nimport b.C\r\n\r\nC.d()\r\n"
         );
+    }
+
+    /// The grammar takes any number of `package`s, Groovy one. Each blank line was reported
+    /// again for each of them.
+    #[test]
+    fn only_the_first_package_has_blank_lines_before_it() {
+        const BEFORE: &str = "BlankLineBeforePackage";
+        let twice = "\npackage a\n\npackage b\n";
+        assert_eq!(lines(twice, BEFORE), [1]);
+        assert_eq!(fixed(twice, &[BEFORE]).unwrap(), "package a\n\npackage b\n");
+        let run = |n: usize| assert!(lines(&"package a\n\n".repeat(n), BEFORE).is_empty());
+        crate::scaling::assert_scales_up_to("packages", run, 500, 64_000, 4, 8);
+        let run = |n: usize| {
+            lines(&("\n// a\n".repeat(n) + "package a\n"), BEFORE);
+        };
+        crate::scaling::assert_scales_up_to("lines before", run, 500, 64_000, 4, 8);
     }
 
     #[test]

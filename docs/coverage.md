@@ -67,7 +67,7 @@ The groovyfmt figures are for the static Linux binary built from commit 7d6260c,
 What to know when reading them:
 
 - With the 147 shared rules npm-groovy-lint reports 5,828 violations and groovyfmt 5,627. We didn't compare them one by one.
-- The default rule sets differ: npm-groovy-lint's has 149 rules, and groovyfmt has 85 on by default.
+- The default rule sets differ: npm-groovy-lint's has 149 rules, and groovyfmt has 87 on by default.
 - The two formatters don't do the same work. npm-groovy-lint applies the fixes of 40 layout rules (indentation, braces, blank lines, spacing), and groovyfmt by default re-indents, trims trailing whitespace and collapses blank lines.
 - Without `--nolintafter`, `npm-groovy-lint --format` lints everything again once it has formatted. That run hadn't finished after 10 minutes, when we stopped it, and we don't know why. Earlier versions of this page gave only that result.
 - groovyfmt skips the 9 spock files it can't parse, which npm-groovy-lint still processes. All 9 are generated AST snapshots used as test fixtures, and 8 of them aren't valid Groovy source.

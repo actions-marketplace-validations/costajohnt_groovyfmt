@@ -2,6 +2,7 @@
 //! every token and the shape of the parse tree, outside the ranges an edit rewrites.
 
 use crate::kind;
+use std::borrow::Cow;
 use std::ops::Range;
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -19,15 +20,25 @@ pub fn within(ranges: &[Range<usize>], x: &Range<usize>) -> bool {
     ranges[..after].last().is_some_and(|r| x.end <= r.end)
 }
 
+/// A comment without the whitespace at the end of its lines, which formatting may remove.
+fn trimmed(comment: &str) -> Cow<'_, str> {
+    if comment.contains('\n') {
+        let lines: Vec<&str> = comment.split('\n').map(str::trim_end).collect();
+        lines.join("\n").into()
+    } else {
+        comment.trim_end().into()
+    }
+}
+
 /// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments are compared
-/// without trailing whitespace, since stripping it from a line comment is a legitimate
-/// formatting change; any other leaf, string fragments included, must match exactly.
+/// without trailing whitespace, since stripping it is a legitimate formatting change; any
+/// other leaf, string fragments included, must match exactly.
 pub fn tokens<'a>(
     src: &'a str,
     tree: &Tree,
     skip: &[Range<usize>],
     trim_comments: bool,
-) -> Vec<(u16, &'a str)> {
+) -> Vec<(u16, Cow<'a, str>)> {
     let mut v = Vec::new();
     crate::preorder(tree.root_node(), |n| {
         if skipped(n, skip) {
@@ -36,7 +47,7 @@ pub fn tokens<'a>(
         if n.child_count() == 0 {
             let t = crate::text(n, src);
             let trim = trim_comments && kind::is(n, kind::COMMENT);
-            v.push((n.kind_id(), if trim { t.trim_end() } else { t }));
+            v.push((n.kind_id(), if trim { trimmed(t) } else { t.into() }));
         }
         true
     });
@@ -49,7 +60,7 @@ fn same_tokens((a, a_tree): (&str, &Tree), (b, b_tree): (&str, &Tree)) -> bool {
     let token = |n: Node, src| {
         let t = crate::text(n, src);
         let comment = kind::is(n, kind::COMMENT);
-        (n.kind_id(), if comment { t.trim_end() } else { t })
+        (n.kind_id(), if comment { trimmed(t) } else { t.into() })
     };
     let (mut x, mut y) = (Leaves::new(a_tree), Leaves::new(b_tree));
     loop {
@@ -191,6 +202,9 @@ mod tests {
             "a(b) // c  \n",
             "a(b) // d",
             "a(b) /* c */",
+            "a(b) /* c\n */",
+            "a(b) /* c \n */",
+            "a(b) /* c\n\n */",
             "a(b)\nc",
             "def x = 'a'",
             "def x = 'a '",

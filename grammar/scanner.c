@@ -138,10 +138,13 @@ static inline bool is_operator_char(int32_t c) {
 // reading, and a scan that fails starts again at the next `{` or `(`: on
 // unbalanced input that is quadratic, and a GString's `${…}` nests by
 // recursion. A budget of steps bounds both; a scan that runs out answers
-// false, the caller's default reading.
+// false, the caller's default reading. Each level of nesting holds NEST_COST
+// of the budget until it closes, so that `a{a{a{` or `a (a (a (`, where the scan
+// starts again at each level, looks a few dozen levels ahead and not 4,000 steps.
 // ponytail: a fixed budget; a `pipeline { … }.with { }` whose body runs past it
 // reads as the pipeline block, as an unbalanced one does.
 #define SKIP_BUDGET 4000
+#define NEST_COST 60
 
 // Whether the scan may take one more step: not at the end of input and
 // budget left.
@@ -151,6 +154,11 @@ static inline bool skip_step(TSLexer *lexer, unsigned *budget) {
     }
     --*budget;
     return true;
+}
+
+// One more level of nesting, or no budget left for it.
+static inline void nest(unsigned *budget) {
+    *budget = *budget > NEST_COST ? *budget - NEST_COST : 0;
 }
 
 // `_command_operand`, with the lexer at an operator character after the name:
@@ -459,7 +467,9 @@ static bool skip_braces(TSLexer *lexer, unsigned *budget) {
         advance(lexer);
         if (c == '{') {
             depth++;
+            nest(budget);
         } else if (c == '}') {
+            *budget += NEST_COST;
             if (--depth == 0) {
                 return true;
             }
@@ -534,7 +544,9 @@ static bool skip_parens(TSLexer *lexer) {
         advance(lexer);
         if (c == '(') {
             depth++;
+            nest(&budget);
         } else if (c == ')') {
+            budget += NEST_COST;
             if (--depth == 0) {
                 return true;
             }
@@ -909,21 +921,29 @@ static bool else_follows(TSLexer *lexer) {
     return read_word(lexer, word, sizeof(word)) == 4 && memcmp(word, "else", 4) == 0;
 }
 
-// Skips whitespace; true when a line ended in it.
-static bool skip_whitespace(TSLexer *lexer) {
-    bool newline = false;
+// The line ends in skipped whitespace, as bits: 0 when it held none.
+#define ENDS_CR 1
+#define ENDS_LF 2
+
+static inline unsigned line_end(int32_t c) {
+    return c == '\n' ? ENDS_LF : c == '\r' ? ENDS_CR : 0;
+}
+
+// Skips whitespace; returns the line ends in it.
+static unsigned skip_whitespace(TSLexer *lexer) {
+    unsigned newline = 0;
     while (is_whitespace(lexer->lookahead)) {
-        newline |= lexer->lookahead == '\n' || lexer->lookahead == '\r';
+        newline |= line_end(lexer->lookahead);
         lexer->advance(lexer, true);
     }
     return newline;
 }
 
-// Skips whitespace and `\` line continuations; true when a line ended in
+// Skips whitespace and `\` line continuations; returns the line ends in
 // the whitespace (a continued line doesn't count). Sets *stray when a `\`
 // that continues no line was skipped: no token may start after it.
-static bool skip_whitespace_and_continuations(TSLexer *lexer, bool *stray) {
-    bool newline = false;
+static unsigned skip_whitespace_and_continuations(TSLexer *lexer, bool *stray) {
+    unsigned newline = 0;
     for (;;) {
         newline |= skip_whitespace(lexer);
         if (lexer->lookahead != '\\') {
@@ -946,13 +966,16 @@ static bool skip_whitespace_and_continuations(TSLexer *lexer, bool *stray) {
 // A call or property chain may come between: `a?[b].c():d`.
 static bool bracket_then_colon(TSLexer *lexer) {
     unsigned depth = 0;
+    unsigned budget = SKIP_BUDGET;
     bool chain = false;
-    for (unsigned steps = 0; steps < 4000 && !lexer->eof(lexer); steps++) {
+    while (skip_step(lexer, &budget)) {
         int32_t c = lexer->lookahead;
         advance(lexer);
         if (c == '[' || c == '(' || c == '{') {
             depth++;
+            nest(&budget);
         } else if (c == ']' || c == ')' || c == '}') {
+            budget += NEST_COST;
             if (--depth == 0) {
                 if (c != ']' && !chain) {
                     return false;
@@ -994,7 +1017,7 @@ static bool bracket_then_colon(TSLexer *lexer) {
                 return lexer->lookahead != ':';
             }
         } else if (c == '\'' || c == '"') {
-            while (!lexer->eof(lexer) && lexer->lookahead != c && steps++ < 4000) {
+            while (lexer->lookahead != c && skip_step(lexer, &budget)) {
                 if (lexer->lookahead == '\\') {
                     advance(lexer);
                 }
@@ -1092,8 +1115,8 @@ bool tree_sitter_groovy_external_scanner_scan(
     const bool *valid_symbols
 ) {
     (void)payload;
-    // whether the whitespace skipped before the token held a line end
-    bool newline = false;
+    // the line ends in the whitespace skipped before the token
+    unsigned newline = 0;
 
     // SPECIFICATION.md §5.7 — inside a string body `//` and `/*` are text,
     // never a comment; the grammar's text tokens take them.
@@ -1431,8 +1454,13 @@ bool tree_sitter_groovy_external_scanner_scan(
         }
         if (lexer->lookahead == '@') {
             lexer->mark_end(lexer);
-            while (lexer->lookahead == '@') {
+            // The look starts again at each annotation, so it ends after 64 of them, and
+            // at an `@` without a name.
+            for (unsigned count = 0; lexer->lookahead == '@'; count++) {
                 advance(lexer);
+                if (count == 64 || !is_ident_start(lexer->lookahead)) {
+                    return false;
+                }
                 while (is_ident_part(lexer->lookahead) || lexer->lookahead == '.') {
                     advance(lexer);
                 }
@@ -1769,7 +1797,7 @@ bool tree_sitter_groovy_external_scanner_scan(
             if (lexer->lookahead == ' ' || lexer->lookahead == '\t'
                 || (!valid_symbols[LINE_BREAK]
                     && (lexer->lookahead == '\n' || lexer->lookahead == '\r'))) {
-                newline |= lexer->lookahead == '\n' || lexer->lookahead == '\r';
+                newline |= line_end(lexer->lookahead);
                 lexer->advance(lexer, true);
             } else if (lexer->lookahead == '\\') {
                 lexer->advance(lexer, true);
@@ -2195,19 +2223,40 @@ bool tree_sitter_groovy_external_scanner_scan(
     newline |= skip_whitespace_and_continuations(lexer, &stray);
     // SPECIFICATION.md §6.6 — a Hubitat `#include ns.Library` line, which
     // the hub expands before compiling, is read as a line comment when it
-    // starts at column 0, so the rest of the file still parses.
-    if (!stray && lexer->lookahead == '#' && valid_symbols[LINE_COMMENT]
-        && lexer->get_column(lexer) == 0) {
+    // starts at column 0, so the rest of the file still parses. Unless a line feed was
+    // just skipped, tree-sitter counts the column from the start of the line, which is
+    // quadratic in a line with many `#`: only the first token of a line asks at once, and
+    // any other `#include `, an error in Groovy (or the first line of a file after a byte
+    // order mark), takes the rest of its line with it. A lone `\r` starts no new line for
+    // tree-sitter, so a `#` after one is never at column 0.
+    if (!stray && lexer->lookahead == '#' && valid_symbols[LINE_COMMENT]) {
+        bool first = newline || lexer->is_at_included_range_start(lexer);
+        if (first && (newline == ENDS_CR || lexer->get_column(lexer) != 0)) {
+            return false;
+        }
         for (const char *p = "#include "; *p; p++) {
             if (lexer->lookahead != *p) {
                 return false;
             }
             advance(lexer);
         }
-        while (!lexer->eof(lexer) && lexer->lookahead != '\n' && lexer->lookahead != '\r') {
+        first = first || lexer->get_column(lexer) == 9;
+        while (!lexer->eof(lexer) && lexer->lookahead != '\n') {
+            // The comment ends at a `\r`. The error goes on past a lone one, to where
+            // tree-sitter's line ends, so that no more of this line is counted.
+            if (lexer->lookahead == '\r') {
+                lexer->mark_end(lexer);
+                advance(lexer);
+                if (first || lexer->lookahead == '\n') {
+                    lexer->result_symbol = first ? LINE_COMMENT : ERROR_SENTINEL;
+                    return true;
+                }
+                continue;
+            }
             advance(lexer);
         }
-        lexer->result_symbol = LINE_COMMENT;
+        lexer->mark_end(lexer);
+        lexer->result_symbol = first ? LINE_COMMENT : ERROR_SENTINEL;
         return true;
     }
     // SPECIFICATION.md §5.10 — where no statement may end, inside `( … )` or
@@ -2381,9 +2430,12 @@ bool tree_sitter_groovy_external_scanner_scan(
     // look-ahead does not extend the token range as long as we do
     // not call `mark_end` again.
     lexer->mark_end(lexer);
+    // Where a `/` can divide too, not past the 200th escaped slash: in a line of
+    // `\/` the look-ahead starts again at each of them.
     bool found_close = false;
     bool crossed = false;
-    while (!lexer->eof(lexer)) {
+    unsigned escaped = 0;
+    while (!lexer->eof(lexer) && (lenient || escaped < 200)) {
         // `\/` is an escaped slash; any other backslash is one character.
         // A backslash at the end of a line continues it: `/abc \` then ` x/`.
         if (lexer->lookahead == '\\') {
@@ -2392,6 +2444,7 @@ bool tree_sitter_groovy_external_scanner_scan(
                 advance(lexer);
             }
             if (lexer->lookahead == '/' || lexer->lookahead == '\n') {
+                escaped += lexer->lookahead == '/';
                 advance(lexer);
             }
             continue;

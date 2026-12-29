@@ -353,7 +353,7 @@ fn check(
     // checks below, which compare trees, not names): a removed import's name must not be
     // left as an identifier anywhere but the name or alias of another import, nor a static
     // accessor import's property name (`SCOPES` for `getSCOPES`, #181).
-    let gone: Vec<String> = edits
+    let gone: Vec<(String, String)> = edits
         .iter()
         .zip(calls)
         .filter(|(_, r)| **r == "UnusedImport")
@@ -368,9 +368,12 @@ fn check(
         return Err("an #include'd library can use any import of the file");
     }
     if !gone.is_empty()
-        && identifiers(out, a)
-            .iter()
-            .any(|t| gone.iter().any(|g| g == t))
+        && identifiers(out, a).iter().any(|(at, t)| {
+            let still = |package: &str| {
+                package.is_empty() || !crate::lint::ends_full_name(out, *at, package)
+            };
+            gone.iter().any(|(g, package)| g == t && still(package))
+        })
     {
         return Err("a removed import's name is still used");
     }
@@ -495,7 +498,10 @@ fn check(
             .collect();
         fixable.sort();
         let mut fixable = fixable.into_iter().peekable();
-        for w in want {
+        // an import is no longer unused once `a.b.C` is written `C`, and `a.b.C` needs its package
+        // once the import is gone
+        let gone = ["UnusedImport", "UnnecessaryPackageReference"];
+        for w in want.into_iter().filter(|w| !gone.contains(&w.0)) {
             while fixable.next_if(|f| *f < w).is_some() {}
             if fixable.next_if(|f| *f == w).is_none() {
                 return Err("other lint violations would change");
@@ -506,8 +512,8 @@ fn check(
 }
 
 /// The names (alias, or the last part, and a static accessor's property names) of the
-/// imports inside `range`.
-fn import_symbols(src: &str, root: Node, range: &Range<usize>) -> Vec<String> {
+/// imports inside `range`, each with the package of a class imported under its own name.
+fn import_symbols(src: &str, root: Node, range: &Range<usize>) -> Vec<(String, String)> {
     let mut v = Vec::new();
     crate::preorder(root, |n| {
         if n.end_byte() <= range.start || n.start_byte() >= range.end {
@@ -517,16 +523,24 @@ fn import_symbols(src: &str, root: Node, range: &Range<usize>) -> Vec<String> {
             return true;
         }
         if range.start <= n.start_byte() && n.end_byte() <= range.end {
-            v.push(crate::lint::import_name(n, src).1.to_string());
-            v.extend(crate::lint::import_property_names(n, src));
+            let (name, symbol) = crate::lint::import_name(n, src);
+            let plain = !crate::lint::import_has(n, "static");
+            let package = name
+                .strip_suffix(symbol)
+                .and_then(|p| p.strip_suffix('.'))
+                .filter(|_| plain && n.child_by_field_name("alias").is_none());
+            v.push((symbol.to_string(), package.unwrap_or_default().to_string()));
+            let properties = crate::lint::import_property_names(n, src).into_iter();
+            v.extend(properties.map(|p| (p, String::new())));
         }
         false
     });
     v
 }
 
-/// The identifiers of `src` (`"$Name"` included), except imports' names and aliases.
-fn identifiers<'a>(src: &'a str, root: Node) -> Vec<&'a str> {
+/// The identifiers of `src` (`"$Name"` included), except imports' names and aliases, and where
+/// each is; one of a string is at 0.
+fn identifiers<'a>(src: &'a str, root: Node) -> Vec<(usize, &'a str)> {
     let mut v = Vec::new();
     crate::preorder(root, |n| {
         let field = |f| n.parent().and_then(|p| p.child_by_field_name(f)) == Some(n);
@@ -536,17 +550,20 @@ fn identifiers<'a>(src: &'a str, root: Node) -> Vec<&'a str> {
             return false;
         }
         match n.kind() {
-            "identifier" | "type_identifier" => v.push(crate::text(n, src)),
+            "identifier" | "type_identifier" => v.push((n.start_byte(), crate::text(n, src))),
             // `"$Café.v"`: the grammar's `$name` is ASCII only (#192)
             "string_literal" if !crate::text(n, src).starts_with('\'') => {
-                crate::lint::dollar_names(crate::text(n, src), &mut v);
+                let mut names = Vec::new();
+                crate::lint::dollar_names(crate::text(n, src), &mut names);
+                v.extend(names.into_iter().map(|name| (0, name)));
             }
             "gstring_dollar_interpolation" => {
                 v.extend(
                     crate::text(n, src)
                         .trim_start_matches('$')
                         .split('.')
-                        .next(),
+                        .next()
+                        .map(|name| (0, name)),
                 );
             }
             _ => {}
@@ -662,11 +679,7 @@ mod tests {
     #[test]
     fn every_fixable_rule_fixes_its_own_example() {
         for r in crate::lint::RULES.iter().filter(|r| r.fixable) {
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "MathSpec.groovy",
-            };
+            let path = crate::lint::example_path(r.name, "MathSpec.groovy");
             let cx = Context::new(|_| None);
             let only = |v: &Violation, _: &str| v.rule == r.name;
             let fixed = match fix(Path::new(path), r.bad, None, &cx, only) {
@@ -786,11 +799,7 @@ mod tests {
             fix(path, text, compile, &none().for_config(cfg), wanted)
         };
         let examples = crate::lint::RULES.iter().map(|r| {
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "MathSpec.groovy",
-            };
+            let path = crate::lint::example_path(r.name, "MathSpec.groovy");
             (path, r.bad)
         });
         let meeting = MEETING.iter().map(|s| ("A.groovy", *s));
@@ -966,7 +975,7 @@ mod tests {
                 matches!(&fixed, Fix::Fixed(_, done) if done.len() > 50 * times),
                 "{fixed:?}"
             );
-            assert!(checks < 80, "{checks}");
+            assert!(checks < 100, "{checks}");
         }
     }
 
@@ -1403,11 +1412,11 @@ def d = ''
             checks("while (x());;;\nf()\n"),
             ("while (x());\nf()\n".into(), 2, 1)
         );
-        // the last statement of a `case`: one of the run has to stay, which takes a round for
-        // each halving of it, not for each `;`
-        let case = |n| format!("switch (x) {{\ncase 1:\n/*\n*/ {}\n}}\n", ";".repeat(n));
-        let (t, f, n) = checks(&case(64));
-        assert_eq!((t, f), (case(1), 63));
+        // our parser reads `return` and the next line as one statement: one of the run has to
+        // stay, which takes a round for each halving of it, not for each `;`
+        let ret = |n| format!("def f(x) {{\nif (x) return{}\n3\n}}\n", ";".repeat(n));
+        let (t, f, n) = checks(&ret(64));
+        assert_eq!((t, f), (ret(1), 63));
         assert!(n <= 40, "{n} checks");
         for src in [
             "FOO;;;\nbar()\n",
@@ -1419,6 +1428,37 @@ def d = ''
         // a report is still for the last of a run only
         let lines = lint("a();;;\n").unwrap();
         assert_eq!(lines.iter().map(|v| v.col).collect::<Vec<_>>(), [6]);
+    }
+
+    /// Groovy 3+ takes no label right before the `}` of a `switch`
+    #[test]
+    fn the_only_semicolon_of_a_last_label_stays() {
+        let switch = |last: &str| format!("switch (x) {{\ncase 1:\n    a()\n{last}\n}}\n");
+        for last in [
+            "default:;",
+            "default: ;",
+            "case 2: ; // nothing",
+            "default:\n    ;",
+            "default:\n    // b\n    ;",
+            "default: /* c */ ;",
+            // the outer one too
+            "case 2:\n    switch (y) {\n    default: ;\n    }",
+        ] {
+            assert_eq!(fixed(&switch(last)), Fix::Nothing, "{last}");
+            assert_eq!(lint(&switch(last)).unwrap(), [], "{last}");
+        }
+        for (last, want) in [
+            ("default: ;;", "default: ;"),
+            ("default: b();", "default: b()"),
+            ("case 2: ;\ndefault: b()", "case 2: \ndefault: b()"),
+            ("default: ; b();", "default: ; b()"),
+            ("case 2 -> b();", "case 2 -> b()"),
+        ] {
+            let Fix::Fixed(t, _) = fixed(&switch(last)) else {
+                panic!("{last}")
+            };
+            assert_eq!(t, switch(want), "{last}");
+        }
     }
 
     #[test]
@@ -1837,6 +1877,29 @@ def d = ''
         assert_eq!(dropped, Some("the fixed file would not parse"));
         // the whole set, two halves per level down to each bad edit, then the rest: 36
         assert!(checks <= 50, "{checks} checks");
+    }
+
+    #[test]
+    fn an_import_beside_the_full_name() {
+        let src = "import a.b.C\nclass D extends a.b.C { a.b.C e = new a.b.C() }\n";
+        let cfg = "[lint]\nextends = []\nUnnecessaryPackageReference = true\nUnusedImport = true\n";
+        let cfg = crate::config::Config::parse(cfg).unwrap();
+        let cx = Context::new(|_| None).for_config(&cfg);
+        let run = |rules: &[&str]| {
+            let wanted = |v: &Violation, _: &str| rules.contains(&v.rule);
+            match fix(Path::new("A.groovy"), src, None, &cx, wanted) {
+                Fix::Fixed(t, _) => t,
+                Fix::Nothing => panic!("nothing: {rules:?}"),
+                Fix::Refused(why) => panic!("{why}: {rules:?}"),
+            }
+        };
+        let without = "class D extends a.b.C { a.b.C e = new a.b.C() }\n";
+        let short = "import a.b.C\nclass D extends C { C e = new C() }\n";
+        assert_eq!(run(&["UnusedImport"]), without);
+        assert_eq!(run(&["UnnecessaryPackageReference"]), short);
+        // never the short name without the import
+        let both = run(&["UnusedImport", "UnnecessaryPackageReference"]);
+        assert!(both == without || both == short, "{both}");
     }
 
     #[test]

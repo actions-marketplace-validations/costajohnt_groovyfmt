@@ -373,23 +373,29 @@ pub fn errors(src: &str, tree: &Tree) -> (Vec<SyntaxError>, usize) {
         return (vec![start], 1);
     }
     let (mut found, mut total) = (Vec::new(), 0);
-    crate::preorder(tree.root_node(), |n| {
+    let mut above = Vec::new();
+    crate::preorder_depth(tree.root_node(), |n, depth| {
+        above.truncate(depth);
         if n.is_error() || n.is_missing() {
             total += 1;
             if found.len() < MAX_REPORTED {
-                found.push(describe(src, n));
+                found.push(describe(src, n, &above));
             }
             return false;
         }
+        above.push(n);
         n.has_error()
     });
     (found, total)
 }
 
-fn describe(src: &str, n: Node) -> SyntaxError {
-    let context = enclosing(n);
+/// `above`: the nodes `n` is in, the outermost first. `Node::parent` and `Node::prev_sibling`
+/// would look for an empty node, which a MISSING one is, by recursion through every level of
+/// the tree, and overflow the stack on a deep one.
+fn describe(src: &str, n: Node, above: &[Node]) -> SyntaxError {
+    let context = enclosing(above);
     let (at, message) = if n.is_missing() {
-        (n, missing(src, n, &context))
+        (n, missing(src, n, above.last(), &context))
     } else {
         unexpected(src, n, &context)
     };
@@ -412,7 +418,7 @@ fn describe(src: &str, n: Node) -> SyntaxError {
 }
 
 /// `expected `)`` for a MISSING node, naming the bracket it would close when there is one.
-fn missing(src: &str, n: Node, context: &str) -> String {
+fn missing(src: &str, n: Node, parent: Option<&Node>, context: &str) -> String {
     let kind = n.kind();
     let what = if n.is_named() {
         words(kind).to_string()
@@ -426,16 +432,17 @@ fn missing(src: &str, n: Node, context: &str) -> String {
         _ => None,
     };
     // the nearest earlier sibling opening what this would have closed
-    let mut s = n.prev_sibling();
-    while let (Some(o), Some(open)) = (s, opener) {
-        if o.kind() == open || (open == "{" && o.kind() == "${") {
+    if let (Some(p), Some(open)) = (parent, opener) {
+        let mut c = p.walk();
+        let before = p.children(&mut c).take_while(|s| *s != n);
+        let opens = |s: &Node| s.kind() == open || (open == "{" && s.kind() == "${");
+        if let Some(o) = before.filter(opens).last() {
             let line = o.start_position().row + 1;
             return format!(
                 "expected {what} to close the `{}` on line {line}",
                 text(o, src)
             );
         }
-        s = o.prev_sibling();
     }
     format!("expected {what} {context}")
 }
@@ -502,12 +509,9 @@ fn snippet(t: &str) -> String {
     format!("`{s}`")
 }
 
-/// Where a node sits, in words: its nearest ancestor that is not itself an error.
-fn enclosing(n: Node) -> String {
-    let mut p = n.parent();
-    while let Some(a) = p.filter(|a| a.is_error()) {
-        p = a.parent();
-    }
+/// Where a node sits, in words: the nearest of the nodes `above` it that is not itself an error.
+fn enclosing(above: &[Node]) -> String {
+    let p = above.iter().rfind(|a| !a.is_error());
     match p.map_or("source_file", |a| a.kind()) {
         "source_file" => "at the top level".into(),
         k => {
@@ -570,6 +574,35 @@ mod tests {
         v.iter()
             .map(|e| format!("{}:{}: {}", e.line, e.col, e.message))
             .collect()
+    }
+
+    /// tree-sitter looks for the parent and the siblings of an empty node by recursion through
+    /// every level: 7,000 `!` overflowed the stack and ended the run, and less than that took
+    /// time that grew with the square.
+    #[test]
+    fn a_missing_node_far_down_is_described() {
+        let deep = |unit: &str| {
+            let src = format!("x = {}", unit.repeat(30_000));
+            let thread = std::thread::Builder::new().stack_size(2 << 20);
+            thread.spawn(move || msgs(&src)).unwrap().join().unwrap()
+        };
+        for (unit, want) in [
+            ("!", "1:30005: expected name in an expression"),
+            ("- ", "1:60004: expected name in an expression"),
+            (
+                "a ? b : ",
+                "1:240004: expected name in a ternary expression",
+            ),
+            ("a[", "1:60004: `[` is never closed at the top level"),
+        ] {
+            assert_eq!(deep(unit), [want], "{unit}");
+        }
+        for unit in ["!", "\nif (a) ", "a ? b : "] {
+            let run = |n: usize| {
+                std::hint::black_box(msgs(&format!("x = {}", unit.repeat(n))));
+            };
+            crate::scaling::assert_scales_up_to(unit, run, 1_000, 30_000, 4, 8);
+        }
     }
 
     #[test]

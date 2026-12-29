@@ -3,17 +3,19 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
+use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, avoided, braces, calls, concurrency, conventions, design, duplicates,
-    exceptions, explicit, generic, import_has, import_name, junit, layout, logging, naming,
-    security, serialization, shorter, simplify, sizes, style, unnecessary,
+    Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
+    exceptions, explicit, generic, grails, import_has, import_name, javadoc, junit, layout,
+    logging, naming, security, serialization, shorter, simplify, sizes, style, unit_tests,
+    unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// Every theme's rules.
@@ -39,6 +41,10 @@ pub(super) const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    classes::RULES,
+    javadoc::RULES,
+    grails::RULES,
+    unit_tests::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -194,8 +200,14 @@ const SHORTER: On = On::theme(shorter::RULES);
 const SIMPLIFY: On = On::theme(simplify::RULES);
 const EXPLICIT: On = On::theme(explicit::RULES);
 const AVOIDED: On = On::theme(avoided::RULES);
+const UNIT_TESTS: On = On::theme(unit_tests::RULES);
 /// The rules of `style`, which have a pass of their own.
-const STYLE: On = On::theme(style::RULES);
+const STYLE: On = On::theme(style::RULES).and(On::of(&["NoFloat"]));
+/// Those of `classes`, which have one too.
+const CLASSES: On = On::theme(classes::RULES);
+/// The rules of `javadoc`, which have a pass of their own.
+pub(super) const JAVADOC: On = On::theme(javadoc::RULES);
+const GRAILS: On = On::theme(grails::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -228,6 +240,7 @@ const NEED_MORE: On = RETURNS
         "GStringAsMapKey",
         "GStringExpressionWithinString",
         "LongLiteralWithLowerCaseL",
+        "UseAssertTrueInsteadOfAssertEquals",
     ]));
 
 /// Whether the file is one CodeNarc takes for a test by its name.
@@ -250,6 +263,7 @@ pub(super) const NOT_IN_TESTS: &[&str] = &[
     "JavaIoPackageAccess",
     "FileCreateTempFile",
     "InsecureRandom",
+    "UnsafeImplementationAsMap",
     "UnusedObject",
     "StaticDateFormatField",
     "StaticSimpleDateFormatField",
@@ -403,6 +417,12 @@ struct File<'t> {
     /// Each class asked about, by its node id, and the script.
     types: RefCell<HashMap<usize, Type<'t>>>,
     script: OnceCell<Type<'t>>,
+    /// What each class or method asked about says before its body, by its node id, and which
+    /// classes are `Serializable`.
+    heads: RefCell<HashMap<usize, Rc<Head<'t>>>>,
+    serializable: RefCell<HashMap<usize, bool>>,
+    /// The field declarations asked about, by their node ids, and which declare a logger.
+    loggers: RefCell<HashMap<usize, bool>>,
     /// What the file calls `lock()` or the like on.
     locks: OnceCell<HashSet<&'t str>>,
     /// The names in the file's `synchronized` blocks and methods.
@@ -429,8 +449,24 @@ struct File<'t> {
     returning: OnceCell<HashSet<usize>>,
     /// The variables of a script's own code, that of its closures included.
     script_names: OnceCell<HashSet<&'t str>>,
+    /// What declares each name in the file (`Cx::is_local`).
+    declarations: OnceCell<HashMap<&'t str, Declarations>>,
+    /// The `expect:` and `then:` blocks of Spock features, in order and apart.
+    conditions: OnceCell<Vec<std::ops::Range<usize>>>,
     shorter: shorter::Facts<'t>,
     avoided: avoided::Facts,
+    grails: grails::Facts<'t>,
+    unit_tests: unit_tests::Facts,
+}
+
+/// All that declares one name in a file: variables, parameters, fields and enum constants.
+#[derive(Default)]
+struct Declarations {
+    /// From the start of the first to the end of the last.
+    all: std::ops::Range<usize>,
+    /// The nodes whose code sees one of them as a variable or parameter, by id, with the byte
+    /// from which it does.
+    scopes: HashMap<usize, usize>,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -450,6 +486,8 @@ struct Type<'t> {
     /// In order.
     members: Vec<Node<'t>>,
     fields: HashMap<&'t str, Field<'t>>,
+    /// The names of its static methods.
+    static_methods: OnceCell<HashSet<&'t str>>,
     /// Whether it extends or implements something, as an anonymous class always does.
     has_parent: bool,
 }
@@ -512,6 +550,7 @@ impl<'t> Type<'t> {
         Type {
             members,
             fields,
+            static_methods: OnceCell::new(),
             has_parent,
         }
     }
@@ -609,6 +648,31 @@ impl<'t> Cx<'t, '_> {
         std::iter::successors(of(self.around.len()), move |&c| of(c)).map(|c| self.around[c].node)
     }
 
+    /// What `n`, a class or method around the node, says before its body.
+    pub fn head(&self, n: Node<'t>) -> Rc<Head<'t>> {
+        let mut all = self.file.heads.borrow_mut();
+        let head = all.entry(n.id());
+        head.or_insert_with(|| Rc::new(Head::new(self.src, n)))
+            .clone()
+    }
+
+    /// Whether `class` says itself that it is `Serializable`.
+    pub fn is_serializable(&self, class: Node) -> bool {
+        let mut all = self.file.serializable.borrow_mut();
+        *all.entry(class.id()).or_insert_with(|| {
+            named_types(self.src, class, "super_interfaces")
+                .iter()
+                .any(|t| self.is_jdk(t, "java.io", "Serializable"))
+        })
+    }
+
+    /// Whether the field declaration `f`, which can be of many names, declares a logger, as
+    /// `look` says.
+    pub fn is_logger(&self, f: Node<'t>, look: impl FnOnce(Node<'t>) -> bool) -> bool {
+        let mut all = self.file.loggers.borrow_mut();
+        *all.entry(f.id()).or_insert_with(|| look(f))
+    }
+
     /// Whether any scope is around the node.
     pub fn nested(&self) -> bool {
         !self.around.is_empty()
@@ -670,6 +734,20 @@ impl<'t> Cx<'t, '_> {
         &self.file.avoided
     }
 
+    /// What the rules of `grails` know about the file.
+    pub fn grails(&self) -> &grails::Facts<'t> {
+        &self.file.grails
+    }
+
+    pub fn path(&self) -> &Path {
+        self.path
+    }
+
+    /// What the rules of `unit_tests` know about the file.
+    pub fn unit_tests(&self) -> &unit_tests::Facts {
+        &self.file.unit_tests
+    }
+
     /// Every node of the kinds the walk looks at, in order.
     pub fn all(&self) -> impl Iterator<Item = Node<'t>> + '_ {
         self.nodes.iter().copied()
@@ -697,11 +775,16 @@ impl<'t> Cx<'t, '_> {
         // few classes have one, and the few calls that ask are of a setter
         self.has_method(name)
             && self.class().is_some_and(|c| {
-                members(c).iter().any(|m| {
-                    is_function(m.kind())
-                        && name_of(self.src, *m) == name
-                        && has_modifier(*m, "static")
-                })
+                let mut all = self.file.types.borrow_mut();
+                let class = all.entry(c.id()).or_insert_with(|| Type::new(self.src, c));
+                let methods = class.static_methods.get_or_init(|| {
+                    let members = class.members.iter();
+                    members
+                        .filter(|m| is_function(m.kind()) && has_modifier(**m, "static"))
+                        .map(|m| name_of(self.src, *m))
+                        .collect()
+                });
+                methods.contains(name)
             })
     }
 
@@ -740,19 +823,177 @@ impl<'t> Cx<'t, '_> {
         names.contains(name)
     }
 
-    /// Whether `name` is a variable or parameter where the node is: of a method or closure
-    /// around it, or of the script's own code.
-    pub fn is_local(&self, name: &str) -> bool {
-        for scope in self.around.iter().rev().map(|s| s.node) {
-            let kind = scope.kind();
-            if is_function(kind) && self.declares(scope, name) {
-                return true;
+    /// Whether `name` is surely a variable or parameter where `n` is: declared before it in a
+    /// block, loop, `catch`, closure or method around it, and nowhere else in the file. Another
+    /// name can be a property, whose getter may do something each time.
+    pub fn is_local(&self, n: Node, name: &str) -> bool {
+        let all = self.file.declarations.get_or_init(|| self.declarations());
+        let Some(known) = all.get(name).filter(|d| !d.scopes.is_empty()) else {
+            return false;
+        };
+        let mut at = n;
+        // deeper code isn't looked at, so that each name in it doesn't go through all around it
+        for _ in 0..100 {
+            let Some(p) = self.parent(at) else {
+                return false;
+            };
+            if known
+                .scopes
+                .get(&p.id())
+                .is_some_and(|from| *from <= n.start_byte())
+            {
+                return p.start_byte() <= known.all.start && known.all.end <= p.end_byte();
             }
-            if is_type(kind) || kind.ends_with("_declaration") {
+            if p.kind().ends_with("_declaration") && p.kind() != "local_variable_declaration"
+                || p.kind() == "class_body"
+            {
                 return false;
             }
+            at = p;
         }
-        self.classes().next().is_none() && self.sees_declaration(name)
+        false
+    }
+
+    fn declarations(&self) -> HashMap<&'t str, Declarations> {
+        let mut all: HashMap<&'t str, Declarations> = HashMap::new();
+        crate::preorder(self.tree.root(), |n| {
+            let mut names = HashSet::new();
+            declared(self.src, n, &mut names);
+            match n.kind() {
+                "field_declaration" => {
+                    let fields = super::unused::declarators(self.src, n);
+                    names.extend(fields.into_iter().map(|(name, _)| name));
+                }
+                "enum_constant" | "record_component" => {
+                    names.insert(name_of(self.src, n));
+                }
+                _ => {}
+            }
+            if !names.is_empty() {
+                let scope = self.scope_of(n);
+                for name in names {
+                    let of_name = all.entry(name).or_insert_with(|| Declarations {
+                        all: n.byte_range(),
+                        scopes: HashMap::new(),
+                    });
+                    of_name.all.end = of_name.all.end.max(n.end_byte());
+                    if let Some((scope, from)) = scope {
+                        of_name.scopes.entry(scope).or_insert(from);
+                    }
+                }
+            }
+            true
+        });
+        all
+    }
+
+    /// The node in which the variable or parameter that `n` declares can be read, by its id, and
+    /// from where. `None` when that isn't sure, and for what is no variable.
+    fn scope_of(&self, n: Node) -> Option<(usize, usize)> {
+        let mut p = self.parent(n)?;
+        match n.kind() {
+            "local_variable_declaration" | "multi_assignment_declaration" => {
+                if annotations(self.src, n).contains(&"Field") {
+                    return None;
+                }
+                while p.kind() == "labeled_statement" {
+                    p = self.parent(p)?;
+                }
+                matches!(
+                    p.kind(),
+                    "block"
+                        | "closure"
+                        | "source_file"
+                        | "switch_case"
+                        | "switch_default"
+                        | "for_statement"
+                )
+                .then(|| (p.id(), n.end_byte()))
+            }
+            "for_in_statement" => Some((n.id(), n.child_by_field_name("body")?.start_byte())),
+            "formal_parameter" | "closure_parameter" => {
+                if p.kind().ends_with("_parameters") {
+                    p = self.parent(p)?;
+                }
+                returns(p.kind()).then(|| (p.id(), n.end_byte()))
+            }
+            "catch_formal_parameter" => {
+                (p.kind() == "catch_clause").then(|| (p.id(), n.end_byte()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `n` is in the `expect:` or `then:` block of a Spock feature, where an assignment
+    /// among the conditions doesn't compile.
+    pub fn in_conditions(&self, n: Node) -> bool {
+        let all = self.file.conditions.get_or_init(|| {
+            let mut all: Vec<std::ops::Range<usize>> = Vec::new();
+            crate::preorder(self.tree.root(), |b| {
+                if !matches!(b.kind(), "block" | "closure") {
+                    return true;
+                }
+                let mut from = None;
+                let mut add = |from: Option<usize>, end| {
+                    if let Some(from) = from
+                        && all.last().is_none_or(|last| last.end <= from)
+                    {
+                        all.push(from..end);
+                    }
+                };
+                for s in b.named_children(&mut b.walk()) {
+                    let label = s
+                        .child_by_field_name("label")
+                        .filter(|_| s.kind() == "labeled_statement");
+                    match label.map(|l| text(l, self.src)) {
+                        None | Some("and") => {}
+                        Some(label) => {
+                            add(from, s.start_byte());
+                            from = matches!(label, "expect" | "then").then(|| s.start_byte());
+                        }
+                    }
+                }
+                add(from, b.end_byte());
+                true
+            });
+            all
+        });
+        let i = all.partition_point(|r| r.end <= n.start_byte());
+        all.get(i).is_some_and(|r| r.start <= n.start_byte())
+    }
+
+    /// Whether the value of the statement `s` is surely not what its method, closure or script
+    /// returns: another statement of the same block runs after it. Not before the `else` of a
+    /// branch without braces, nor before a `break`: the value of a `switch` is that of the
+    /// statement before the `break`.
+    pub fn is_dropped(&self, s: Node) -> bool {
+        let in_block = self.parent(s).is_some_and(|p| {
+            matches!(
+                p.kind(),
+                "block" | "closure" | "source_file" | "switch_case" | "switch_default"
+            )
+        });
+        let mut next = self.after(s).filter(|_| in_block);
+        while let Some(n) = next {
+            // a script's methods, classes and imports don't run after it
+            let runs = !is_comment(n)
+                && (!n.kind().ends_with("_declaration")
+                    || matches!(
+                        n.kind(),
+                        "local_variable_declaration" | "multi_assignment_declaration"
+                    ));
+            if runs {
+                let mut s = n;
+                while s.kind() == "labeled_statement"
+                    && let Some(inner) = s.child_by_field_name("statement")
+                {
+                    s = inner;
+                }
+                return s.kind() != "break_statement";
+            }
+            next = self.after(n);
+        }
+        false
     }
 
     /// The node around `n`. Asking builds an index of the whole tree, once per file.
@@ -870,12 +1111,12 @@ impl<'t> Cx<'t, '_> {
     }
 
     /// Whether `t`, a type as written, is the JDK class `package.name`: by its full name, or
-    /// by its simple name when the file doesn't import another class of that name.
+    /// by its simple name when the file neither imports nor declares another class of that name.
     pub fn is_jdk(&self, t: &str, package: &str, name: &str) -> bool {
         if t == name {
             let other = self.imported().get(name);
-            return other
-                .is_none_or(|full| full.rsplit_once('.').is_some_and(|(p, _)| p == package));
+            return other.is_none_or(|full| full.rsplit_once('.') == Some((package, name)))
+                && !self.shorter().classes(self).contains(name);
         }
         // `t` can be a long expression, so no search in it
         t.strip_suffix(name).and_then(|p| p.strip_suffix('.')) == Some(package)
@@ -1234,7 +1475,8 @@ pub(super) fn check<'t>(
 ) {
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
     let (simplify, explicit) = (on.any(SIMPLIFY), on.any(EXPLICIT));
-    let avoid = on.any(AVOIDED);
+    let (avoid, tests) = (on.any(AVOIDED), on.any(UNIT_TESTS));
+    let grails = on.any(GRAILS);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1282,6 +1524,12 @@ pub(super) fn check<'t>(
         }
         if avoid {
             avoided::node(&cx, kind, n, v);
+        }
+        if grails {
+            grails::node(&cx, kind, n, v);
+        }
+        if tests {
+            unit_tests::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {
@@ -1446,6 +1694,12 @@ pub(super) fn check<'t>(
     if on.any(STYLE) {
         style::file(&cx, v);
     }
+    if on.any(CLASSES) {
+        classes::file(&cx, v);
+    }
+    if grails {
+        grails::servlet_context(&cx, leaves, v);
+    }
     if on.any(OBSOLETE) {
         calls::obsolete(&cx, leaves, v);
     }
@@ -1537,7 +1791,8 @@ pub(super) mod tests {
             };
             let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
-            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx).unwrap_or_default()
+            let path = crate::lint::example_path(rule, "Example.groovy");
+            crate::lint::lint_with(Path::new(path), src, &cx).unwrap_or_default()
         };
         let of = |vs: &[Violation], rule: &str| -> Vec<(usize, usize, String)> {
             let vs = vs.iter().filter(|v| v.rule == rule);
@@ -1647,6 +1902,86 @@ pub(super) mod tests {
             lint(&format!("xs.find {{ {} ->\n{sets}}}\n", names.join(", ")));
         };
         crate::scaling::assert_scales_up_to("parameters", parameters, 250, 8_000, 4, 8);
+    }
+
+    #[test]
+    fn what_a_declaration_says_is_read_once() {
+        // the annotations and modifiers of a class are its children: with as many annotations
+        // as members, no rule can look through them for each member
+        for (class, member) in [
+            ("class A {", "void a() { }"),
+            ("enum A { X;", "void a() { }"),
+            ("class A {", "int compareTo(o) { 1 }"),
+            ("class A {", "public a() { 1 }"),
+            ("class A extends B {", "def serialVersionUID = 1"),
+            (
+                "class A implements Serializable {",
+                "private void readObject(ObjectInputStream a) { synchronized (b) { } }",
+            ),
+        ] {
+            let run = |n: usize| {
+                let (marks, members) = ("@B\n".repeat(n), format!("{member}\n").repeat(n));
+                std::hint::black_box(walk(&format!("{marks}{class}\n{members}}}\n")));
+            };
+            crate::scaling::assert_scales_up_to(member, run, 125, 2_000, 4, 8);
+        }
+        // nor for each statement of a method
+        for statement in ["a = 1", "if (b) { wait() }"] {
+            let run = |n: usize| {
+                let (marks, all) = ("@B\n".repeat(n), format!("{statement}\n").repeat(n));
+                let src = format!("class A {{\n{marks}def m() {{\n{all}}}\n}}\n");
+                std::hint::black_box(walk(&src));
+            };
+            crate::scaling::assert_scales_up_to(statement, run, 125, 2_000, 4, 8);
+        }
+    }
+
+    #[test]
+    fn the_parents_and_methods_of_a_class_are_read_once() {
+        // SerialPersistentFields, in a class with many interfaces
+        let run = |n: usize| {
+            let parents: Vec<String> = (0..n).map(|i| format!("I{i}")).collect();
+            let fields = "def serialPersistentFields = 1\n".repeat(n);
+            let src = format!("class A implements {} {{\n{fields}}}\n", parents.join(", "));
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("interfaces", run, 125, 2_000, 4, 8);
+        // UnnecessarySetter, which leaves the static methods of the class alone
+        let run = |n: usize| {
+            let methods = "static setA(b) { }\n".repeat(n);
+            let calls = "setB(1)\n".repeat(n);
+            let src =
+                format!("class A {{\n{methods}def setB(b) {{ }}\ndef m() {{\n{calls}}}\n}}\n");
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("static methods", run, 125, 2_000, 4, 8);
+    }
+
+    #[test]
+    fn one_declaration_of_many_names_is_read_once() {
+        let names = |n: usize| -> Vec<String> { (0..n).map(|i| format!("a{i}")).collect() };
+        // StaticFieldsBeforeInstanceFields and the other rules of `style`
+        let fields = |n: usize| {
+            let src = format!("class A {{\nstatic def {}\n}}\n", names(n).join(", "));
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("static fields", fields, 125, 2_000, 4, 8);
+        // SerialVersionUID
+        let versions = |n: usize| {
+            let all = vec!["serialVersionUID"; n].join(", ");
+            std::hint::black_box(walk(&format!("class A extends B {{\ndef {all}\n}}\n")));
+        };
+        crate::scaling::assert_scales_up_to("versions", versions, 125, 2_000, 4, 8);
+        // LoggingSwallowsStacktrace
+        let logs = |n: usize| {
+            let (all, calls) = (names(n), names(n).join(".error(e)\n"));
+            let src = format!(
+                "class A {{\ndef {}\ndef m() {{\ntry {{ }} catch (e) {{\n{calls}\n}}\n}}\n}}\n",
+                all.join(", ")
+            );
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("logs", logs, 125, 2_000, 4, 8);
     }
 
     #[test]

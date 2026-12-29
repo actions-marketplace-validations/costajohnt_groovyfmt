@@ -282,6 +282,14 @@ pub(crate) fn import_name<'a>(d: Node, src: &'a str) -> (String, &'a str) {
     (name.map_or_else(String::new, |n| dotted(n, src)), symbol)
 }
 
+/// Whether the word at `at` ends a full name that starts with `package`, as `C` does in `a.b.C`.
+pub(crate) fn ends_full_name(src: &str, at: usize, package: &str) -> bool {
+    let before = src[..at].strip_suffix('.');
+    before
+        .and_then(|b| b.strip_suffix(package))
+        .is_some_and(|b| !b.ends_with(|c| java_part(c) || matches!(c, '.' | '$' | '@')))
+}
+
 /// The property names a static import of an accessor (`getFoo`, by its alias if it has
 /// one) is also used under: `foo` and `Foo` (#181).
 pub(crate) fn import_property_names(d: Node, src: &str) -> Vec<String> {
@@ -302,6 +310,8 @@ pub(crate) fn import_has(d: Node, t: &str) -> bool {
 /// away by their first byte and length before the map hashes them.
 struct Used {
     names: HashMap<String, bool>,
+    /// The package of each class that one import brings in under its own name
+    packages: HashMap<String, String>,
     /// By first byte, a bit for each length a name has
     lengths: [u64; 256],
 }
@@ -310,6 +320,7 @@ impl Used {
     fn of(names: impl Iterator<Item = String>) -> Used {
         let mut used = Used {
             names: HashMap::new(),
+            packages: HashMap::new(),
             lengths: [0; 256],
         };
         for name in names {
@@ -321,12 +332,30 @@ impl Used {
         used
     }
 
+    /// Whether `word` can be one of the names.
+    fn may_be(&self, word: &str) -> bool {
+        let first = word.as_bytes().first();
+        first.is_some_and(|b| self.lengths[usize::from(*b)] & (1 << (word.len() % 64)) != 0)
+    }
+
     fn see(&mut self, word: &str) {
-        if let Some(&b) = word.as_bytes().first()
-            && self.lengths[usize::from(b)] & (1 << (word.len() % 64)) != 0
+        if self.may_be(word)
             && let Some(seen) = self.names.get_mut(word)
         {
             *seen = true;
+        }
+    }
+
+    /// The word at `n`, unless it ends the full name of the class imported under it: `a.b.C`
+    /// means that class with or without `import a.b.C`.
+    fn see_leaf(&mut self, src: &str, n: Node) {
+        let word = text(n, src);
+        if !self.may_be(word) {
+            return;
+        }
+        if let Some(seen) = self.names.get_mut(word).filter(|seen| !**seen) {
+            let package = self.packages.get(word);
+            *seen = !package.is_some_and(|p| ends_full_name(src, n.start_byte(), p));
         }
     }
 
@@ -338,6 +367,93 @@ impl Used {
 impl<'a> Extend<&'a str> for Used {
     fn extend<I: IntoIterator<Item = &'a str>>(&mut self, words: I) {
         words.into_iter().for_each(|w| self.see(w));
+    }
+}
+
+/// Where a `$` of `t`, a piece of a double-quoted string, starts nothing: Groovy wants a name or
+/// `{` after it.
+fn lone_dollar(t: &str) -> Option<usize> {
+    let b = t.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            // a letter of any alphabet starts a name, and Groovy 2.4 reads `\u0061` as one
+            b'$' if !matches!(
+                b.get(i + 1),
+                Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{' | 128..)
+            ) && !t[i + 1..].starts_with("\\u") =>
+            {
+                return Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// UnescapedDollar, once for each string. `nodes` and `about` as for `imports`.
+pub(super) fn unescaped_dollars(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Violation>) {
+    let one = |after: &str| match after.as_bytes().first() {
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{' | 128..) => false,
+        Some(b'\\') => !after.starts_with("\\u"),
+        _ => true,
+    };
+    if !src.split('$').skip(1).any(one) {
+        return;
+    }
+    let strings = nodes
+        .iter()
+        .zip(about)
+        .filter(|(_, k)| k.0 == "string_literal");
+    for (&n, _) in strings {
+        let t = text(n, src);
+        if !t.starts_with('"') || !t.contains('$') {
+            continue;
+        }
+        let quotes = if t.len() >= 6 && t.starts_with("\"\"\"") {
+            3
+        } else {
+            1
+        };
+        let mut from = n.start_byte() + quotes;
+        let mut c = n.walk();
+        // the pieces between the interpolations
+        let mut pieces = Vec::new();
+        for part in n.named_children(&mut c) {
+            if part.kind().ends_with("_interpolation") {
+                pieces.push(from..part.start_byte());
+                from = part.end_byte();
+            }
+        }
+        pieces.push(from..(n.end_byte() - quotes).max(from));
+        // the grammar leaves some interpolations as text (`"""` holding `"${'$'}"`), and what
+        // comes after can be code
+        if pieces.iter().any(|p| src[p.clone()].contains("${")) {
+            continue;
+        }
+        let mut found = pieces.into_iter();
+        let found = found.find_map(|p| Some(p.start + lone_dollar(&src[p])?));
+        let Some(start) = found else { continue };
+        let before = &src[n.start_byte()..start];
+        let line = n.start_position().row + 1 + before.matches('\n').count();
+        let col = match before.rfind('\n') {
+            Some(i) => before.len() - i,
+            None => n.start_position().column + before.len() + 1,
+        };
+        v.push(Violation {
+            line,
+            col,
+            end_line: line,
+            end_col: col + 1,
+            span: start..start + 1,
+            ..at(
+                n,
+                "UnescapedDollar",
+                "Groovy wants a name or { after $ in a double-quoted string; write \\$ for the character".into(),
+            )
+        });
     }
 }
 
@@ -356,6 +472,18 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
         names.push(import_name(*d, src).1.to_string());
         names
     }));
+    let several = rebound(src, &decls);
+    for d in &decls {
+        let (name, symbol) = import_name(*d, src);
+        let plain = !import_has(*d, "static") && !import_has(*d, ".*");
+        if let Some((package, class)) = name.rsplit_once('.')
+            && plain
+            && class == symbol
+            && !several.contains(symbol)
+        {
+            used.packages.insert(class.into(), package.into());
+        }
+    }
     // where the last node ends whose children aren't looked at
     let mut past = 0;
     for (n, (kind, bits)) in each() {
@@ -398,14 +526,14 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
                 dollar_names(text(n, src), &mut used);
             }
             if n.child_count() == 0 {
-                used.see(text(n, src));
+                used.see_leaf(src, n);
             }
         }
     }
     // Hubitat appends an `#include`d library to the file, and the library uses the file's
     // imports, so in such a file none can be removed (#192)
     let include = hubitat_include(src, root);
-    let rebound = rebound(src, &decls);
+    let rebound = several;
     let mut seen = HashSet::new();
     for d in decls.iter().copied() {
         let (name, symbol) = import_name(d, src);
@@ -587,10 +715,12 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// Adds to `kept` the start of each `;` right in `n` that UnnecessarySemicolon leaves alone:
-/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, and one between
-/// top-level statements or class members that Groovy 3+ would join into a method declaration
-/// (`joins_declaration`). Found from the parent, in one pass over its children: from each `;`,
-/// `parent()` and the sibling calls start over, which was quadratic on a run of them (#311).
+/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, the first of a
+/// switch's last label when it has no statement (`default: ;`: Groovy 3+ takes no label right
+/// before the `}`), and one between top-level statements or class members that Groovy 3+ would
+/// join into a method declaration (`joins_declaration`). Found from the parent, in one pass over
+/// its children: from each `;`, `parent()` and the sibling calls start over, which was quadratic
+/// on a run of them (#311).
 fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
     let all = kind.contains("enum") || kind == "for_statement";
     if kind == "while_statement" {
@@ -599,6 +729,9 @@ fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
                 .filter(|b| b.kind() == ";")
                 .map(|b| b.start_byte()),
         );
+    }
+    if kind == "switch_block" {
+        kept.extend(sole_semicolon(n));
     }
     if !all && !matches!(kind, "source_file" | "class_body") {
         return;
@@ -620,6 +753,28 @@ fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
             last = Some(c);
         }
     }
+}
+
+/// The first `;` after the last label of the switch block `n`, when no statement follows that
+/// label.
+fn sole_semicolon(n: Node) -> Option<usize> {
+    let last = n
+        .named_children(&mut n.walk())
+        .filter(|c| !c.kind().contains("comment"))
+        .last()?;
+    let mut semicolon = None;
+    for c in last
+        .children(&mut last.walk())
+        .skip_while(|c| c.kind() != ":")
+    {
+        if c.is_named() && !c.kind().contains("comment") {
+            return None;
+        }
+        if c.kind() == ";" && semicolon.is_none() {
+            semicolon = Some(c.start_byte());
+        }
+    }
+    semicolon
 }
 
 /// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one in `kept_semicolons`,
@@ -854,12 +1009,7 @@ fn iterates_literal(n: Node) -> bool {
     let Some(mut v) = n.child_by_field_name("value") else {
         return false;
     };
-    while v.kind() == "parenthesized_expression" {
-        match v.named_child(0) {
-            Some(c) => v = c,
-            None => return false,
-        }
-    }
+    v = super::ast::unparen(v);
     match v.kind() {
         "range_expression" => true,
         "list_literal" | "map_literal" | "string_literal" => !works(Some(v)),
@@ -869,11 +1019,7 @@ fn iterates_literal(n: Node) -> bool {
 
 /// Condition with any wrapping parentheses removed.
 fn condition(n: Node) -> Option<Node> {
-    let mut c = n.child_by_field_name("condition")?;
-    while c.kind() == "parenthesized_expression" {
-        c = c.named_child(0)?;
-    }
-    Some(c)
+    n.child_by_field_name("condition").map(super::ast::unparen)
 }
 
 pub(super) fn is_literal(n: Node) -> bool {

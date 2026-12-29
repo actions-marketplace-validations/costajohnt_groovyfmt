@@ -1,10 +1,12 @@
 //! Rules on `throw`, `catch` and `finally`, and code a jump leaves unreachable.
 
 use super::super::ast::{
-    Lazy, is_comment, is_jump, next_statement, prev_statement, same_frame, unparen,
+    Lazy, annotations, is_comment, is_jump, is_method, next_statement, prev_statement, same_frame,
+    unparen,
 };
 use super::super::{Violation, at, quoted};
 use crate::text;
+use std::collections::HashMap;
 use tree_sitter::Node;
 
 /// DeadCode: a statement after `return`, `throw`, `break` or `continue` in the same block.
@@ -59,15 +61,81 @@ pub(super) fn dead_code(src: &str, tree: &Lazy, jump: Node, v: &mut Vec<Violatio
     }
 }
 
+/// Whether `n` is code that Groovy compiles to a method without a value, as far as its kind and
+/// type say (`void_returns` looks closer).
+pub(super) fn returns_nothing(src: &str, n: Node, kind: &str, return_type: u16) -> bool {
+    match kind {
+        "method_declaration" => n
+            .child_by_field_id(return_type)
+            .is_some_and(|t| text(t, src) == "void"),
+        "constructor_declaration" | "static_initializer" => true,
+        _ => false,
+    }
+}
+
+/// Whether the `return` at `n` has a value other than `null`.
+pub(super) fn returns_value(src: &str, n: Node) -> bool {
+    let mut c = n.walk();
+    let value = n.named_children(&mut c).find(|x| !is_comment(*x));
+    value.is_some_and(|x| text(unparen(x), src) != "null")
+}
+
+/// VoidMethodReturnsValue: each `return` with a value in `m`, a method, constructor or static
+/// initializer that has none (`returns_nothing`). One in a closure, a lambda or another class
+/// isn't the method's.
+pub(super) fn void_returns(
+    src: &str,
+    tree: &Lazy,
+    m: Node,
+    around: &HashMap<usize, Node>,
+    pipeline: &bool,
+    v: &mut Vec<Violation>,
+) {
+    let mut found = Vec::new();
+    crate::preorder(m, |n| {
+        if n.kind() == "return_statement" && returns_value(src, n) {
+            found.push(n);
+        }
+        !matches!(n.kind(), "closure" | "lambda_expression" | "class_body")
+    });
+    if found.is_empty() {
+        return;
+    }
+    let kind = m.kind();
+    let name = m.child_by_field_name("name").map_or("", |x| text(x, src));
+    // a method without a type is a constructor to the grammar, and a script's `main` is no
+    // method before Groovy 5
+    if kind == "constructor_declaration" && is_method(src, m, around)
+        || name == "main" && tree.parent(m).is_some_and(|p| p.kind() == "source_file")
+        || !annotations(src, m).contains(&"NonCPS") && *pipeline
+    {
+        return;
+    }
+    let what = match kind {
+        "method_declaration" => format!("The void method {}", quoted(name)),
+        "constructor_declaration" => "A constructor".into(),
+        _ => "A static initializer".into(),
+    };
+    v.extend(found.into_iter().map(|n| {
+        let message = format!("{what} returns a value, which Groovy doesn't compile");
+        at(n, "VoidMethodReturnsValue", message)
+    }));
+}
+
 /// ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock, AssertWithinFinallyBlock. A
 /// `throw` inside a `try` with a `catch`, within the `finally`, may be caught there, so it
-/// is left alone.
+/// is left alone. A `finally` in this one reports what is in it.
 pub(super) fn finally(tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
     };
     crate::preorder(body, |x| {
-        if x != body && matches!(x.kind(), "closure" | "lambda_expression" | "class_body") {
+        if x != body
+            && matches!(
+                x.kind(),
+                "closure" | "lambda_expression" | "class_body" | "finally_clause"
+            )
+        {
             return false;
         }
         match x.kind() {

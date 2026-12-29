@@ -81,16 +81,19 @@ pub(super) fn identity_only(src: &str, equals: Node) -> bool {
     if !matches!(s.kind(), "return_statement" | "expression_statement") {
         return false;
     }
-    fn identity(src: &str, p: &str, e: Node) -> bool {
+    // `todo` takes the sides of a `||`, on a stack of its own: a chain of them can be deep
+    fn identity<'a>(src: &str, p: &str, e: Node<'a>, todo: &mut Vec<Node<'a>>) -> bool {
         let e = unparen(e);
         let side = |f| e.child_by_field_name(f);
         match e.kind() {
             "boolean_literal" => text(e, src) == "false",
             "binary_expression" => match e.child_by_field_name("operator").map_or("", |o| o.kind())
             {
-                "||" => [side("left"), side("right")]
-                    .iter()
-                    .all(|x| x.is_some_and(|x| identity(src, p, x))),
+                "||" => {
+                    todo.extend(side("left"));
+                    todo.extend(side("right"));
+                    true
+                }
                 "==" => {
                     let t = [side("left"), side("right")].map(|x| x.map_or("", |x| text(x, src)));
                     t == ["null", p] || t == [p, "null"]
@@ -122,7 +125,14 @@ pub(super) fn identity_only(src: &str, equals: Node) -> bool {
             _ => false,
         }
     }
-    s.named_child(0).is_some_and(|e| identity(src, p, e))
+    let mut todo: Vec<Node> = s.named_child(0).into_iter().collect();
+    let some = !todo.is_empty();
+    while let Some(e) = todo.pop() {
+        if !identity(src, p, e, &mut todo) {
+            return false;
+        }
+    }
+    some
 }
 
 /// Whether `equals` calls one of the methods its class declares abstract: equality is left
@@ -163,56 +173,64 @@ pub(super) fn calls_abstract(src: &str, class_body: Node, equals: Node) -> bool 
 pub(super) fn declares_object_equals<'a>(src: &str, tree: &Lazy<'a>, mut c: Node<'a>) -> bool {
     // ponytail: a bounded walk up `extends`, which also stops a cycle
     for _ in 0..8 {
-        let Some(body) = c.child_by_field_name("body") else {
-            return false;
-        };
-        let equals = tree.names(body, "equals", || {
-            let mut w = body.walk();
-            body.named_children(&mut w)
-                .filter(|m| {
-                    matches!(m.kind(), "method_declaration" | "constructor_declaration")
-                        && method_name(src, *m) == "equals"
-                        && !has_modifier(*m, "static")
-                        && matches!(params(*m)[..], [p] if object_param(src, p))
-                })
-                .map(|m| ("equals".to_string(), m))
-                .collect()
-        });
-        if equals.contains_key("equals") {
-            return true;
-        }
-        let Some(sup) = c
-            .children(&mut c.walk())
-            .find(|k| k.kind() == "superclass")
-            .and_then(|s| {
-                s.children(&mut s.walk())
-                    .filter(|t| t.is_named() && t.kind() != "annotation")
-                    .last()
-            })
-            .map(|t| {
-                let t = text(t, src).split('<').next().unwrap_or("");
-                t.rsplit('.').next().unwrap_or("").trim()
-            })
-        else {
-            return false;
-        };
-        let classes = tree.names(tree.root(), "classes", || {
+        let known = tree.names(c, "equals", || {
             let mut all = Vec::new();
-            crate::preorder(tree.root(), |x| {
-                if x.kind() == "class_declaration"
-                    && let Some(n) = x.child_by_field_name("name")
-                {
-                    all.push((text(n, src).to_string(), x));
-                }
-                true
-            });
+            if own_object_equals(src, c) {
+                all.push(("equals".to_string(), c));
+            } else if let Some(sup) = superclass(src, tree, c) {
+                all.push(("superclass".to_string(), sup));
+            }
             all
         });
-        let next = classes.get(sup).and_then(|c| tree.node(*c.first()?));
+        if known.contains_key("equals") {
+            return true;
+        }
+        let next = known.get("superclass").and_then(|s| tree.node(*s.first()?));
         let Some(next) = next else { return false };
         c = next;
     }
     false
+}
+
+/// Whether class `c` itself declares `equals(Object)`.
+fn own_object_equals(src: &str, c: Node) -> bool {
+    let Some(body) = c.child_by_field_name("body") else {
+        return false;
+    };
+    let mut w = body.walk();
+    body.named_children(&mut w).any(|m| {
+        matches!(m.kind(), "method_declaration" | "constructor_declaration")
+            && method_name(src, m) == "equals"
+            && !has_modifier(m, "static")
+            && matches!(params(m)[..], [p] if object_param(src, p))
+    })
+}
+
+/// The superclass of `c`, if the file declares it.
+fn superclass<'a>(src: &str, tree: &Lazy<'a>, c: Node<'a>) -> Option<Node<'a>> {
+    let sup = c
+        .children(&mut c.walk())
+        .find(|k| k.kind() == "superclass")
+        .and_then(|s| {
+            s.children(&mut s.walk())
+                .filter(|t| t.is_named() && t.kind() != "annotation")
+                .last()
+        })?;
+    let sup = text(sup, src).split('<').next().unwrap_or("");
+    let sup = sup.rsplit('.').next().unwrap_or("").trim();
+    let classes = tree.names(tree.root(), "classes", || {
+        let mut all = Vec::new();
+        crate::preorder(tree.root(), |x| {
+            if x.kind() == "class_declaration"
+                && let Some(n) = x.child_by_field_name("name")
+            {
+                all.push((text(n, src).to_string(), x));
+            }
+            true
+        });
+        all
+    });
+    tree.node(*classes.get(sup)?.first()?)
 }
 
 /// EqualsOverloaded, ObjectOverrideMisspelledMethodName, ToStringReturnsNull.
@@ -233,9 +251,9 @@ pub(super) fn method<'a>(src: &str, tree: &Lazy<'a>, m: Node<'a>, v: &mut Vec<Vi
         && m.child_by_field_name("body").is_some()
         // implements a base class's own typed hook (jjwt's `equals(Jwk)`, #212)
         && !annotations(src, m).contains(&"Override")
-        && !m
-            .parent()
-            .and_then(|b| b.parent())
+        && !tree
+            .parent(m)
+            .and_then(|b| tree.parent(b))
             .is_some_and(|c| declares_object_equals(src, tree, c))
     {
         v.push(at_name(

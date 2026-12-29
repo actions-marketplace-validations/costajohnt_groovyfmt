@@ -3,14 +3,15 @@
 //! result.
 //!
 //! - `// groovyfmt-ignore [Rule, ...]` on a line with code: that line; alone on its line: the
-//!   next line.
+//!   line after it.
 //! - `// groovyfmt-ignore-start [Rule, ...]` up to `// groovyfmt-ignore-end` (or the end of
 //!   the file).
-//! - CodeNarc's own: `codenarc-disable [Rule, ...]` up to `codenarc-enable [Rule, ...]` (or the
-//!   end of the file), `codenarc-disable-line [Rule, ...]` for its line, and
+//! - CodeNarc's own, on any line of a comment and anywhere in it: `codenarc-disable [Rule, ...]`
+//!   up to the line before a `codenarc-enable [Rule, ...]` for the rule (or the end of the file),
+//!   `codenarc-disable-line [Rule, ...]` for its line, and
 //!   `@SuppressWarnings('Rule')` / `@SuppressWarnings(['A', 'B'])` on a class, method,
-//!   constructor, field or variable for that declaration (on an import: the whole file),
-//!   with `'all'` or `'CodeNarc'` for every rule.
+//!   constructor, field, enum constant or variable for that declaration (on an import, the
+//!   package or the only class: the whole file), with `'all'` or `'CodeNarc'` for every rule.
 //! - npm-groovy-lint's own: `groovylint-disable [Rule, ...]` up to a `groovylint-enable` with the
 //!   same rules (or the end of the file), `groovylint-disable-line` for its line and
 //!   `groovylint-disable-next-line` for the next, with `all` for every rule. A rule can have its
@@ -22,6 +23,7 @@
 use super::ast::Lazy;
 use super::{Rule, Violation, at, quoted};
 use crate::text;
+use std::cell::LazyCell;
 use std::collections::{HashMap, VecDeque};
 use tree_sitter::Node;
 
@@ -90,12 +92,13 @@ enum Family {
     Annotation,
 }
 
-/// One directive: the lines it covers (1-based, inclusive) and its rules.
+/// One directive: its rules and the lines it covers (1-based, inclusive).
 struct Directive<'a> {
     node: Node<'a>,
     family: Family,
     from: usize,
-    to: usize,
+    /// The last line for each of the rules, or for all of them
+    to: Vec<usize>,
     rules: Rules,
 }
 
@@ -128,13 +131,9 @@ pub(super) fn apply<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &m
     let mut covers: HashMap<(bool, &str), Vec<(usize, usize)>> = HashMap::new();
     for d in &ds {
         let theirs = d.family != Family::Groovyfmt;
-        let mut add = |name| {
-            let lines = covers.entry((theirs, name)).or_default();
-            lines.push((d.from, d.to));
-        };
-        match &d.rules {
-            Rules::All => add(""),
-            Rules::Some(names) => names.iter().for_each(|n| add(bare(n))),
+        for (name, to) in d.each() {
+            let lines = covers.entry((theirs, bare(name))).or_default();
+            lines.push((d.from, to));
         }
     }
     for lines in covers.values_mut() {
@@ -198,13 +197,39 @@ impl Places {
     }
 }
 
-impl Directive<'_> {
-    /// Whether it covers a report of `rule`, or any report for `""`.
-    fn takes(&self, rule: &str, places: &Places) -> bool {
+impl<'a> Directive<'a> {
+    fn new(node: Node<'a>, family: Family, from: usize, to: usize, rules: Rules) -> Self {
+        let count = match &rules {
+            Rules::All => 1,
+            Rules::Some(names) => names.len(),
+        };
+        let to = vec![to; count];
+        Directive {
+            node,
+            family,
+            from,
+            to,
+            rules,
+        }
+    }
+
+    /// Its rules, `""` for all, each with the last line it covers.
+    fn each(&self) -> impl Iterator<Item = (&str, usize)> {
+        let names: &[String] = match &self.rules {
+            Rules::All => &[],
+            Rules::Some(names) => names,
+        };
+        let all = matches!(self.rules, Rules::All).then_some("");
+        let names = all.into_iter().chain(names.iter().map(String::as_str));
+        names.zip(self.to.iter().copied())
+    }
+
+    /// Whether it covers a report of `rule`, or any report for `""`, up to the line `to`.
+    fn takes(&self, rule: &str, to: usize, places: &Places) -> bool {
         let within = |lines: &HashMap<&str, Vec<usize>>| {
             lines.get(rule).is_some_and(|lines| {
                 let next = lines.partition_point(|&l| l < self.from);
-                lines.get(next).is_some_and(|&l| l <= self.to)
+                lines.get(next).is_some_and(|&l| l <= to)
             })
         };
         within(&places.at) || self.family != Family::Groovyfmt && within(&places.methods)
@@ -216,13 +241,13 @@ impl Directive<'_> {
         match &self.rules {
             // a bare `codenarc-disable` or `@SuppressWarnings('all')` serves CodeNarc and
             // the compiler too, so only groovyfmt's own are judged
-            Rules::All => (ours && !self.takes("", places)).then(|| "any rule".into()),
-            Rules::Some(names) => {
-                let unused: Vec<&str> = names
-                    .iter()
-                    .filter(|n| !self.takes(bare(n), places))
+            Rules::All => (ours && !self.takes("", self.to[0], places)).then(|| "any rule".into()),
+            Rules::Some(_) => {
+                let unused: Vec<&str> = self
+                    .each()
+                    .filter(|(n, to)| !self.takes(bare(n), *to, places))
+                    .map(|(n, _)| n)
                     .filter(|n| ours || super::RULES.iter().any(|r| r.name == bare(n)))
-                    .map(String::as_str)
                     .collect();
                 (!unused.is_empty()).then(|| unused.join(", "))
             }
@@ -242,30 +267,44 @@ fn body<'a>(n: Node, src: &'a str) -> &'a str {
         .trim()
 }
 
-/// The texts of a node that can hold a directive, each with its line: a comment's text, and for
-/// npm-groovy-lint, which reads line by line, also each later line of a block comment.
-fn comments<'a>(src: &'a str, n: Node<'a>) -> impl Iterator<Item = (Node<'a>, usize, &'a str)> {
-    let line = n.start_position().row + 1;
-    let (first, rest) = if n.kind() == "block_comment" && text(n, src).contains("groovylint-") {
-        let t = text(n, src);
-        (t.lines().next().unwrap_or(t), t)
-    } else {
-        ("", "")
-    };
-    let whole = if rest.is_empty() {
-        body(n, src)
-    } else {
-        first.trim_start_matches("/*").trim_end_matches("*/").trim()
-    };
-    let later = rest.lines().enumerate().skip(1);
-    std::iter::once((n, line, whole)).chain(later.filter_map(move |(i, l)| {
+/// The directives in a comment, each with its line and what comes after its word. groovyfmt's
+/// starts the comment. npm-groovy-lint and CodeNarc read line by line, the one what a line of the
+/// comment starts with, the other what is anywhere in it.
+fn in_comment<'a>(src: &'a str, n: Node<'a>) -> Vec<(usize, &'static str, &'a str)> {
+    let first = n.start_position().row + 1;
+    let t = text(n, src);
+    let mut out = Vec::new();
+    if t.contains("groovyfmt-") {
+        let line = body(n, src).lines().next().unwrap_or("");
+        let ours = directive(line).filter(|(w, _)| w.starts_with("groovyfmt-"));
+        out.extend(ours.map(|(w, rest)| (first, w, rest)));
+    }
+    if !t.contains("groovylint-") && !t.contains("codenarc-") {
+        return out;
+    }
+    for (i, l) in t.lines().enumerate() {
         let l = l.trim_end().trim_end_matches("*/").trim();
-        l.starts_with("groovylint-").then_some((n, line + i, l))
-    }))
+        let start = if i > 0 {
+            l
+        } else if let Some(l) = l.strip_prefix("//") {
+            l.trim_start()
+        } else {
+            l.trim_start_matches("/*").trim_start()
+        };
+        let theirs = directive(start).filter(|(w, _)| w.starts_with("groovylint-"));
+        out.extend(theirs.map(|(w, rest)| (first + i, w, rest)));
+        for word in ["codenarc-disable", "codenarc-enable"] {
+            let at = l.find(word).and_then(|at| directive(&l[at..]));
+            // up to its description
+            let at = at.map(|(w, rest)| (w, rest.split("--").next().unwrap_or("")));
+            out.extend(at.map(|(w, rest)| (first + i, w, rest)));
+        }
+    }
+    out
 }
 
-/// The directive word a comment starts with, and the rest.
-fn directive(b: &str) -> Option<(&str, &str)> {
+/// The directive word `b` starts with, and the rest.
+fn directive(b: &str) -> Option<(&'static str, &str)> {
     const WORDS: &[&str] = &[
         "groovyfmt-ignore-start",
         "groovyfmt-ignore-end",
@@ -280,15 +319,40 @@ fn directive(b: &str) -> Option<(&str, &str)> {
     ];
     WORDS.iter().find_map(|w| {
         let rest = b.strip_prefix(w)?;
+        // CodeNarc and npm-groovy-lint read nothing with a colon
+        let ours = w.starts_with("groovyfmt-");
+        let rest = rest.strip_prefix(':').filter(|_| ours).unwrap_or(rest);
         // a whole word: `groovyfmt-ignored` is prose
         (rest.is_empty() || rest.starts_with([' ', '\t', ','])).then_some((*w, rest))
     })
 }
 
-/// The regions of a family that are open, as indexes into the directives, by each name they
-/// have (`""` for all rules), so that an end looks only at those it closes. A region with
-/// several names stays under the others when one of them closes it.
-type Open = HashMap<String, Vec<usize>>;
+/// The regions of a family that are open, by each name they have (`""` for all rules), so that
+/// an end looks only at those it closes: a directive's index, and that of the name in it.
+type Open = HashMap<String, Vec<(usize, usize)>>;
+
+/// Whether each line of `src` has code on it, which is anything but the comments among `nodes`.
+fn code_lines(src: &str, nodes: &[Node]) -> Vec<bool> {
+    let mut out = vec![false];
+    let mut see = |t: &str, code: bool| {
+        for c in t.chars() {
+            if c == '\n' {
+                out.push(false);
+            } else if code && !c.is_whitespace() {
+                *out.last_mut().expect("starts with a line") = true;
+            }
+        }
+    };
+    // a byte order mark is no code
+    let mut from = if src.starts_with('\u{feff}') { 3 } else { 0 };
+    for n in nodes.iter().filter(|n| n.kind() != "annotation") {
+        see(&src[from..n.start_byte()], true);
+        see(&src[n.byte_range()], false);
+        from = n.end_byte();
+    }
+    see(&src[from..], true);
+    out
+}
 
 fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
     let last = src.split('\n').count();
@@ -297,16 +361,18 @@ fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Dire
     let mut codenarc = Open::new();
     // npm-groovy-lint's, by all their names
     let mut groovylint: HashMap<Vec<String>, VecDeque<usize>> = HashMap::new();
-    for (n, line, comment) in nodes.iter().flat_map(|&n| comments(src, n)) {
-        if n.kind() == "annotation" {
-            if let Some(d) = suppress_warnings(src, tree, n, last) {
-                out.push(d);
-            }
-            continue;
-        }
-        let Some((word, rest)) = directive(comment) else {
-            continue;
-        };
+    let code = LazyCell::new(|| code_lines(src, nodes));
+    let one_class = LazyCell::new(|| is_one_class(tree.root()));
+    let (annotations, comments): (Vec<Node>, Vec<Node>) = nodes
+        .iter()
+        .copied()
+        .partition(|n| n.kind() == "annotation");
+    let warnings = |n: Node<'a>| suppress_warnings(src, tree, n, last, &one_class);
+    out.extend(annotations.into_iter().filter_map(warnings));
+    for (n, (line, word, rest)) in comments
+        .into_iter()
+        .flat_map(|n| in_comment(src, n).into_iter().map(move |d| (n, d)))
+    {
         let mut rules = Rules::parse(rest);
         if word.starts_with("groovylint-")
             && matches!(&rules, Rules::Some(names) if names[0] == "all")
@@ -315,12 +381,13 @@ fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Dire
         }
         let (family, from, to) = match word {
             "groovyfmt-ignore" => {
-                let mut before = src[..n.start_byte()].chars().rev();
-                let alone = before
-                    .find(|c| *c == '\n' || !c.is_whitespace())
-                    .is_none_or(|c| c == '\n');
-                let l = if alone { line + 1 } else { line };
-                (Family::Groovyfmt, l, l)
+                // the lines the comment is on, or the one after them
+                let end = n.end_position().row + 1;
+                if code[line - 1] || code[end - 1] {
+                    (Family::Groovyfmt, line, end)
+                } else {
+                    (Family::Groovyfmt, end + 1, end + 1)
+                }
             }
             "codenarc-disable-line" => (Family::Codenarc, line, line),
             "groovylint-disable-line" => (Family::Groovylint, line, line),
@@ -330,21 +397,21 @@ fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Dire
                 // npm-groovy-lint ends the first open region with the same rules, and only that
                 let same = groovylint.get_mut(&rules.sorted());
                 if let Some(i) = same.and_then(VecDeque::pop_front) {
-                    out[i].to = line;
+                    out[i].to.fill(line);
                 }
                 continue;
             }
             "groovyfmt-ignore-start" => (Family::Groovyfmt, line, last),
             "codenarc-disable" => (Family::Codenarc, line, last),
             _ => {
-                // an end: closes the open regions of its family (those naming its rules,
-                // when it names any)
-                let open = if word == "groovyfmt-ignore-end" {
-                    &mut ignored
+                // An end closes the open regions of its family, or those of the rules it names.
+                // CodeNarc's rules are on again from its line on.
+                let (open, end) = if word == "groovyfmt-ignore-end" {
+                    (&mut ignored, line)
                 } else {
-                    &mut codenarc
+                    (&mut codenarc, line - 1)
                 };
-                let closes: Vec<usize> = match &rules {
+                let closes: Vec<(usize, usize)> = match &rules {
                     Rules::All => std::mem::take(open).into_values().flatten().collect(),
                     Rules::Some(names) => names
                         .iter()
@@ -352,9 +419,8 @@ fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Dire
                         .flatten()
                         .collect(),
                 };
-                for i in closes {
-                    // the first end counts
-                    out[i].to = out[i].to.min(line);
+                for (i, name) in closes {
+                    out[i].to[name] = end;
                 }
                 continue;
             }
@@ -369,31 +435,63 @@ fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Dire
                 Rules::All => vec![String::new()],
                 Rules::Some(names) => names.clone(),
             };
-            for name in names {
-                open.entry(name).or_default().push(out.len());
+            for (i, name) in names.into_iter().enumerate() {
+                open.entry(name).or_default().push((out.len(), i));
             }
         } else if word == "groovylint-disable" {
             let same = groovylint.entry(rules.sorted()).or_default();
             same.push_back(out.len());
         }
-        out.push(Directive {
-            node: n,
-            family,
-            from,
-            to,
-            rules,
-        });
+        out.push(Directive::new(n, family, from, to, rules));
     }
     out
 }
 
+/// Whether a file's one class is all there is in it: CodeNarc then takes the class's
+/// `@SuppressWarnings` for the whole file. A class in it counts as another one, with a name or
+/// without, and so does the script that statements and methods outside of a class make.
+fn is_one_class(root: Node) -> bool {
+    let mut c = root.walk();
+    let script = root.named_children(&mut c).any(|n| {
+        !n.is_extra()
+            && n.kind() != "shebang"
+            && !matches!(n.kind(), "import_declaration" | "package_declaration")
+            && !is_type(n)
+    });
+    let mut types = 0;
+    if !script {
+        crate::preorder(root, |n| {
+            types += usize::from(
+                is_type(n)
+                    || matches!(n.kind(), "object_creation_expression" | "enum_constant")
+                        && n.child_by_field_name("body").is_some(),
+            );
+            types < 2
+        });
+    }
+    types == 1
+}
+
+fn is_type(n: Node) -> bool {
+    matches!(
+        n.kind(),
+        "class_declaration"
+            | "interface_declaration"
+            | "trait_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "annotation_type_declaration"
+    )
+}
+
 /// `@SuppressWarnings('A')` / `@SuppressWarnings(['A', 'B'])`, covering the declaration it
-/// annotates (an import: the whole file).
+/// annotates (an import, the package or the file's one class: the whole file).
 fn suppress_warnings<'a>(
     src: &str,
     tree: &Lazy<'a>,
     n: Node<'a>,
     last: usize,
+    one_class: &dyn std::ops::Deref<Target = bool>,
 ) -> Option<Directive<'a>> {
     let name = text(n.child_by_field_name("name")?, src);
     if name.rsplit('.').next() != Some("SuppressWarnings") {
@@ -412,20 +510,17 @@ fn suppress_warnings<'a>(
     let all = names.iter().any(|x| x == "all" || x == "CodeNarc");
     let rules = if all { Rules::All } else { Rules::Some(names) };
     let decl = tree.parent(n)?;
-    let (from, to) = if decl.kind() == "import_declaration" {
+    let k = decl.kind();
+    let (from, to) = if matches!(k, "import_declaration" | "package_declaration")
+        || is_type(decl) && **one_class
+    {
         (1, last)
-    } else if decl.kind().ends_with("_declaration") {
+    } else if k.ends_with("_declaration") || k == "enum_constant" {
         (decl.start_position().row + 1, decl.end_position().row + 1)
     } else {
         return None;
     };
-    Some(Directive {
-        node: n,
-        family: Family::Annotation,
-        from,
-        to,
-        rules,
-    })
+    Some(Directive::new(n, Family::Annotation, from, to, rules))
 }
 
 #[cfg(test)]
@@ -469,7 +564,7 @@ mod tests {
 
     #[test]
     fn codenarc_comments() {
-        let src = "// codenarc-disable UnusedImport, GrailsStatelessService\nimport a.B\n// codenarc-enable UnusedImport, GrailsStatelessService\nimport a.C\nx = 1; /* codenarc-disable-line */\n/* codenarc-disable */\ny = 2;\n/* codenarc-enable */\nz = 3;\n";
+        let src = "// codenarc-disable UnusedImport, OwnRule\nimport a.B\n// codenarc-enable UnusedImport, OwnRule\nimport a.C\nx = 1; /* codenarc-disable-line */\n/* codenarc-disable */\ny = 2;\n/* codenarc-enable */\nz = 3;\n";
         assert_eq!(
             rules(src),
             vec![("UnusedImport", 4), ("UnnecessarySemicolon", 9)]
@@ -554,12 +649,163 @@ mod tests {
             .map(|r| r.1)
             .filter(|l| l % 2 == 1)
             .collect();
-        assert_eq!(lines, vec![1, 5, 7]);
+        assert_eq!(lines, vec![1, 7]);
+        // and groovyfmt's own: an end with a name ends that rule, a bare one all of them
+        let src = "// groovyfmt-ignore-start UnusedImport, UnnecessarySemicolon\nimport a.B;\n// groovyfmt-ignore-end UnusedImport\nimport a.C;\n// groovyfmt-ignore-end\nimport a.D;\n";
+        let mut got = rules(src);
+        got.sort_by_key(|r| (r.1, r.0));
+        assert_eq!(
+            got,
+            vec![
+                ("UnusedImport", 4),
+                ("UnnecessarySemicolon", 6),
+                ("UnusedImport", 6)
+            ]
+        );
+    }
+
+    /// What is on its line, before or after it, decides what a groovyfmt-ignore covers.
+    #[test]
+    fn code_on_the_line_of_an_ignore_comment() {
+        for (src, left) in [
+            (
+                "/* groovyfmt-ignore UnusedImport */ import a.B\nimport a.C\n",
+                vec![2],
+            ),
+            (
+                "  /* groovyfmt-ignore UnusedImport */\nimport a.B\nimport a.C\n",
+                vec![3],
+            ),
+            // over two lines: from its end
+            (
+                "/* groovyfmt-ignore UnusedImport\n   for its side effect */\nimport a.B\nimport a.C\n",
+                vec![4],
+            ),
+            (
+                "/*\n * a\n */\n/*\n groovyfmt-ignore UnusedImport\n */\nimport a.B\nimport a.C\n",
+                vec![8],
+            ),
+            (
+                "/* groovyfmt-ignore UnusedImport\n */ import a.B\nimport a.C\n",
+                vec![3],
+            ),
+            (
+                "import a.B /* groovyfmt-ignore UnusedImport\n */\nimport a.C\n",
+                vec![3],
+            ),
+            // a byte order mark is no code
+            (
+                "\u{feff}// groovyfmt-ignore UnusedImport\nimport a.B\nimport a.C\n",
+                vec![3],
+            ),
+            (
+                "\u{feff}import a.B // groovyfmt-ignore UnusedImport\nimport a.C\n",
+                vec![2],
+            ),
+            // a colon after the word
+            (
+                "import a.B // groovyfmt-ignore: UnusedImport\nimport a.C\n",
+                vec![2],
+            ),
+            (
+                "// groovyfmt-ignore-start: UnusedImport\nimport a.B\n// groovyfmt-ignore-end\nimport a.C\n",
+                vec![4],
+            ),
+            // another comment is no code
+            (
+                "/* groovyfmt-ignore UnusedImport */ /* groovyfmt-ignore UnnecessarySemicolon */ // b\nimport a.B;\nimport a.C\n",
+                vec![3],
+            ),
+        ] {
+            let got: Vec<usize> = rules(src).iter().map(|r| r.1).collect();
+            assert_eq!(got, left, "{src}");
+        }
+    }
+
+    /// What CodeNarc 4.0.0 reports with these, line by line.
+    #[test]
+    fn codenarc_suppressions_as_in_codenarc() {
+        let import = "UnusedImport";
+        let semicolon = "UnnecessarySemicolon";
+        for (src, left) in [
+            // an enable ends only the rules it names, and before its line
+            (
+                "// codenarc-disable UnusedImport, UnnecessarySemicolon\nimport a.A;\n// codenarc-enable UnnecessarySemicolon\nimport a.B;\nimport a.C;\n// codenarc-enable\nimport a.D;\n",
+                vec![(semicolon, 4), (semicolon, 5), (import, 7), (semicolon, 7)],
+            ),
+            (
+                "// codenarc-disable UnusedImport\nimport a.A\nimport a.B // codenarc-enable UnusedImport\nimport a.C\n",
+                vec![(import, 3), (import, 4)],
+            ),
+            (
+                "// codenarc-disable\nimport a.A\n// codenarc-enable UnusedImport\nimport a.B\n// codenarc-enable\nimport a.C\n",
+                vec![(import, 6)],
+            ),
+            (
+                "// codenarc-disable UnusedImport\n// codenarc-disable UnusedImport\nimport a.A\n// codenarc-enable UnusedImport\nimport a.B\n",
+                vec![(import, 5)],
+            ),
+            // anywhere in a comment, on any of its lines
+            (
+                "import a.B // NOPMD codenarc-disable-line UnusedImport\nimport a.C\n",
+                vec![(import, 2)],
+            ),
+            (
+                "import a.B // codenarc-disable-line: UnusedImport\nimport a.C // codenarc-disable-lines\nimport a.D // codenarc-disable-line UnusedImport--why\n",
+                vec![(import, 1), (import, 2)],
+            ),
+            (
+                "/* one\n * codenarc-disable UnusedImport\n */\nimport a.A\n/*\n codenarc-enable UnusedImport */\nimport a.B\n",
+                vec![(import, 7)],
+            ),
+        ] {
+            let mut got = rules(src);
+            got.retain(|r| r.0 != "UnusedSuppression");
+            got.sort_by_key(|r| (r.1, r.0 == semicolon));
+            assert_eq!(got, left, "{src}");
+        }
+    }
+
+    /// The same for `@SuppressWarnings`: the file of a single class is suppressed as a whole.
+    #[test]
+    fn suppress_warnings_as_in_codenarc() {
+        let on = "import a.b.C\n@SuppressWarnings('UnusedImport')\n";
+        for one in [
+            "class A { }\n",
+            "class A { }\n\nimport a.b.D\n",
+            "class A { def c = { 1 } }\n",
+            "enum A { X, Y }\n",
+            "interface A { }\n",
+            "trait A { }\n",
+            "@interface A { }\n",
+            "record A(int x) { }\n",
+        ] {
+            assert_eq!(rules(&format!("{on}{one}")), vec![], "{one}");
+        }
+        for more in [
+            "class A { }\nclass B { }\n",
+            "class A { class B { } }\n",
+            "class A { def x = new Object() { } }\n",
+            "class A { }\nprintln 1\n",
+            "class A { }\ndef f() { 1 }\n",
+            "enum A { X, Y { int z() { 1 } }; int z() { 0 } }\n",
+        ] {
+            let got = rules(&format!("{on}{more}"));
+            assert!(got.contains(&("UnusedImport", 1)), "{more}");
+        }
+        let src = "import a.b.C\nclass A { @SuppressWarnings('UnusedImport') int x }\n";
+        assert!(rules(src).contains(&("UnusedImport", 1)));
+        // the package: the whole file
+        let src = "@SuppressWarnings('UnusedImport')\npackage p\nimport a.b.C\nclass A { }\nclass B { }\n";
+        assert_eq!(rules(src), vec![]);
+        // an enum constant
+        let src = "enum A {\n  @SuppressWarnings('UnusedPrivateField')\n  X { private int a },\n  Y { private int b }\n}\n";
+        assert_eq!(rules(src), vec![("UnusedPrivateField", 4)]);
     }
 
     #[test]
     fn unused_suppressions() {
-        let src = "// groovyfmt-ignore\nrun 1\nrun 2 // groovyfmt-ignore UnusedImport, NoSuchRule\n// codenarc-disable-line UnusedImport, GrailsStatelessService\n@SuppressWarnings(['unchecked', 'UnusedPrivateField'])\nclass A { }\n@SuppressWarnings('all')\nclass B { }\n";
+        let src = "// groovyfmt-ignore\nrun 1\nrun 2 // groovyfmt-ignore UnusedImport, NoSuchRule\n// codenarc-disable-line UnusedImport, OwnRule\n@SuppressWarnings(['unchecked', 'UnusedPrivateField'])\nclass A { }\n@SuppressWarnings('all')\nclass B { }\n";
         let v = crate::lint::themes::tests::unthemed(src);
         let got: Vec<_> = v.iter().map(|v| (v.rule, v.line)).collect();
         assert_eq!(

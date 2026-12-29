@@ -7,7 +7,7 @@
 //! `WhereBlockRewriter.splitRow` does it: on every `|` and `||`, through parentheses, since
 //! Groovy's AST has none.
 
-use super::ast::Lazy;
+use super::ast::{Lazy, in_parens, unparen};
 use super::{Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
 use std::borrow::Cow;
@@ -335,7 +335,7 @@ fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
             table.row(src, stmt, v);
         }
         if matches!(last, B::Then | B::Expect) {
-            unasserted(src, tree, stmt, None, false, v);
+            unasserted(src, tree, stmt, v);
         }
     }
     if !successors(last).contains(&B::End) {
@@ -396,11 +396,15 @@ fn empty_check(b: B, label: Option<Node>, content: usize, v: &mut Vec<Violation>
 const DISCARDING: &[&str] = &["each", "eachWithIndex", "reverseEach", "forEach", "times"];
 
 /// The name of the method a closure is passed to, and whether it is called on a receiver.
-fn closure_call<'a>(n: Node<'a>, src: &'a str) -> (Option<Node<'a>>, Option<&'a str>) {
-    let call = n
-        .parent()
+fn closure_call<'t, 'a>(
+    tree: &Lazy<'t>,
+    n: Node,
+    src: &'a str,
+) -> (Option<Node<'t>>, Option<&'a str>) {
+    let around = tree.parent(n);
+    let call = around
         .filter(|p| p.kind() == "argument_list")
-        .map_or(n.parent(), |a| a.parent())
+        .map_or(around, |a| tree.parent(a))
         .filter(|c| c.kind() == "method_invocation");
     let f = call.and_then(|c| c.child_by_field_name("function"));
     let field = f.and_then(|f| f.child_by_field_name("field"));
@@ -408,28 +412,43 @@ fn closure_call<'a>(n: Node<'a>, src: &'a str) -> (Option<Node<'a>>, Option<&'a 
 }
 
 /// Whether the closure `n` goes to a method in DISCARDING, which drops its value.
-pub(super) fn discarded(n: Node, src: &str) -> bool {
-    closure_call(n, src)
+pub(super) fn discarded(tree: &Lazy, n: Node, src: &str) -> bool {
+    closure_call(tree, n, src)
         .1
         .is_some_and(|m| DISCARDING.contains(&m))
 }
 
 /// SpockUnassertedCondition: in a then: or expect: block Spock asserts only top-level
 /// expression statements. A comparison nested in `if`, a loop, `switch`, `try` or a
-/// `.each { }` closure is evaluated and dropped (checked with Spock 2.4). `inside` names
-/// the construct around `n` once it is no longer at the top level (for a closure, its
+/// `.each { }` closure is evaluated and dropped (checked with Spock 2.4).
+fn unasserted<'a>(src: &'a str, tree: &Lazy, stmt: Node<'a>, v: &mut Vec<Violation>) {
+    // on a stack of its own: nested code can be deeper than the thread's
+    let mut todo = vec![(stmt, None, false)];
+    while let Some((n, inside, with)) = todo.pop() {
+        let Some((inside, with)) = unasserted_at(src, tree, n, inside, with, v) else {
+            continue;
+        };
+        let from = todo.len();
+        let mut c = n.walk();
+        todo.extend(n.named_children(&mut c).map(|k| (k, inside, with)));
+        todo[from..].reverse();
+    }
+}
+
+/// `unasserted` at `n` itself, and what `inside` and `with` are for the nodes in it, None if
+/// they aren't looked at. `inside` names the construct around `n` once it is no longer at the top level (for a closure, its
 /// method's name). `with` is set in a `with { }` or `verifyAll { }` closure Spock asserts:
 /// there it asserts what an `if` or a loop holds too, but not what a `.each { }` closure
 /// holds (`x.with { xs.each { it == 2 } }`). In a closure that drops its conditions, Groovy's
 /// `it.with { }` drops them too, unlike Spock's own `with(it) { }` (all checked with Spock 2.4).
-fn unasserted<'a>(
+fn unasserted_at<'a>(
     src: &'a str,
     tree: &Lazy,
-    n: Node,
+    n: Node<'a>,
     inside: Option<&'a str>,
     with: bool,
     v: &mut Vec<Violation>,
-) {
+) -> Option<(Option<&'a str>, bool)> {
     let (inside, with) = match n.kind() {
         "if_statement" if !with => (Some("an if"), false),
         "for_statement" | "for_in_statement" | "while_statement" | "do_while_statement"
@@ -442,22 +461,22 @@ fn unasserted<'a>(
         "synchronized_statement" if !with => (Some("a synchronized block"), false),
         // anything a closure's method may run, or not, as it likes; and classes and lambdas
         "closure" => {
-            let (field, m) = closure_call(n, src);
+            let (field, m) = closure_call(tree, n, src);
             match m {
                 Some(m) if DISCARDING.contains(&m) => (Some(m), false),
                 // `x.with { }`, Groovy's, in a closure that drops its conditions
                 Some("with") if inside.is_some() && field.is_some() => (inside, false),
                 Some("with" | "verifyAll") if inside.is_none() => (None, true),
-                _ => return,
+                _ => return None,
             }
         }
-        "lambda_expression" | "class_body" | "switch_arrow_case" => return,
+        "lambda_expression" | "class_body" | "switch_arrow_case" => return None,
         _ => (inside, with),
     };
     if let Some(ctx) = inside
         && (n.kind() == "expression_statement"
             && n.named_child(0)
-                .is_some_and(|e| is_condition(e, src, reads_check(tree, n, src)))
+                .is_some_and(|e| is_condition(e, src, || reads_check(tree, n, src)))
             || n.kind() == "command_chain" && is_predicate(n, src))
     {
         let ctx = if DISCARDING.contains(&ctx) {
@@ -470,41 +489,49 @@ fn unasserted<'a>(
             "SpockUnassertedCondition",
             format!("This condition is inside {ctx} in a Spock then: or expect: block, so Spock never asserts it; add `assert`, or check it with verifyAll {{ }} or verifyEach"),
         ));
-        return;
+        return None;
     }
-    for c in n.named_children(&mut n.walk()) {
-        unasserted(src, tree, c, inside, with, v);
-    }
+    Some((inside, with))
 }
 
 /// A comparison, an instanceof or `in` test, a predicate call (`xs.contains(x)`, see
 /// PREDICATES), or `!`, `&&` or `||` over them: an expression
 /// statement made only of checks, with nothing it could be run for (`x != null && x.close()`
 /// is not one).
-fn is_condition(e: Node, src: &str, reads: bool) -> bool {
-    let op = || e.child_by_field_name("operator").map(|o| text(o, src));
-    match e.kind() {
-        "parenthesized_expression" => e
-            .named_child(0)
-            .is_some_and(|x| is_condition(x, src, reads)),
-        "instanceof_expression" | "identity_expression" | "membership_expression" => true,
-        "unary_expression" => {
-            op() == Some("!")
-                && e.child_by_field_name("operand")
-                    .is_some_and(|x| is_condition(x, src, reads))
-        }
-        "binary_expression" => match op() {
-            Some("==" | "!=" | "<" | "<=" | ">" | ">=") => true,
-            Some("&&" | "||") => ["left", "right"].iter().all(|f| {
-                e.child_by_field_name(f)
-                    .is_some_and(|x| is_condition(x, src, reads))
-            }),
+fn is_condition(e: Node, src: &str, reads: impl Fn() -> bool) -> bool {
+    // what has to be one too, on a stack of its own: a chain of `&&` can be deep
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        let op = || e.child_by_field_name("operator").map(|o| text(o, src));
+        let known = match e.kind() {
+            "parenthesized_expression" => {
+                let inner = in_parens(e);
+                todo.extend(inner);
+                inner.is_some()
+            }
+            "instanceof_expression" | "identity_expression" | "membership_expression" => true,
+            "unary_expression" => {
+                todo.extend(e.child_by_field_name("operand"));
+                op() == Some("!")
+            }
+            "binary_expression" => match op() {
+                Some("==" | "!=" | "<" | "<=" | ">" | ">=") => true,
+                Some("&&" | "||") => {
+                    todo.extend(e.child_by_field_name("left"));
+                    todo.extend(e.child_by_field_name("right"));
+                    true
+                }
+                _ => false,
+            },
+            "method_invocation" => is_predicate(e, src),
+            "field_access" | "safe_navigation_expression" => is_property_read(e) && reads(),
             _ => false,
-        },
-        "method_invocation" => is_predicate(e, src),
-        "field_access" | "safe_navigation_expression" => reads && is_property_read(e),
-        _ => false,
+        };
+        if !known {
+            return false;
+        }
     }
+    true
 }
 
 /// Whether a property read in the statement `n` is a check: not when a `try` around it may
@@ -523,7 +550,7 @@ fn is_property_read(mut e: Node) -> bool {
     loop {
         e = match e.kind() {
             "field_access" | "safe_navigation_expression" | "parenthesized_expression" => {
-                match e.child_by_field_name("object").or_else(|| e.named_child(0)) {
+                match e.child_by_field_name("object").or_else(|| in_parens(e)) {
                     Some(o) => o,
                     None => return false,
                 }
@@ -609,7 +636,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
                 f.child_by_field_name("object")
             }
             "field_access" | "safe_navigation_expression" => n.child_by_field_name("object"),
-            "parenthesized_expression" => n.named_child(0),
+            "parenthesized_expression" => in_parens(n),
             _ => None,
         };
     }
@@ -656,11 +683,7 @@ fn is_or(e: Node, src: &str) -> bool {
 fn cells(e: Node, src: &str) -> usize {
     let (mut n, mut todo) = (0, vec![e]);
     while let Some(mut e) = todo.pop() {
-        while e.kind() == "parenthesized_expression"
-            && let Some(x) = e.named_child(0)
-        {
-            e = x;
-        }
+        e = unparen(e);
         match (
             e.child_by_field_name("left"),
             e.child_by_field_name("right"),
@@ -875,6 +898,9 @@ mod tests {
             ("when:\nf()\nthen:\nif (a) {\ntrue\n} else {\nx != 2\n}", 9),
             ("when:\nf()\nthen:\nif (a) {\n} else if (b) {\nx < 2\n}", 8),
             ("when:\nf()\nthen:\nif (a)\nx >= 2", 7),
+            // a comment before what is in parentheses
+            ("when:\nf()\nthen:\nif (a)\n(/* c */ x >= 2)", 7),
+            ("when:\nf()\nthen:\nif (a)\n!(/* c */ x.ok)", 7),
             (
                 "when:\nf()\nthen:\nfor (int i = 0; i < n; i++) {\nxs[i] == 2\n}",
                 7,

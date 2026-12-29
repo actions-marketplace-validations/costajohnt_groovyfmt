@@ -288,6 +288,8 @@ pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
     let mut fields = Fields::default();
     let mut runs: HashMap<usize, Run<'t>> = HashMap::new();
     let mut chained = HashSet::new();
+    // where the last annotation ends: `value = 'k'` in one sets nothing
+    let mut annotated = 0;
     static_methods(cx, None, &block_statements(cx.root()), v);
     crate::preorder(cx.root(), |n| {
         while around
@@ -340,6 +342,8 @@ pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
                 }
             }
             "if_statement" => condition(cx, n, &mut chained, &mut runs, v),
+            "annotation" => annotated = annotated.max(n.end_byte()),
+            _ if n.start_byte() < annotated => {}
             "assignment_expression" => {
                 let left = n.child_by_field_name("left");
                 let name = left.and_then(|l| assignment(src, l, &around, &mut assigned));
@@ -412,7 +416,7 @@ fn child<'t>(n: Node<'t>, kind: &str) -> Option<Node<'t>> {
     n.named_children(&mut c).find(|k| k.kind() == kind)
 }
 
-fn is_anonymous(n: Node) -> bool {
+pub(super) fn is_anonymous(n: Node) -> bool {
     n.kind() == "object_creation_expression" && n.child_by_field_name("body").is_some()
 }
 
@@ -425,7 +429,7 @@ fn is_method(src: &str, n: Node, class: Option<Node>) -> bool {
 }
 
 /// The parameters of a lambda, `a -> b` or `(a, b) -> c`.
-fn lambda_parameters(n: Node) -> Vec<Node> {
+pub(super) fn lambda_parameters(n: Node) -> Vec<Node> {
     let Some(p) = n.child_by_field_name("parameters") else {
         return Vec::new();
     };
@@ -438,7 +442,7 @@ fn lambda_parameters(n: Node) -> Vec<Node> {
 }
 
 /// The name of a parameter; the one of `a -> b` is no more than that.
-fn parameter_name<'t>(src: &'t str, p: Node<'t>) -> &'t str {
+pub(super) fn parameter_name<'t>(src: &'t str, p: Node<'t>) -> &'t str {
     text(p.child_by_field_name("name").unwrap_or(p), src)
 }
 
@@ -496,6 +500,17 @@ fn assignment<'t>(
             let name = t.rsplit(['.', '@']).next().unwrap_or(t).trim();
             (name.trim_matches(['\'', '"']), on == Some("this"))
         }
+        // `this['a'] = b`, which can't set a final field in a constructor either
+        "subscript_expression" => {
+            let on = left.child_by_field_name("object")?;
+            let key = left.child_by_field_name("index")?;
+            if text(on, src) == "this" && key.kind() == "string_literal" {
+                assigned
+                    .set
+                    .insert(text(key, src).trim_matches(['\'', '"']));
+            }
+            return None;
+        }
         _ => return None,
     };
     let plain = left.kind() == "identifier";
@@ -516,22 +531,28 @@ fn assignment<'t>(
     plain.then_some(name)
 }
 
-fn is_double(cx: &Cx, t: Option<Node>) -> bool {
-    t.is_some_and(|t| {
-        // most types are other ones
-        text(t, cx.src).to_ascii_lowercase().ends_with("double")
-            && matches!(
-                type_name(cx.src, t).as_str(),
-                "double" | "Double" | "java.lang.Double"
-            )
-    })
+/// NoDouble, or NoFloat (of `classes`), where `t` is that type, and what it is called.
+fn floating(cx: &Cx, t: Option<Node>) -> Option<(&'static str, &'static str)> {
+    let t = text(t?, cx.src);
+    match t.strip_prefix("java.lang.").unwrap_or(t) {
+        "double" | "Double" => Some(("NoDouble", "double")),
+        "float" | "Float" => Some(("NoFloat", "float")),
+        _ => None,
+    }
 }
 
-fn double(n: Node, what: &str, name: &str, v: &mut Vec<Violation>) {
+fn not_exact(
+    n: Node,
+    (rule, is): (&'static str, &str),
+    what: &str,
+    name: &str,
+    v: &mut Vec<Violation>,
+) {
+    let name = quoted(name);
     v.push(at(
         n,
-        "NoDouble",
-        format!("The {what} {} is a double; use a BigDecimal", quoted(name)),
+        rule,
+        format!("The {what} {name} is a {is}; use a BigDecimal"),
     ));
 }
 
@@ -563,26 +584,42 @@ fn implementation(cx: &Cx, t: Option<Node>, v: &mut Vec<Violation>) {
     }
 }
 
-/// NoDouble and ImplementationAsType, on a field or variable.
+/// NoDouble, NoFloat and ImplementationAsType, on a field or variable.
 fn declaration<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     let t = n.child_by_field_name("type");
     implementation(cx, t, v);
-    if !is_double(cx, t) {
+    if n.kind() == "multi_assignment_declaration" {
+        // in `def (int a, float b, c) = d` each type is of the name after it
+        let mut is = None;
+        let mut c = n.walk();
+        for d in n.named_children(&mut c) {
+            if d.kind() == "variable_declarator" {
+                if let Some(is) = is.take() {
+                    let name = d.child_by_field_name("name").unwrap_or(d);
+                    not_exact(name, is, "variable", text(name, cx.src), v);
+                }
+            } else {
+                is = floating(cx, Some(d));
+            }
+        }
         return;
     }
+    let Some(is) = floating(cx, t) else {
+        return;
+    };
     let what = if n.kind() == "field_declaration" {
         "field"
     } else {
         "variable"
     };
-    if let Some(name) = n.child_by_field_name("name") {
-        double(name, what, text(name, cx.src), v);
-    }
     let mut c = n.walk();
+    for name in n.children_by_field_name("name", &mut c) {
+        not_exact(name, is, what, text(name, cx.src), v);
+    }
     for d in n.named_children(&mut c) {
         if d.kind() == "variable_declarator" {
             let name = d.child_by_field_name("name").unwrap_or(d);
-            double(name, what, text(name, cx.src), v);
+            not_exact(name, is, what, text(name, cx.src), v);
         }
     }
 }
@@ -600,13 +637,9 @@ fn method<'t>(
     for p in params(n) {
         let t = p.child_by_field_name("type");
         implementation(cx, t, v);
-        if is_double(cx, t) {
-            double(
-                p.child_by_field_name("name").unwrap_or(p),
-                "parameter",
-                name_of(src, p),
-                v,
-            );
+        if let Some(is) = floating(cx, t) {
+            let id = p.child_by_field_name("name").unwrap_or(p);
+            not_exact(id, is, "parameter", name_of(src, p), v);
         }
     }
     if !is_method(src, n, class) {
@@ -614,8 +647,8 @@ fn method<'t>(
     }
     let returned = n.child_by_field_name("return_type");
     implementation(cx, returned, v);
-    if is_double(cx, returned) {
-        double(id, "result of", name, v);
+    if let Some(is) = floating(cx, returned) {
+        not_exact(id, is, "result of", name, v);
     }
     factory(cx, n, class, v);
     getter(cx, n, class, fields, v);
@@ -689,7 +722,10 @@ fn getter(cx: &Cx, n: Node, class: Option<Node>, fields: &Fields, v: &mut Vec<Vi
     };
     if constant && !ignored() {
         let mut property = name[3..].to_string();
-        property[..1].make_ascii_lowercase();
+        // `getURL` is the property `URL`
+        if !property[1..].starts_with(char::is_uppercase) {
+            property[..1].make_ascii_lowercase();
+        }
         v.push(at(
             n.child_by_field_name("name").unwrap_or(n),
             RULE,
@@ -698,11 +734,11 @@ fn getter(cx: &Cx, n: Node, class: Option<Node>, fields: &Fields, v: &mut Vec<Vi
     }
 }
 
-const PUBLIC: usize = 0;
+pub(super) const PUBLIC: usize = 0;
 const VISIBLE: [&str; 3] = ["public", "protected", "private"];
 
 /// Where in `VISIBLE` a method is, or past its end for one with `@PackageScope`.
-fn visibility(cx: &Cx, m: Node) -> usize {
+pub(super) fn visibility(cx: &Cx, m: Node) -> usize {
     if has_modifier(m, "protected") {
         1
     } else if has_modifier(m, "private") {
@@ -744,7 +780,9 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
             .any(|a| matches!(*a, "Entity" | "MappedSuperclass"));
     let mut instance = false;
     for f in all.iter().filter(|m| m.kind() == "field_declaration") {
+        // asked once for all the names of the declaration
         let fixed = n.kind() == "interface_declaration" || is_static(*f);
+        let constant = fixed && has_modifier(*f, "final");
         let marked = annotations(src, *f);
         let property = !VISIBLE.iter().any(|m| has_modifier(*f, m)) && marked.is_empty();
         let could = !entity
@@ -762,7 +800,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
             };
             let name = text(id, src);
             fields.all.insert((n.id(), name));
-            if fixed && has_modifier(*f, "final") {
+            if constant {
                 fields.constants.insert((n.id(), name));
             }
             if fixed && instance {
@@ -1059,6 +1097,21 @@ mod tests {
         ] {
             assert_eq!(found(rule, &class(m)), [4], "{m}");
         }
+        // the names Groovy has for them
+        for (m, property) in [
+            ("getName", "name"),
+            ("getX", "x"),
+            ("getURL", "URL"),
+            ("getUrl", "url"),
+            ("getX1", "x1"),
+        ] {
+            let all = crate::lint::lint(&class(&format!("def {m}() {{ 1 }}"))).unwrap();
+            let v = all.into_iter().find(|v| v.rule == rule).expect(m);
+            assert_eq!(
+                v.message,
+                format!("This could be the final property {property}")
+            );
+        }
         for m in [
             "def getX() { \"a$b\" }",
             "def getX() { c }",
@@ -1173,7 +1226,7 @@ mod tests {
     fn doubles() {
         let rule = "NoDouble";
         let src = "class A {\n  double a\n  private Double b = 1, c\n  java.lang.Double d(double e,\n    int f) {\n    double g = 1\n    def (double h, i) = f\n  }\n  A(Double j) { }\n}\n";
-        assert_eq!(found(rule, src), [2, 3, 3, 4, 4, 6, 7, 7, 9]);
+        assert_eq!(found(rule, src), [2, 3, 3, 4, 4, 6, 7, 9]);
         for src in [
             "BigDecimal a = 1\n",
             "a = (double) b\n",
@@ -1182,6 +1235,12 @@ mod tests {
         ] {
             assert!(found(rule, src).is_empty(), "{src}");
         }
+        assert_eq!(found(rule, "double a = 1, b\n"), [1, 1]);
+        let several = "def (int a, double b, c) = d\n";
+        assert_eq!(found(rule, several), [1]);
+        let rule = "NoFloat";
+        let src = "class A {\n  float a\n  java.lang.Float b(Float c) {\n    float d = 1, e\n    def f = 1.0f\n  }\n  double g\n  float[] h\n}\n";
+        assert_eq!(found(rule, src), [2, 3, 3, 4, 4]);
     }
 
     #[test]
@@ -1199,6 +1258,7 @@ mod tests {
             "def f(a) { }\na = 1\n",
             "def f(a) { a == 1 }\n",
             "a = 1\nb(c -> a = 2)\n",
+            "@CachePut(value = 'k', key = { key })\ndef f(key, value) { }\n",
         ] {
             assert!(found(rule, src).is_empty(), "{src}");
         }
@@ -1226,6 +1286,15 @@ mod tests {
         ] {
             assert_eq!(found(rule, &class(rest)), [2, 3], "{rest}");
         }
+        // an annotation's `b = 1` sets nothing, nor does a key of something else
+        for rest in [
+            "@C(a = 1) def f() { }",
+            "@C(a = { a: 1 }) def f() { }",
+            "def f() { c['a'] = 1 }",
+            "def f() { this['c'] = 1 }",
+        ] {
+            assert_eq!(found(rule, &class(rest)), [2], "{rest}");
+        }
         // and none of these
         let own =
             "class A {\n  private a = 1\n  class B {\n    private a\n    B() { a = 2 }\n  }\n}\n";
@@ -1246,6 +1315,9 @@ mod tests {
             "def f() { a += 1 }",
             "def f() { this.a = 2 }",
             "def f() { this.@a = 2 }",
+            "def f() { this['a'] = 2 }",
+            "def f() { this[\"a\"] += 2 }",
+            "A() { this['a'] = 2 }",
             "def f(A c) { c.a = 2 }",
             "def f() { (a, c) = [1, 2] }",
             "static f() { new A(a: 1) }",

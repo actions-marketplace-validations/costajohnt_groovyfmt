@@ -91,8 +91,8 @@ pub(super) const RULES: &[Rule] = &[
         default: false,
         description: "a condition `x != null && x.y`, which is `x?.y`; `x.y && x != null`, where `x.y` has already failed for null; and `this` or `super` compared with null",
         why: "The null-safe operator says the same in one step.",
-        bad: "if (order != null && order.paid) {\n    ship(order)\n}",
-        good: "if (order?.paid) {\n    ship(order)\n}",
+        bad: "def order = next()\nif (order != null && order.paid) {\n    ship(order)\n}",
+        good: "def order = next()\nif (order?.paid) {\n    ship(order)\n}",
         fixable: true,
     },
     Rule {
@@ -100,8 +100,8 @@ pub(super) const RULES: &[Rule] = &[
         default: false,
         description: "`x != null && x instanceof T`",
         why: "null is an instance of nothing, so the `instanceof` is false for it already.",
-        bad: "if (value != null && value instanceof Number) {\n    add(value)\n}",
-        good: "if (value instanceof Number) {\n    add(value)\n}",
+        bad: "def value = next()\nif (value != null && value instanceof Number) {\n    add(value)\n}",
+        good: "def value = next()\nif (value instanceof Number) {\n    add(value)\n}",
         fixable: true,
     },
     Rule {
@@ -287,8 +287,11 @@ const MODIFIERS: &[&str] = &[
 /// that.
 fn public(cx: &Cx, n: Node, kind: &str, v: &mut Vec<Violation>) {
     let Some(w) = word(n, "public") else { return };
-    let scoped = |n: Node| annotations(cx.src, n).contains(&"PackageScope");
-    if scoped(n) || cx.classes().next().is_some_and(scoped) || has_type_parameters(n, kind) {
+    let scoped = |c| cx.head(c).annotations.contains("PackageScope");
+    if annotations(cx.src, n).contains(&"PackageScope")
+        || cx.classes().next().is_some_and(scoped)
+        || has_type_parameters(n, kind)
+    {
         return;
     }
     let returns = n.child_by_field_name("return_type");
@@ -678,7 +681,12 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
         && x.child_by_field_name("arguments").is_none()
         && x.child_by_field_name("function")
             .is_some_and(|f| f.kind() == "identifier");
-    let sure = !starts && !command && between.trim_matches([' ', '\t']).is_empty();
+    // Groovy doesn't compile the value a void method returns, and a Jenkins pipeline does return it
+    let no_value = cx
+        .parent(body)
+        .and_then(|m| m.child_by_field_name("return_type"))
+        .is_some_and(|t| text(t, cx.src) == "void");
+    let sure = !starts && !command && !no_value && between.trim_matches([' ', '\t']).is_empty();
     v.push(Violation {
         fix: sure.then(|| Edit {
             range: s.start_byte()..x.start_byte(),
@@ -693,16 +701,11 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
 }
 
 /// The last statement of a block or closure.
-pub(super) fn last_statement(body: Node) -> Option<Node> {
-    let mut i = body.named_child_count();
-    while i > 0 {
-        i -= 1;
-        let s = body.named_child(u32::try_from(i).ok()?)?;
-        if !super::ast::is_comment(s) {
-            return (s.kind() != "closure_parameters").then_some(s);
-        }
-    }
-    None
+fn last_statement(body: Node) -> Option<Node> {
+    let mut c = body.walk();
+    let last = body.named_children(&mut c);
+    let last = last.filter(|s| !super::ast::is_comment(*s)).last();
+    last.filter(|s| s.kind() != "closure_parameters")
 }
 
 /// What a statement, or a block of one, answers with `return true` or a plain `true`, and
@@ -761,9 +764,8 @@ fn true_or_false(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     let last_in_block = |s: Node| {
         cx.parent(s)
-            .filter(|p| matches!(p.kind(), "block" | "closure" | "source_file"))
-            .and_then(last_statement)
-            == Some(s)
+            .is_some_and(|p| matches!(p.kind(), "block" | "closure" | "source_file"))
+            && next_statement(cx, s).is_none()
     };
     let end = match part("alternative") {
         Some(other) => {
@@ -986,7 +988,8 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
     if operator(n) != "&&" {
         return;
     }
-    // `x` in `x.y` and `x.y()`, and whether what follows is a plain property
+    // `x` in `x.y` and `x.y()`, and whether what follows is a plain property. The `y` can be a
+    // string that runs code, `x."${f()}"`, which `x?.` does for a null `x` too.
     let used = |e: Node| {
         let property = e.kind() == "field_access";
         let f = if property {
@@ -996,13 +999,18 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
                 .filter(|f| e.kind() == "method_invocation" && f.kind() == "field_access")?
         };
         let x = f.child_by_field_name("object")?;
-        (x.kind() == "identifier").then(|| (text(x, src), property))
+        let named = f
+            .child_by_field_name("field")
+            .is_some_and(|y| y.kind() == "identifier");
+        (x.kind() == "identifier").then(|| (text(x, src), property, named))
     };
     if let Some(x) = compared_with_null(l, "!=").filter(|x| x.kind() == "identifier") {
         let name = text(x, src);
-        if let Some((_, property)) = used(r).filter(|u| u.0 == name) {
+        if let Some((_, property, named)) = used(r).filter(|u| u.0 == name) {
             // before Groovy 5 `x?.f(g())` calls `g` for a null `x` too
-            let sure = property || super::themes::arguments(r).iter().all(|a| is_idle(*a));
+            let sure = named
+                && cx.is_local(n, name)
+                && (property || super::themes::arguments(r).iter().all(|a| is_idle(*a)));
             let rest = &text(r, src)[name.len()..];
             push(
                 format!("The check for null is not needed with {}?.", quoted(name)),
@@ -1011,13 +1019,13 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
         }
     } else if let Some(x) = compared_with_null(r, "!=").filter(|x| x.kind() == "identifier") {
         let name = text(x, src);
-        if let Some((_, property)) = used(l).filter(|u| u.0 == name) {
+        if let Some((_, property, _)) = used(l).filter(|u| u.0 == name) {
             push(
                 format!(
                     "{} isn't null here: what comes before would have failed",
                     quoted(name)
                 ),
-                property.then(|| text(l, src).to_string()),
+                (property && cx.is_local(n, name)).then(|| text(l, src).to_string()),
             );
         }
     }
@@ -1049,12 +1057,14 @@ fn null_check_before_instanceof(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             && text(x, cx.src) == text(y, cx.src)
         {
             v.push(Violation {
-                fix: (n.byte_range().len() <= MOST_CODE && !cx.has_comment(n.byte_range())).then(
-                    || Edit {
-                        range: n.byte_range(),
-                        with: text(test, cx.src).to_string(),
-                    },
-                ),
+                fix: (x.kind() == "identifier"
+                    && cx.is_local(n, text(x, cx.src))
+                    && n.byte_range().len() <= MOST_CODE
+                    && !cx.has_comment(n.byte_range()))
+                .then(|| Edit {
+                    range: n.byte_range(),
+                    with: text(test, cx.src).to_string(),
+                }),
                 ..at(
                     n,
                     "UnnecessaryNullCheckBeforeInstanceOf",
@@ -1395,6 +1405,8 @@ pub(super) mod tests {
                 "def f() { return /a/ }\n",
                 "def f() { return /* why */ 1 }\n",
                 "def f() { return g { 1 } }\n",
+                // Jenkins returns it from a pipeline, and elsewhere it doesn't compile
+                "void f() { return 1 }\n",
             ],
         );
         silent(
@@ -1539,27 +1551,33 @@ pub(super) mod tests {
         fixes(
             rule,
             &[
-                ("if (a != null && a.b) { c() }\n", "if (a?.b) { c() }\n"),
                 (
-                    "while (null != a && a.b(c, 'd')) { c() }\n",
-                    "while (a?.b(c, 'd')) { c() }\n",
+                    "def a\nif (a != null && a.b) { c() }\n",
+                    "def a\nif (a?.b) { c() }\n",
                 ),
                 (
-                    "x = (a != null && a.b.c) ? 1 : 2\ny = !(a != null && a.b)\n",
-                    "x = (a != null && a.b.c) ? 1 : 2\ny = !(a?.b)\n",
+                    "def a\nwhile (null != a && a.b(c, 'd')) { c() }\n",
+                    "def a\nwhile (a?.b(c, 'd')) { c() }\n",
                 ),
-                ("if (a.b && a != null) { c() }\n", "if (a.b) { c() }\n"),
-                ("assert a != null && a.b\n", "assert a?.b\n"),
+                (
+                    "def a\nx = (a != null && a.b.c) ? 1 : 2\ny = !(a != null && a.b)\n",
+                    "def a\nx = (a != null && a.b.c) ? 1 : 2\ny = !(a?.b)\n",
+                ),
+                (
+                    "def a\nif (a.b && a != null) { c() }\n",
+                    "def a\nif (a.b) { c() }\n",
+                ),
+                ("def a\nassert a != null && a.b\n", "def a\nassert a?.b\n"),
             ],
         );
         reports_only(
             rule,
             &[
                 // Groovy 2.4 to 4 call `c` for a null `a` too
-                "if (a != null && a.b(c())) { d() }\n",
-                "if (a != null && a.b(c.d)) { d() }\n",
+                "def a\nif (a != null && a.b(c())) { d() }\n",
+                "def a\nif (a != null && a.b(c.d)) { d() }\n",
                 // `b()` may set `a`
-                "if (a.b() && a != null) { c() }\n",
+                "def a\nif (a.b() && a != null) { c() }\n",
                 "if (this != null) { c() }\n",
                 "if (null == this) { c() }\n",
             ],
@@ -1568,14 +1586,14 @@ pub(super) mod tests {
             rule,
             &[
                 // the value matters: null or false
-                "x = a != null && a.b\n",
-                "if (a != null && b.a) { c() }\n",
-                "if (a != null && a) { c() }\n",
-                "if (a != null || a.b) { c() }\n",
-                "if (a != null && a.b == 1) { c() }\n",
-                "if (a == null && a.b) { c() }\n",
-                "if (a != null && c && a.b) { c() }\n",
-                "if (a != null) { c() }\n",
+                "def a\nx = a != null && a.b\n",
+                "def a\nif (a != null && b.a) { c() }\n",
+                "def a\nif (a != null && a) { c() }\n",
+                "def a\nif (a != null || a.b) { c() }\n",
+                "def a\nif (a != null && a.b == 1) { c() }\n",
+                "def a\nif (a == null && a.b) { c() }\n",
+                "def a\nif (a != null && c && a.b) { c() }\n",
+                "def a\nif (a != null) { c() }\n",
             ],
         );
         let rule = "UnnecessaryNullCheckBeforeInstanceOf";
@@ -1583,24 +1601,24 @@ pub(super) mod tests {
             rule,
             &[
                 (
-                    "x = a.b != null && a.b instanceof C\n",
-                    "x = a.b instanceof C\n",
+                    "def a\nx = a != null && a instanceof C\n",
+                    "def a\nx = a instanceof C\n",
                 ),
                 (
-                    "if (a instanceof C && null != a) { b() }\n",
-                    "if (a instanceof C) { b() }\n",
+                    "def a\nif (a instanceof C && null != a) { b() }\n",
+                    "def a\nif (a instanceof C) { b() }\n",
                 ),
             ],
         );
         silent(
             rule,
             &[
-                "x = a != null && b instanceof C\n",
-                "x = a != null || a instanceof C\n",
-                "x = a == null && a instanceof C\n",
+                "def a\nx = a != null && b instanceof C\n",
+                "def a\nx = a != null || a instanceof C\n",
+                "def a\nx = a == null && a instanceof C\n",
                 "x = a() != null && a() instanceof C\n",
-                "x = a != null && !(a instanceof C)\n",
-                "x = a != null && a !instanceof C\n",
+                "def a\nx = a != null && !(a instanceof C)\n",
+                "def a\nx = a != null && a !instanceof C\n",
             ],
         );
     }
@@ -1731,5 +1749,27 @@ pub(super) mod tests {
             lint(format!("def f() {{ {} }}\n", one.repeat(n)));
         };
         crate::scaling::assert_scales_up_to("a line of ifs", line, 250, 8_000, 4, 8);
+    }
+
+    // each of these ran something once instead of twice, or for a null `x`
+
+    #[test]
+    fn null_checks_that_run_code() {
+        reports_only(
+            "UnnecessaryNullCheck",
+            &[
+                "def f(x) { if (x != null && x.\"${g()}\"()) { 1 } }\n",
+                "def f(x) { if (x != null && x.\"${g()}\") { 1 } }\n",
+                "class A {\n  def getX() { ++n }\n  def f() { if (x != null && x.y) { 1 } }\n}\n",
+                "class A {\n  def getX() { ++n }\n  def f() { if (x.y && x != null) { 1 } }\n}\n",
+            ],
+        );
+        reports_only(
+            "UnnecessaryNullCheckBeforeInstanceOf",
+            &[
+                "class A {\n  def getX() { ++n }\n  def f() { x != null && x instanceof B }\n}\n",
+                "def f(a) { a.x != null && a.x instanceof B }\n",
+            ],
+        );
     }
 }

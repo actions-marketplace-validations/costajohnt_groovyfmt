@@ -4,7 +4,7 @@
 use super::has_interpolation;
 use crate::text;
 use std::cell::{LazyCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
@@ -248,11 +248,17 @@ pub(super) fn statements<'a>(body: Node<'a>, src: &Source) -> Vec<Node<'a>> {
 /// Without wrapping parentheses.
 pub(super) fn unparen(mut n: Node) -> Node {
     while n.kind() == "parenthesized_expression"
-        && let Some(c) = n.named_child(0)
+        && let Some(c) = in_parens(n)
     {
         n = c;
     }
     n
+}
+
+/// What the parentheses `n` are around, which a comment can come before.
+pub(super) fn in_parens(n: Node) -> Option<Node> {
+    let mut c = n.walk();
+    n.named_children(&mut c).find(|x| !is_comment(*x))
 }
 
 pub(crate) fn is_comment(n: Node) -> bool {
@@ -293,13 +299,48 @@ pub(super) fn same_frame(tree: &Lazy, n: Node, top: Node) -> bool {
     false
 }
 
+/// The kinds of the nodes that members are declared in the body of.
+pub(super) const TYPES: [&str; 8] = [
+    "class_declaration",
+    "interface_declaration",
+    "trait_declaration",
+    "enum_declaration",
+    "record_declaration",
+    "annotation_type_declaration",
+    "object_creation_expression",
+    "enum_constant",
+];
+
+/// By the id of each member among `nodes`, which are in preorder and have all the `TYPES`, the
+/// node whose body it is declared in. tree-sitter's `parent()` walks down from the root.
+pub(super) fn types_around<'a>(nodes: &[Node<'a>]) -> HashMap<usize, Node<'a>> {
+    let mut out = HashMap::new();
+    let mut around: Vec<Node> = Vec::new();
+    for n in nodes {
+        let kind = n.kind();
+        let member = matches!(
+            kind,
+            "field_declaration" | "method_declaration" | "constructor_declaration"
+        );
+        if !member && !(TYPES.contains(&kind) && n.child_by_field_name("body").is_some()) {
+            continue;
+        }
+        while around.pop_if(|t| t.end_byte() <= n.start_byte()).is_some() {}
+        if !member {
+            around.push(*n);
+        } else if let Some(t) = around.last() {
+            out.insert(n.id(), *t);
+        }
+    }
+    out
+}
+
 /// Whether a `constructor_declaration` is really a method: the grammar reads a method with
 /// modifiers and no return type (`private static helper() { }`) as a constructor unless its
-/// name is the class's.
-pub(super) fn is_method(src: &str, n: Node) -> bool {
-    let class = n
-        .parent()
-        .and_then(|b| b.parent())
+/// name is the class's. `around`: `types_around` of the file.
+pub(super) fn is_method(src: &str, n: Node, around: &HashMap<usize, Node>) -> bool {
+    let class = around
+        .get(&n.id())
         .and_then(|c| c.child_by_field_name("name"));
     n.child_by_field_name("name")
         .is_some_and(|m| class.is_none_or(|c| text(c, src) != text(m, src)))
@@ -307,16 +348,16 @@ pub(super) fn is_method(src: &str, n: Node) -> bool {
 
 /// A variable or a chain of plain property reads, `a` or `this.a.b`: the same text means the
 /// same value.
-pub(super) fn is_path(n: Node) -> bool {
-    match n.kind() {
-        "identifier" => true,
-        "field_access" => {
-            n.child_by_field_name("object").is_some_and(is_path)
-                && n.child_by_field_name("field")
-                    .is_some_and(|f| f.kind() == "identifier")
+pub(super) fn is_path(mut n: Node) -> bool {
+    while n.kind() == "field_access" {
+        let field = n.child_by_field_name("field");
+        let object = n.child_by_field_name("object");
+        match object.filter(|_| field.is_some_and(|f| f.kind() == "identifier")) {
+            Some(o) => n = o,
+            None => return false,
         }
-        _ => false,
     }
+    n.kind() == "identifier"
 }
 
 /// Whether `n` (a declaration) has the modifier token `m`.
@@ -333,6 +374,30 @@ pub(crate) fn annotations<'a>(src: &'a str, n: Node) -> Vec<&'a str> {
         .filter_map(|a| a.child_by_field_name("name"))
         .map(|a| text(a, src).rsplit('.').next().unwrap_or(""))
         .collect()
+}
+
+/// What the rules ask of a class for each of its members, and of a method for what is in it. The
+/// annotations and modifiers of a declaration are its children, so that looking through them each
+/// time would take the time of the one times the other.
+pub(super) struct Head<'a> {
+    /// The kinds of its children: the modifiers, and the clauses that name its parents
+    kinds: HashSet<&'a str>,
+    pub annotations: HashSet<&'a str>,
+}
+
+impl<'a> Head<'a> {
+    pub fn new(src: &'a str, n: Node<'a>) -> Head<'a> {
+        let mut c = n.walk();
+        Head {
+            kinds: n.children(&mut c).map(|k| k.kind()).collect(),
+            annotations: annotations(src, n).into_iter().collect(),
+        }
+    }
+
+    /// Whether it has a child of this kind, as `has_modifier`.
+    pub fn has(&self, kind: &str) -> bool {
+        self.kinds.contains(kind)
+    }
 }
 
 /// A method's parameters.

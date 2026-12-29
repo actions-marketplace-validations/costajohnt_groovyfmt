@@ -8,8 +8,9 @@
 use super::pattern::{self, Counted, Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{
-    Rule, Violation, avoided, braces, conventions, design, duplicates, explicit, general, generic,
-    layout, naming, shorter, simplify, sizes, style, unnecessary, unused,
+    Rule, Violation, avoided, braces, classes, conventions, design, duplicates, explicit, general,
+    generic, grails, javadoc, layout, naming, shorter, simplify, sizes, style, unit_tests,
+    unnecessary, unused,
 };
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
@@ -55,7 +56,7 @@ enum Value {
     Int(i64),
     Bool(bool),
     Names(Names),
-    Regex(Box<Pattern>),
+    Regex(Pattern),
     Text(String),
     /// As written, and the bits of each set (`generic::MODIFIERS`).
     Modifiers(String, Vec<u8>),
@@ -78,6 +79,10 @@ const PARTS: &[&[RuleOptions]] = &[
     explicit::OPTIONS,
     avoided::OPTIONS,
     style::OPTIONS,
+    classes::OPTIONS,
+    javadoc::OPTIONS,
+    grails::OPTIONS,
+    unit_tests::OPTIONS,
 ];
 
 /// The rules that a config can set up several times over, each with its own limits, files or
@@ -213,6 +218,14 @@ impl Value {
         }
     }
 
+    /// Compiles a pattern (`Pattern::check`).
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Value::Regex(p) => p.check().map_err(|e| format!(": {e}")),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether it is a pattern or a list of names.
     fn asks(&self) -> bool {
         matches!(self, Value::Names(_) | Value::Regex(_))
@@ -272,13 +285,13 @@ impl Preset {
                 return Err(" must be a string of names separated by commas".into());
             }
             (Preset::Regex(_), String(t)) => {
-                Value::Regex(Box::new(Pattern::new(t).map_err(|e| format!(": {e}"))?))
+                Value::Regex(Pattern::new(t).map_err(|e| format!(": {e}"))?)
             }
             (Preset::Regex(_), _) => {
                 return Err(" must be a string that holds a regular expression".into());
             }
             (Preset::Regexes(_), String(t)) => {
-                Value::Regex(Box::new(Pattern::any(t).map_err(|e| format!(": {e}"))?))
+                Value::Regex(Pattern::any(t).map_err(|e| format!(": {e}"))?)
             }
             (Preset::Regexes(_), _) => {
                 return Err(" must be a string of regular expressions separated by commas".into());
@@ -346,8 +359,13 @@ pub fn from_codenarc(rule: &str, name: &str, value: &str) -> Result<toml::Value,
         _ => Some(toml::Value::String(value.into())),
     };
     let to = to.unwrap_or_else(|| toml::Value::String(value.into()));
-    match o.default.read(&to) {
-        Ok(_) => Ok(to),
+    let read = o.default.read(&to).and_then(|v| match v.check() {
+        // that is for the config as a whole
+        Err(_) if pattern::over() => Ok(()),
+        checked => checked,
+    });
+    match read {
+        Ok(()) => Ok(to),
         Err(e) => Err(e.trim_start_matches([':', ' ']).to_string()),
     }
 }
@@ -406,6 +424,7 @@ impl Options {
             ));
         };
         let value = o.default.read(to);
+        let value = value.and_then(|v| v.check().map(|()| v));
         let value = value.map_err(|e| format!("`lint.{}.{name}`{e}", rule.name))?;
         let all = self.set.entry(rule.name).or_default();
         // as in CodeNarc, an empty setting of an option without a default is none
@@ -654,6 +673,16 @@ impl Look<'_> {
         );
         self.stop(from, rule, message);
         false
+    }
+
+    /// Reports that `rule` doesn't look for `what` from byte `from` on, a line break that `^`
+    /// and `$` don't know.
+    pub fn other_break(&mut self, from: usize, rule: &'static str, what: &str) {
+        let what = super::quoted(what);
+        let message = format!(
+            "not looked for {what} from here on: `^` and `$` don't know the line break here (U+0085, U+2028 or U+2029)"
+        );
+        self.stop(from, rule, message);
     }
 
     /// Reports that `rule` stopped at byte `from`, since there are too many reports.

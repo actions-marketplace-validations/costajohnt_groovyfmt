@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 338 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 413 rules, 87 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -261,10 +261,42 @@ These rules have options of their own:
 | PrivateFieldCouldBeFinal | `ignoreFieldNames` | | fields to leave alone |
 | PrivateFieldCouldBeFinal | `ignoreJpaEntities` | `false` | leave classes marked `@Entity` or `@MappedSuperclass` alone |
 | StaticMethodsBeforeInstanceMethods | `ignoreMethodNames` | | methods to leave alone |
+| AbstractClassWithoutAbstractMethod | `enhancedMode` | `false` | leave a class alone that extends an abstract class of the same file |
+| PublicMethodsBeforeNonPublicMethods | `ignoreMethodNames` | | methods to leave alone |
+| StatelessSingleton | `instanceRegex` | `instance\|_instance` | the names, as a whole, of a field that holds the instance |
+| JavadocEmptyAuthorTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyExceptionTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyParamTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyReturnTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptySeeTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptySinceTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyThrowsTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyVersionTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocMissingExceptionDescription | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocMissingParamDescription | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocMissingThrowsDescription | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| GrailsDomainGormMethods | `gormStaticMethodsNames` | `attach,count,create,createCriteria,createQueryMapForExample,delete,deleteAll,discard,eachTenant,execute,executeQuery,executeUpdate,exists,finalize,find,findAll,findAllWhere,findOrCreateWhere,findOrSaveWhere,findWhere,first,get,getAll,ident,insert,instanceOf,isAttached,last,list,load,lock,merge,mutex,proxy,read,refresh,save,saveAll,unsupported,where,whereAny,whereLazy,withCriteria,withDatastoreSession,withNewSession,withNewTransaction,withSession,withStatelessSession,withTenant,withTransaction` | methods to report besides those that `GormEntity` declares |
+| GrailsDomainReservedSqlKeywordName | `additionalHibernateBasicTypes` | | more types whose fields get a column of their own, separated by commas |
+| GrailsDomainReservedSqlKeywordName | `additionalReservedSqlKeywords` | | more words to report, separated by commas |
+| GrailsPublicControllerMethod | `ignoreMethodNames` | | methods to leave alone |
+| GrailsStatelessService | `ignoreFieldNames` | `dataSource,scope,sessionFactory,transactional,*Service,grailsApplication` | fields to leave alone |
+| GrailsStatelessService | `addToIgnoreFieldNames` | | more fields to leave alone |
+| GrailsStatelessService | `ignoreFieldTypes` | | types of fields to leave alone |
+| SpockIgnoreRestUsed | `specificationClassNames` | | classes to look at whatever they extend, with or without the package |
+| SpockIgnoreRestUsed | `specificationSuperclassNames` | `*Specification` | the classes that those to look at extend, as the file writes them |
+| UseAssertTrueInsteadOfAssertEquals | `checkAssertStatements` | `false` | also report `assert x == true` and `assert x == false` |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
-Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which. `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`), `\Z`, a `{` after `\R` (`\R{2}`), white space between `(` and `?`, a `\Q\E` with nothing in it and flags other than `i`, `m`, `s` and `x`. Each is an error that says which.
+
+They match what Java's do, but for five things:
+
+- `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+- `^` and `$` with `(?m)` know the line breaks `\n`, `\r` and `\r\n`. Java also has U+0085, U+2028 and U+2029. In a file with one of those, IllegalRegex and RequiredRegex look up to there for such a pattern, and report that they went no further.
+- A `^` with `(?m)` that comes after a line break in the pattern (`a\n^`) also matches at the end of a file.
+- `\R` in a group that is repeated, as in `(a|\R){2}`, or before a `\n` can take the two characters of one `\r\n` for two line breaks.
+- `\b` counts only ASCII letters and digits and `_` as part of a word, as Java does from 19 on. Up to 18 Java also counts letters such as `é`.
 
 ## Rules
 
@@ -272,9 +304,9 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 
 | Rule | Default | Flags |
 |---|---|---|
-| UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
+| UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. The full name `a.b.C` in code is no use of `import a.b.C`. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
 | DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
-| UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Fixable |
+| UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Not one that is a whole body (`while (it.next());`), nor the only thing after the last label of a `switch` (`default: ;`), which doesn't compile without it on Groovy 3 and later. Fixable |
 | EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
 | EmptyElseBlock | on | an `else` with an empty block |
@@ -344,6 +376,8 @@ Rules marked off found, on real code, almost only things written that way on pur
 | IntegerGetInteger | off | `Integer.getInteger(name)` or `Integer.getInteger(name, default)`, which reads a system property rather than parsing `name` (found mostly deliberate reads of system properties) |
 | RandomDoubleCoercedToZero | off | `Math.random()` cast to `int`, `Integer`, `long` or `Long`, the initial value of a field of one of those types, or returned (directly or from a ternary or elvis branch) from a method declared to return one; not a local variable, as in CodeNarc, nor a `return` inside a closure in the method (nothing to measure it on) |
 | StringLeftShiftDiscarded | on | `s << x` as a statement on a local String: Groovy's `String.leftShift` returns a new StringBuffer and leaves `s` unchanged, so whatever it meant to collect is lost (checked with Groovy 4.0.24). Only for a local declared `String` or with a plain string literal (`def s = ''`) and never assigned anything but a plain string literal, and only where the statement's value goes nowhere: not the last statement of a closure (but one passed to `each`, `eachWithIndex`, `reverseEach`, `forEach` or `times`) of a method that isn't `void`, or a script's last statement. The message offers a StringBuilder or `s += x` without naming either as the fix: both change what later code reading `s` gets |
+| VoidMethodReturnsValue | on | a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile (2.4 to 5: "Cannot use return statement with an expression on a method that returns void"). `return null` compiles and isn't reported, nor is a `return` in a closure in the method. Jenkins rewrites the methods of a pipeline before Groovy checks them, so there it works: in a Jenkinsfile, in `vars/*.groovy`, in a class of a shared library and in a file with `pipeline`, `node`, `library` or `@Library` at its top level only a method with `@NonCPS` is reported. A class of a shared library is a file under a `src` directory with a `vars` directory beside it that has a `.groovy` file |
+| UnescapedDollar | on | a `$` in a double-quoted string with neither a name nor `{` after it (`"echo $(date)"`), which Groovy 2.4 to 5 don't compile; reported once for each string |
 | UnnecessaryModOne | off | `x % 1`, always 0 for a whole number (on real code, `x % 1 != 0` tested decimals for a fractional part, which works) |
 
 ### Unused code
@@ -352,7 +386,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 |---|---|---|
 | UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
-| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
+| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), the model of a template (`modelTypes = { String title }`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
 #### What counts as a use
 
@@ -445,7 +479,6 @@ Where these differ from CodeNarc on purpose:
 - A field set from `new SimpleDateFormat(...)` and declared as `DateFormat` gets one report, from StaticDateFormatField, not two.
 - DoubleCheckedLocking leaves a `volatile` field alone.
 - The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
-- VolatileLongOrDoubleField has no counterpart: reads and writes of a `volatile` `long` or `double` are atomic.
 
 ### Security
 
@@ -460,7 +493,7 @@ Where these differ from CodeNarc on purpose:
 | SystemExit | off | `System.exit(...)` |
 | UnsafeArrayDeclaration | off | a `public static final` array field |
 
-CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which Java 24 disabled) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
+InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
 
 ### Serialization
 
@@ -624,7 +657,9 @@ RequiredRegex = { regex = 'Copyright \d{4}', violationMessage = "no license head
 
 groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different names to IllegalClassReference and IllegalSubclass, as in CodeNarc. `*.Mailer,Mailer` takes both.
 
-So that a config can't hold up a run or fill the memory, there are two limits for one file:
+So that a config can't hold up a run or fill the memory, all regular expressions of the configs a run uses may take 8 MB of memory together, once compiled. Equal ones count once. The largest in public configurations take less than 26 KB. A config that goes over that is an error, which names it and the option. A run that only formats or parses compiles none, so `--check` doesn't tell of it, nor of all that can be wrong with a regular expression.
+
+For one file there are two limits more:
 
 - The patterns and lists of names in all options together get 600 million steps, which can take several seconds: 3 for the slowest pattern measured on an idle build machine, 6 for one on a busy server. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
 - All settings of these rules and of those on sizes together make at most 100,000 reports.
@@ -806,13 +841,171 @@ Where they differ from CodeNarc on purpose:
 - PrivateFieldCouldBeFinal leaves out a static field that a constructor sets and a field that the constructor of another class sets, neither of which can be final. It also leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
 - StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
 
+### Classes and members
+
+| Rule | Default | Flags |
+|---|---|---|
+| AbstractClassWithPublicConstructor | off | a public constructor of an abstract class |
+| AbstractClassWithoutAbstractMethod | off | an abstract class without an abstract method, unless it extends a class named `Abstract...` or `Base...`; with the option `enhancedMode`, nor one that extends an abstract class of the file |
+| AssignCollectionSort | off | a variable declared with the result of `list.sort()`, on its own or with one more call after it; not with `false` as the first argument |
+| AssignCollectionUnique | off | a variable declared with the result of `list.unique()`, on its own or with one more call after it; not with `false` as the first argument |
+| CloneWithoutCloneable | off | a `clone()` in a class that isn't Cloneable, where the file declares every type it extends and implements |
+| ConstantsOnlyInterface | off | an interface with fields and no methods |
+| DirectConnectionManagement | off | a call of `DriverManager.getConnection(...)` |
+| EmptyMethodInAbstractClass | off | a method of an abstract class that is `void` and has no code, or only returns `null`; not a private or static one |
+| FinalClassWithProtectedMember | off | a protected field, method or constructor of a final class; not a method with `@Override` |
+| JdbcConnectionReference | off | `java.sql.Connection` by its full name, in an import too |
+| JdbcResultSetReference | off | `java.sql.ResultSet` by its full name, in an import too |
+| JdbcStatementReference | off | `java.sql.Statement`, `PreparedStatement` or `CallableStatement` by its full name, in an import too |
+| MissingOverrideAnnotation | off | a method without `@Override` that overrides one of a class or interface in the same file, or `toString()`, `hashCode()`, `equals(Object)`, `clone()` or `finalize()` |
+| NoFloat | off | a field, variable, parameter of a method or return type declared as `float` or `Float` |
+| NoJavaUtilDate | off | `new Date(...)`, `Date.parse(text)` or `Date.UTC(...)` of `java.util.Date` |
+| NonFinalSubclassOfSensitiveInterface | off | a class that isn't final and extends `Permission`, `BasicPermission` or `PrivilegedActionException` or implements `PrivilegedAction`, all of `java.security`; not an abstract one |
+| OptionalCollectionReturnType | off | a method that returns an `Optional` of a collection or map, such as `Optional<List<String>>` |
+| OptionalField | off | a field or property declared as `Optional` |
+| OptionalMethodParameter | off | a parameter of a method or constructor declared as `Optional` |
+| PublicInstanceField | off | a field declared `public` that isn't static |
+| PublicMethodsBeforeNonPublicMethods | off | a public method below one of the same class that isn't, unless the option `ignoreMethodNames` has either |
+| StatelessSingleton | off | a class that extends nothing, has `@Singleton` or a single static field that holds its instance (of its own type, or untyped and named as the option `instanceRegex` says), and has no other field |
+| SwallowThreadDeath | off | a `catch` of ThreadDeath that doesn't throw it again |
+| SystemRunFinalizersOnExit | off | a call of `System.runFinalizersOnExit(...)` |
+| UnsafeImplementationAsMap | off | a map cast to an interface or trait of the same file, `[run: { }] as Job`, without a key for each of its methods; not in test files |
+| UseCollectMany | off | `collect { }.flatten()` |
+| UseCollectNested | off | a statement in the closure of a `collect` that calls `collect` on that closure's parameter |
+| VolatileLongOrDoubleField | off | a `volatile` field declared as `long`, `Long`, `double` or `Double` |
+
+None of these has a fix. Some change what other files see, such as a constructor's or a field's visibility. For others the code would do something else: `sort(false)` leaves the list as it was, and `collectMany` takes away one level of lists where `flatten()` takes away all. MissingOverrideAnnotation has none because a class can look different to the compiler, which then refuses the annotation.
+
+Three of them are here so that a project's configuration carries over whole, and are of little use on a current JVM:
+
+- VolatileLongOrDoubleField: reads and writes of a `volatile` `long` or `double` are atomic (Java Language Specification, 17.7). What isn't safe is `count++`, as with a `volatile` `int`.
+- SystemRunFinalizersOnExit: Java 11 removed the method.
+- NonFinalSubclassOfSensitiveInterface: it guards what a SecurityManager asks, which Java 24 disabled.
+
+groovyfmt reads one file at a time, so four rules know less than CodeNarc does on compiled code, and report less:
+
+- MissingOverrideAnnotation knows the methods of the classes and interfaces in the same file, and those of `Object`. It doesn't report `run()` in a class that implements `Runnable`, nor a method of a parent in another file.
+- UnsafeImplementationAsMap knows the interfaces and traits in the same file.
+- CloneWithoutCloneable leaves a class alone that extends or implements anything the file doesn't declare.
+- AbstractClassWithoutAbstractMethod with `enhancedMode` knows the abstract classes in the same file.
+
+CodeNarc in turn reports nothing for the first three where it can't resolve every class a file names, which is the rule rather than the exception when it runs on source alone.
+
+Where they differ from CodeNarc on purpose:
+
+- A class of the JDK counts by its full name too (`java.util.Optional`, `java.lang.System`), and doesn't where the file imports another class of that name. NoJavaUtilDate also reports where the file imports `java.util.Date`, and looks at the arguments of calls.
+- AbstractClassWithPublicConstructor and PublicMethodsBeforeNonPublicMethods don't count a member with `@PackageScope` as public.
+- AbstractClassWithoutAbstractMethod looks at the last part of a parent's name: `extends a.AbstractJob` is left alone. A trait declared `abstract` isn't a class.
+- AssignCollectionSort and AssignCollectionUnique leave out a call without an object or on `this` or `super`, and one on a class (`Sorter.sort(a)`). `Boolean.FALSE` counts as `false` for both.
+- EmptyMethodInAbstractClass and MissingOverrideAnnotation leave out static methods, which can't be overridden.
+- The Jdbc rules report a name once for each place it is written, in a static import, a type argument, an array and a `catch` too.
+- MissingOverrideAnnotation leaves out a method with default values unless all the methods the compiler makes of it override one. It also leaves out `setup()`, `cleanup()`, `setupSpec()` and `cleanupSpec()` of a Spock spec, which run in addition to those of the parent.
+- NonFinalSubclassOfSensitiveInterface asks for the full name or an import, and leaves out abstract classes, interfaces, enums and anonymous classes.
+- PublicMethodsBeforeNonPublicMethods compares the methods of one class, not those of all classes in the file.
+- StatelessSingleton knows `@Singleton` without its package. An interface isn't a singleton.
+- SwallowThreadDeath looks at each `catch` on its own, one inside another included, and takes `throw (Error) e` for a throw of `e`.
+- UnsafeImplementationAsMap leaves out a map with a key or an entry that only the running code knows (`[(name): { }]`, `[*: others]`), and doesn't ask for `equals`, `hashCode` and `toString`.
+- UseCollectMany leaves `a*.collect { }.flatten()` alone, which `collectMany` can't replace. UseCollectNested looks at closures with one parameter, and knows that an inner closure has an `it` of its own.
+
+### Javadoc
+
+| Rule | Default | Flags |
+|---|---|---|
+| JavadocConsecutiveEmptyLines | off | two or more empty lines in a row in a Javadoc comment. Fixable |
+| JavadocEmptyAuthorTag | off | a `@author` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyExceptionTag | off | a `@exception` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyFirstLine | off | a Javadoc comment that starts with an empty line. Fixable |
+| JavadocEmptyLastLine | off | a Javadoc comment that ends with an empty line. Fixable |
+| JavadocEmptyParamTag | off | a `@param` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyReturnTag | off | a `@return` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptySeeTag | off | a `@see` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptySinceTag | off | a `@since` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyThrowsTag | off | a `@throws` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyVersionTag | off | a `@version` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocMissingExceptionDescription | off | a `@exception` with only a name after it on its line, in a Javadoc comment |
+| JavadocMissingParamDescription | off | a `@param` with only a name after it on its line, in a Javadoc comment |
+| JavadocMissingThrowsDescription | off | a `@throws` with only a name after it on its line, in a Javadoc comment |
+
+The rules look at a comment as CodeNarc does: only at one whose `/**` is alone on its line, and in it only at the lines that start with a `*`, up to the first with text that doesn't. Each rule reports the first place in a comment, and its fix does the others with it. The option `allowMultiline` of the rules on tags leaves a tag alone whose text starts on the next line.
+
+Where they differ from CodeNarc on purpose:
+
+- A `/**` in a string, or at the end of a line in another comment (`src/**`), starts no comment.
+- The three rules on missing descriptions don't report an empty tag, for which there is a rule each. CodeNarc takes the `*` or `*/` on the next line for the name.
+- With `allowMultiline`, a tag that has its text doesn't hide a later one in the same comment that has none.
+- Where a line without a `*` follows, the report is on the line of the tag or of the last `*`, not below it.
+
+### Grails
+
+| Rule | Default | Flags |
+|---|---|---|
+| GrailsDomainGormMethods | off | a call of a GORM method such as `save()` or `list()` on a class of the file that implements `GormEntity`, or on one of its objects |
+| GrailsDomainHasEquals | off | a domain class without `equals(Object)`, `@EqualsAndHashCode` or `@Canonical` |
+| GrailsDomainHasToString | off | a domain class without `toString()`, `@ToString` or `@Canonical` |
+| GrailsDomainReservedSqlKeywordName | off | a domain class, or a field of one that gets a column, named as a reserved word of SQL; a class only where the file has no `package` |
+| GrailsDomainStringPropertyMaxSize | off | a String property of a domain class without `maxSize` or `size` in `constraints` and without `type` in `mapping` |
+| GrailsDomainWithServiceReference | off | a field of a domain class whose name ends in `Service` |
+| GrailsDuplicateConstraint | off | a second entry for the same property in the `constraints` of a domain class |
+| GrailsDuplicateMapping | off | a second entry of the same name in the `mapping` of a domain class, its `columns` included |
+| GrailsPublicControllerMethod | off | a public method of a controller, but for a static one |
+| GrailsServletContextReference | off | `servletContext` in a controller or tag library |
+| GrailsStatelessService | off | a field of a service that isn't final; not a property declared with `def`, nor what the options leave out |
+
+The rules on domain classes look at the files in `grails-app/domain`, GrailsStatelessService at those in `grails-app/services`, GrailsPublicControllerMethod at those in `grails-app/controllers`, and GrailsServletContextReference at these and those in `grails-app/taglib`. The option `applyToFilesMatching` names other files instead. GrailsPublicControllerMethod looks only at classes named `...Controller` and GrailsStatelessService only at those named `...Service`, unless `applyToClassNames` names others.
+
+GrailsDomainGormMethods looks at every file, but needs a class that says it `implements GormEntity`. GORM adds that to a domain class when it is compiled, and one file doesn't show it. The object must be made on the spot (`new Book().save()`), cast, or a variable, field or parameter that the file declares with the class as its type.
+
+GrailsMassAssignment is among the rules on [security](#security).
+
+Where they differ from CodeNarc on purpose:
+
+- GrailsDomainGormMethods also reports calls in a closure on a variable from outside of it, whose type CodeNarc doesn't know there.
+- GrailsDomainHasEquals and GrailsDomainHasToString leave interfaces and anonymous classes alone, and the first one enums, which can't have an `equals` of their own. An annotation counts with its package too, `@groovy.transform.ToString`.
+- GrailsDomainStringPropertyMaxSize reports on the line of the property's name, not of an annotation above it.
+- GrailsDomainWithServiceReference leaves the constants of an enum alone.
+- GrailsDuplicateConstraint and GrailsDuplicateMapping leave out calls whose name isn't in the text, such as `"$name" nullable: true`. In `importFrom Person, include: ['a', 'b']` the first one knows every name in the list, where CodeNarc knows only the first.
+- GrailsPublicControllerMethod leaves out a method with `@PackageScope`.
+
 ### JUnit tests
 
 | Rule | Default | Flags |
 |---|---|---|
 | JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
+| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class |
+| CoupledTestCase | off | a method called on another class named `...Test`, or a `new` one, in a test class |
+| JUnitAssertAlwaysFails | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it always fails for, in a test class |
+| JUnitAssertAlwaysSucceeds | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it never fails for, in a test class |
+| JUnitAssertEqualsConstantActualValue | off | JUnit's `assertEquals` with a constant as the actual value, in a file named `...Test.groovy`, `...Tests.groovy`, `...TestCase.groovy` or `...Spec.groovy` that imports it from JUnit 4 or 5 |
+| JUnitFailWithoutMessage | off | `fail()` or `Assert.fail()` without a message, in a test class |
+| JUnitPublicField | off | a field marked `public` in a test class; not one with `@Rule` or `@ClassRule` |
+| JUnitSetUpCallsSuper | off | a `setUp()` without `super.setUp()` in it, in a test class that extends another; not one marked `@Before`, `@BeforeEach`, `@BeforeClass` or `@BeforeAll` |
+| JUnitStyleAssertions | off | `assertTrue`, `assertFalse`, `assertNull`, `assertNotNull` or `assertEquals`, called on nothing, `this` or `Assert`, in a test class |
+| JUnitTearDownCallsSuper | off | a `tearDown()` without `super.tearDown()` in it, in a test class that extends another; not one marked `@After`, `@AfterEach`, `@AfterClass` or `@AfterAll` |
+| JUnitUnnecessarySetUp | off | a `setUp()` that only calls `super.setUp()`, in a test class; not one marked `@Before` or the like |
+| JUnitUnnecessaryTearDown | off | a `tearDown()` that only calls `super.tearDown()`, in a test class; not one marked `@After` or the like |
+| JUnitUnnecessaryThrowsException | off | a `throws` on a public `void` method without parameters that is named `test...`, `setUp` or `tearDown`, or marked `@Test`, `@Before`, `@After`, `@BeforeClass`, `@AfterClass` or `@Ignore`, in a test class |
+| SpockIgnoreRestUsed | off | a method marked `@IgnoreRest` in a class whose parent the option `specificationSuperclassNames` names (`*Specification`), or that `specificationClassNames` names |
+| UseAssertEqualsInsteadOfAssertTrue | off | `assertTrue(a == b)` or `assertFalse(a != b)`, in a test class |
+| UseAssertFalseInsteadOfNegation | off | `assertTrue(!a)`, in a test class |
+| UseAssertNullInsteadOfAssertEquals | off | `assertEquals` with `null` as one of its two values, in a test class |
+| UseAssertSameInsteadOfAssertTrue | off | `assertTrue(a.is(b))` or `assertFalse(a.is(b))`, in a test class |
+| UseAssertTrueInsteadOfAssertEquals | off | `assertEquals` with `true` or `false` as one of its two values, in a test class; with the option `checkAssertStatements`, also `assert a == true` |
+| UseAssertTrueInsteadOfNegation | off | `assertFalse(!a)`, in a test class |
 
-JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
+A test class is one named `...Test`, `...Tests`, `...TestCase` or `...Spec`, or one that `applyToClassNames` lists. The code of a script or of an anonymous class is in no test class, also when the file is named `...Test.groovy`.
+
+None of these has a fix. Another assertion takes other types (`assertTrue(!list)` works, `assertFalse(list)` has no such method), may not be imported, and fails in another way. A `throws`, a field or a `setUp()` can matter to a class in another file. SpockIgnoreRestUsed is also in the `spock` preset.
+
+Where these differ from CodeNarc on purpose:
+
+- JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
+- An assertion can have its message last, as in JUnit 5: `assertTrue(a, 'why')`. CodeNarc always takes the first argument for the message, and so reports `'why'` as a value that is always true. groovyfmt goes by the static import of the method, or else by where the text is.
+- A method that the file declares, such as its own `assertEquals` or `fail`, is no assertion of JUnit.
+- JUnitSetUpCallsSuper and JUnitTearDownCallsSuper find the call anywhere in the method, as in `finally { super.tearDown() }`. They leave a class alone that extends nothing, where `super.setUp()` doesn't exist.
+- CoupledTestCase takes only a name that starts with a capital for a class: not `Data.someTest.run()`, nor a class named `Test`.
+- JUnitPublicField leaves the constants of an enum alone.
+- Annotations count with their package too: `@org.junit.Test` is `@Test`.
+- JUnitAssertEqualsConstantActualValue needs compiled classes in CodeNarc. groovyfmt goes by the imports: `assertEquals` imported from `org.junit.Assert` or `org.junit.jupiter.api.Assertions`, or called on one of these. It doesn't see a method that the class inherits. Of three arguments of JUnit 4's method, the actual value is the second or the third; where a literal doesn't show which, both have to be constants. JUnit 5's method always has it second, also when a message follows, which CodeNarc takes for the value. It also looks at calls inside other calls, such as `list.each { assertEquals(it, 1) }`, which CodeNarc passes over.
 
 ### Layout
 
@@ -1004,31 +1197,33 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - the [layout](#layout) rules (when turned on): the blank line is added or removed, and the comma added. Every token stays as it was but that comma. ClassStartsWithBlankLine and ClassEndsWithBlankLine are only reported where a member shares the line of the brace. For `ClosureStatementOnOpeningLineOfMultipleLineClosure` the statements go on lines of their own, indented as the file is
 - the rules on [unnecessary code](#unnecessary-code) (when turned on): the word or statement is removed, or the condition rewritten, where the code does the same without it on Groovy 2.4 to 5. No fix is offered where a comment would be lost, where it would rewrite a condition of over 1,000 characters, nor in these cases:
   - `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration` and `UnnecessaryDefInVariableDeclaration`: what is left would start with a type that Groovy could read as a call, `foo bar() { }` in a script, or have a name in quotes after a type, which groovyfmt's parser cannot read. For `def String x` without a value, groovyfmt's own parser can't tell. A `public` that is all that declares a method becomes `def`
-  - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line, or is a call like `f { }`, without a receiver or parentheses, which groovyfmt's parser reads in another way as a statement
+  - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line, or is a call like `f { }`, without a receiver or parentheses, which groovyfmt's parser reads in another way as a statement; or the method is `void`, where a Jenkins pipeline returns the value but Groovy otherwise doesn't compile it
   - `UnnecessaryCatchBlock`: the `try` has no `finally`, and would be left with neither
   - `UnnecessaryConstructor`: the class is an inner one or has an annotation, or the constructor shares a line with other code or has an annotation or a comment before it
   - `UnnecessaryIfStatement` and `UnnecessaryTernaryExpression`: the condition isn't a comparison, `&&`, `||` or `!`, so its value may be another than `true` or `false`; or both answers are the same
-  - `UnnecessaryNullCheck`: an argument of the call does more than read a name or a constant, since Groovy before 5 evaluates the arguments of `x?.f(g())` for a null `x` too
+  - `UnnecessaryNullCheck`: an argument of the call does more than read a name or a constant, since Groovy before 5 evaluates the arguments of `x?.f(g())` for a null `x` too; or the method or property has its name in quotes, `x."${g()}"()`, which every version evaluates
+  - `UnnecessaryNullCheck` and `UnnecessaryNullCheckBeforeInstanceOf`: what is checked isn't surely a local variable or parameter: one declared before it, in a block, loop, `catch`, closure or method around it, and with a name that nothing outside of that has. It may be a property, whose getter would run once and not twice
 - the rules on [unnecessary calls and literals](#unnecessary-calls-and-literals) (when turned on), with these limits:
-  - `new Integer('5')` and the like (`Unnecessary...Instantiation`): fixed for plain decimal digits, for `'true'` and `'false'`, and for a string. Not when the file asks whether two objects are the same one (`is`, `===`, `synchronized` and others), nor, for numbers and booleans, in a file with `@CompileStatic` or `@TypeChecked`, where `xs.remove(5)` takes an index, or when something is called on the object
-  - `UnnecessaryGetter`: only on a variable that the file declares as a File, URL, URI, Thread or Throwable, or as a class named `...Exception` or `...Error` outside of static compilation
-  - `UnnecessaryCallForLastElement`: only `xs[xs.size() - 1]`, on a variable the file declares as a List
-  - `UnnecessaryDotClass`: not before a further `.name` or `[`, nor in parentheses, where `(Foo) x` would be a cast
-  - `UnnecessaryCast`: not with type arguments, nor when something is called on the value
+  - `new Integer('5')` and the like (`Unnecessary...Instantiation`): fixed for plain decimal digits (not for `new Double('-0')`: before Groovy 4 `-0d` is 0.0), for `'true'` and `'false'`, and for a string. Not when the file asks whether two objects are the same one (`is`, `===`, `synchronized` and others), nor, for numbers and booleans, in a file with `@CompileStatic` or `@TypeChecked`, where `xs.remove(5)` takes an index, or when something is called on the object, or for a number outside of the range of a Float or Double. Before Groovy 4, where a class has both `f(Double)` and `f(double)`, `f(1.5d)` calls the second and `f(new Double('1.5'))` the first; the same goes for other numbers and booleans
+  - `UnnecessaryGetter`: only on a variable that the file declares as a File, URL, URI, Thread or Throwable, and only the getters that class has in the JDK; and `getMessage`, `getLocalizedMessage`, `getCause`, `getStackTrace` and `getSuppressed` of a class named `...Exception` or `...Error`, outside of static compilation. Another method of such a class need not be a getter: `e.isRetryable()` of a `def` or, on Groovy 4 and later, a `Boolean isRetryable()` is no property. Not where the file declares the class with a parent that is no exception, such as a map
+  - `UnnecessaryCallForLastElement`: only `xs[xs.size() - 1]`, on a local variable or parameter the file declares as a List
+  - `UnnecessaryDotClass`: not before a further `.name` or `[`, nor in parentheses, where `(Foo) x` would be a cast. Nor when the file gives a value that name (a variable, field, enum constant, assignment, static import or getter), and after a dot only for a class in a package that starts as most do (`java.util.Date`, `org.a.B`) or that the file imports from, not `config.app.Main`, or for `Outer.Inner` when the file declares both: `Color.Red` may be a constant
+  - `UnnecessaryCast`: not with type arguments, nor when something is called on the value. With `@CompileStatic` or `@TypeChecked` only to `int`, `long` or `String`, and of `new X()` without type arguments, as `[1]` is a `List<Integer>` there and `1` an `int`. Not for a list or map that is the argument of a call or operator, which may be another method for an ArrayList, nor `new X() as X` for a class that isn't surely the JDK's, as it may have an `asType`
   - `UnnecessaryPackageReference`: only for a class the file imports by name, or a common one of `java.lang`. A class of the file's own package comes before the others
   - `UnnecessaryToString`: only on a string constant, and on a string with `$` that is the value of a String variable or field. Another value may be null, and `null.toString()` is `'null'`
   - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case, nor for a call without a receiver over 4,000 characters long
 - the [simplifications](#simplifications) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
   - `ConsecutiveStringConcatenation` and `ConsecutiveLiteralAppends`: only strings in the same single or double quotes, without a `\` or, in double quotes, a `$`; and `append` only on a StringBuilder or StringBuffer that the file declares or makes
   - `ConfusingTernary`: not with another `?:` as one of the values
-  - `CouldBeElvis`: only for a local variable or parameter, not in the last statement of a block, whose value a method may return, nor with `@CompileStatic` or `@TypeChecked`
-  - `IfStatementCouldBeTernary`: only where nothing follows it in its block, and only for two strings, two numbers of the same type, two lists or two maps, or one of these and `null`
+  - `CouldBeElvis`: only for a local variable or parameter (see `UnnecessaryNullCheck`), and not with `@CompileStatic` or `@TypeChecked`, when the value is a closure or lambda, when more code follows on the line, or in the `expect:` or `then:` block of a Spock feature, which takes no assignment. Not where a method may return the value of the statement: at the end of a block or script, before the `break` of a `switch`, and as a branch without braces
+  - `IfStatementCouldBeTernary`: only where nothing follows it in its block, and only for two strings, two numbers of the same type, two lists or two maps, or one of these and `null`. Not with `@CompileStatic` or `@TypeChecked`, where `c ? [] : ['a']` has a type of its own
   - `InvertedCondition`: only `null == x`, and a string compared with a variable that the file declares as a String. For others `a == b` and `b == a` can call different methods
   - `InvertedIfElse`: only when both parts are blocks
-  - `TernaryCouldBeElvis`: only for a name, as a call may do something each time
+  - `TernaryCouldBeElvis`: only for a local variable or parameter (see `UnnecessaryNullCheck`), as a call or the getter of a property may do something each time
 - the rules on [Groovy's own syntax](#groovys-own-syntax) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
-  - `new ArrayList()` becomes `[]` and `new LinkedHashMap()` becomes `[:]`, which are the same classes. The other collections have no such literal. Not as the argument of a call without parentheses, where `f []` reads an index, nor with type arguments and `@CompileStatic` or `@TypeChecked`
-  - `ExplicitCallTo...Method`: the operator calls the same method. Not with `@CompileStatic` or `@TypeChecked`, nor for `equals` and `compareTo`, which `==` and `<=>` don't always call, nor `mod`, as `%` calls another method of a BigInteger on Groovy 5, nor before another word, as in `a.plus(b) is c`. `x.getAt(y)` and `x.putAt(y, z)` only with a name or a constant as `y`, and `putAt` not as the last statement of a block, whose value a method may return
+  - `new ArrayList()` becomes `[]` and `new LinkedHashMap()` becomes `[:]`, which are the same classes. The other collections have no such literal. Not as the argument of a call without parentheses, where `f []` reads an index, nor with `@CompileStatic` or `@TypeChecked`, where `[]` is a `List` and doesn't go in a `Serializable` or an `ArrayList`
+  - `ExplicitCallTo...Method`: the operator calls the same method. Not with `@CompileStatic` or `@TypeChecked`, nor for `equals` and `compareTo`, which `==` and `<=>` don't always call, nor `mod`, as `%` calls another method of a BigInteger on Groovy 5, nor before another word, as in `a.plus(b) is c`. Not in a statement that only multiplies or shifts, which in a Spock specification is an interaction: `1 * calc.plus(2) >> 7`. `x.getAt(y)` and `x.putAt(y, z)` only with a name or a constant as `y`, and `putAt` not where a method may return its value, nor in an `expect:` or `then:` block (see `CouldBeElvis`)
+- the rules on [Javadoc](#javadoc) (when turned on): the empty line goes, or the line with the empty tag, and with it an empty line that would then come first, last or next to another. An empty tag stays where text below it belongs to it. It stays too, and so do several empty lines in a row, in a comment with `<pre`, ` ``` `, `{@snippet`, `{code` or `----`, where the lines may be part of an example
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
@@ -1038,6 +1233,8 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - `GradleDependencyParentheses`: the parentheses go, `implementation 'a:b:1'`. It is reported only when each argument starts with a letter, `_` or a quote, and the fixed statement must parse as the same call with the same arguments: without parentheses, `implementation [0, 1].first()` would index a property
 
 A Gradle fix is made only where its report fires, so the wrapper version still decides: a build pinned to a Gradle that still has `testCompile` is left alone, as is a configuration the build declares itself (`configurations { runtime }`, `create('runtime')`, `register('runtime')` and the like in that block).
+
+Where a limit above names `@CompileStatic` and `@TypeChecked`, groovyfmt looks for these words in the file. Static compilation that a compiler configuration sets for the whole build (`groovyc --configscript`) isn't seen, so in such a build these fixes can leave code that doesn't compile or calls another overload.
 
 A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
 
@@ -1083,16 +1280,18 @@ A comment can turn rules off for part of a file. Without a rule list it covers e
 
 | Comment | Covers |
 |---|---|
-| `// groovyfmt-ignore [Rule, ...]` | its own line when it follows code there; the next line when it stands alone |
-| `// groovyfmt-ignore-start [Rule, ...]` ... `// groovyfmt-ignore-end` | every line from the start comment to the end comment (or to the end of the file) |
+| `// groovyfmt-ignore [Rule, ...]` | its own line when there is code on it, before or after the comment; the line after the comment when there is none |
+| `// groovyfmt-ignore-start [Rule, ...]` ... `// groovyfmt-ignore-end` | every line from the start comment to the end comment (or to the end of the file). `groovyfmt-ignore-end A` ends only the rule A, a bare one ends them all |
 
 CodeNarc's own forms work unchanged, so a project moving from CodeNarc keeps its suppressions:
 
 | Form | Covers |
 |---|---|
-| `// codenarc-disable [Rule, ...]` ... `// codenarc-enable [Rule, ...]` | from the disable comment to an enable comment for the same rules (or the end of the file); a bare `codenarc-enable` ends them all |
+| `// codenarc-disable [Rule, ...]` ... `// codenarc-enable [Rule, ...]` | each rule from the disable comment to the line before an enable comment that names it (or the end of the file); a bare `codenarc-enable` ends them all |
 | `// codenarc-disable-line [Rule, ...]` | its own line |
-| `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field or variable it annotates; on an import, the whole file. `'all'` and `'CodeNarc'` mean every rule |
+| `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field, enum constant or variable it annotates. On an import, on the package, or on a class that is all there is in the file (no other class in it or beside it, and no script), the whole file. `'all'` and `'CodeNarc'` mean every rule |
+
+As in CodeNarc, a comment can have other text before the directive: `// NOPMD codenarc-disable-line UnusedImport`.
 
 npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A rule can have its category in front (`basic.DeadCode`), and `all` means every rule, as no rule at all does:
 
@@ -1194,7 +1393,7 @@ It reads these formats:
 - `codenarc.properties`, whose `RuleName.enabled = false` lines turn rules off. Named with rulesets, it adjusts the rules they define, as in CodeNarc; alone it doesn't say which rules run, so the properties of the others are only listed.
 - npm-groovy-lint's `.groovylintrc.json`, or the `groovylintConfig` of a `package.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. An option whose value is a JSON list (`"ignoreNumbers": [0, 1]`) counts as the text CodeNarc wants, `"0,1"`; CodeNarc itself reads `[0` and `1]` there. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
 
-Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
+Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, VoidMethodReturnsValue, UnescapedDollar and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
 
 The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; so does groovyfmt for the rules that can have [several settings](#options). For the others it takes the last, and says so.
 
@@ -1203,7 +1402,7 @@ A severity the configuration sets is carried over: npm-groovy-lint's `error`, `w
 The report after the table lists, of the rules the configuration enables:
 
 - the rules groovyfmt has no equivalent for yet
-- the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time.
+- the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others; not MissingOverrideAnnotation, which groovyfmt has for what [one file shows](#classes-and-members)). They are out of scope for a tool that reads one file at a time. JUnitAssertEqualsConstantActualValue is carried over, as the imports of a file tell groovyfmt [enough](#junit-tests).
 - the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Eighteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterNotOperator, SpaceAfterOpeningBrace, SpaceAfterSemicolon, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundMapEntryColon, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. `indent` is set from Indentation's `spacesPerIndentLevel`, if that is a whole number from 1 to 16. `normalize_spacing` is suggested as a comment above `[lint]`, since it changes how files are formatted. SpaceAroundMapEntryColon asks for `key:value` unless it is configured, and the formatter writes `key: value`, as most configurations of the rule ask; where the source doesn't, the list says so. CodeNarc's other formatting rules count as having no equivalent.
 - the properties of the rules carried over that groovyfmt can't take, with why: it has no such option, the value is code (a variable of a Groovy ruleset) or the regular expression uses something it [doesn't support](#options)
 - whatever it couldn't interpret: custom rules, statements in a Groovy ruleset other than the forms above (a ruleset is code, and isn't run), rules CodeNarc doesn't know (renamed or removed ones), and referenced rulesets it can't or won't read
@@ -1217,7 +1416,7 @@ With `-v` it also prints, on stderr, each ruleset read, each rule with whether i
 - Any other ruleset a configuration references is read only from inside the directory of the file named on the command line. It is looked up from the referencing file's directory and the directories above it, since CodeNarc reads `file:` paths from where the build runs. URLs (`http:` and the like), absolute paths and paths that lead out of that directory, symlinks included, are reported and skipped.
 - The XML reader takes CodeNarc's ruleset schema only. It refuses DTDs, entities other than XML's own and character references, and nesting deeper than 8.
 - Files over 1 MiB are refused, and rulesets may reference each other at most 8 deep. A directory, FIFO or device named as a ruleset is never opened.
-- Each file is read once however often it is referenced. An import that would follow more than 100,000 references, or read more than 256 files or 16 MiB in all, stops with an error.
+- Each file is read once however often it is referenced. An import that would follow more than 10,000 references, read more than 256 files or 16 MiB in all, or take more than 16 MiB for its references with the rules they copy, stops with an error.
 - Text from a configuration (paths, values, statements) is printed with control characters escaped and `##[` defused, so it stays inside its comment and can't pass for a CI workflow command.
 - The exit status is 0 when it printed a table, and 2 when a file can't be read or isn't a CodeNarc configuration.
 

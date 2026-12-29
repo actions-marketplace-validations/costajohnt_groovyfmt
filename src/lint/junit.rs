@@ -1,6 +1,5 @@
-//! CodeNarc's JUnitLostTest. The other rules of its `junit` ruleset are left out: the ones
-//! on assertions read JUnit 5's message, which comes last, as the value, and the rest are
-//! about style.
+//! CodeNarc's JUnitLostTest, the one rule of its `junit` ruleset that is on by default. The
+//! others are in `unit_tests`, `avoided` and `style`.
 
 use super::ast::{annotations, has_modifier, params};
 use super::themes::{Cx, members, name_of, named_types};

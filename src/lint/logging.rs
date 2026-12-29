@@ -4,7 +4,6 @@
 
 use super::ast::has_modifier;
 use super::themes::{Cx, arguments, block_statements, called, is_static, name_of};
-use super::unused::declarators;
 use super::{Rule, Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
@@ -152,9 +151,8 @@ pub(super) fn catch(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         return;
     };
     let is_logger = |name: &str| {
-        cx.field(name).map(|f| f.declaration).is_some_and(|f| {
-            logger(cx, f).is_some() && declarators(cx.src, f).iter().any(|(x, _)| *x == name)
-        })
+        cx.field(name)
+            .is_some_and(|f| cx.is_logger(f.declaration, |f| logger(cx, f).is_some()))
     };
     let calls: Vec<Node> = block_statements(body)
         .into_iter()
