@@ -357,7 +357,13 @@ fn swapped(cx: &Cx, n: Node, condition: Node, a: Node, b: Node) -> Option<Edit> 
     let turned = match inner {
         Some(o) if condition.kind() == "parenthesized_expression" => text(o, src).to_string(),
         // Groovy 2.4 reads no `if (x = f())`, only `if ((x = f()))`
-        Some(o) if n.kind() == "if_statement" && unparen(o).kind() != "assignment_expression" => {
+        Some(o)
+            if n.kind() == "if_statement"
+                && !matches!(
+                    unparen(o).kind(),
+                    "assignment_expression" | "multi_assignment_expression"
+                ) =>
+        {
             text(unparen(o), src).to_string()
         }
         _ => opposite(src, condition)?,
@@ -420,7 +426,7 @@ fn ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         // a call may do something each time, as may a property, and `x ?: a ? b : c` is another
         // expression
         let sure = x.kind() == "identifier"
-            && cx.is_local(text(x, cx.src))
+            && cx.is_local(x, text(x, cx.src))
             && b.kind() != "ternary_expression";
         v.push(Violation {
             fix: sure
@@ -654,12 +660,19 @@ fn could_be_elvis(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if x.byte_range().len() > 200 || !is_path(x) || text(x, cx.src) != text(l, cx.src) {
         return;
     }
+    // the `if` ends with its `;`, so what follows on the line would join
+    let rest = cx.src[n.end_byte()..].lines().next().unwrap_or("").trim();
     // the last statement may be the value of the method, and a property has a setter
     let sure = x.kind() == "identifier"
-        && cx.is_local(text(x, cx.src))
+        && cx.is_local(n, text(x, cx.src))
         && cx.is_dropped(n)
+        && !cx.in_conditions(n)
+        && (rest.is_empty() || rest.starts_with("//"))
         && !cx.shorter().is_static(cx)
-        && !matches!(r.kind(), "command_chain" | "assignment_expression");
+        && !matches!(
+            r.kind(),
+            "command_chain" | "assignment_expression" | "closure" | "lambda_expression"
+        );
     let wrap = r.kind() == "ternary_expression";
     v.push(Violation {
         fix: sure
@@ -1111,6 +1124,103 @@ mod tests {
             &[(
                 "def f(c, x) {\n  switch (c) {\n    case 1:\n      if (!x) { x = 5 }\n      // c\n      g(x)\n  }\n}\n",
                 "def f(c, x) {\n  switch (c) {\n    case 1:\n      x = x ?: 5\n      // c\n      g(x)\n  }\n}\n",
+            )],
+        );
+    }
+
+    #[test]
+    fn elvis_where_more_follows_or_the_value_is_code() {
+        reports_only(
+            "CouldBeElvis",
+            &[
+                "def f(x) { if (!x) x = 3; x }\n",
+                "def f(x) { if (!x) x = 3; return x }\n",
+                "def f(x) { if (!x) { x = 3 }; x }\n",
+                "def f(x) { if (!x) { x = 3 } /* c */\n x }\n",
+                "def f(x) {\n  if (!x) { x = y -> y + 1 }\n  x\n}\n",
+                "def f(x) {\n  if (!x) { x = { 1 } }\n  x\n}\n",
+            ],
+        );
+        fixes(
+            "CouldBeElvis",
+            &[(
+                "def f(x) {\n  if (!x) x = 3; // c\n  x\n}\n",
+                "def f(x) {\n  x = x ?: 3 // c\n  x\n}\n",
+            )],
+        );
+    }
+
+    /// `x` where a property of that name could be read
+    #[test]
+    fn a_name_declared_elsewhere() {
+        for f in [
+            "xs.each { x -> g(x) }\n    x ? x : 0",
+            "if (y) { def x = 1 }\n    x ? x : 0",
+            "for (x in y) { }\n    x ? x : 0",
+            "for (x in x ? x : []) { }",
+            "try { g() } catch (x) { }\n    x ? x : 0",
+            "g(x ? x : 0)\n    def x = 1",
+            "def x = x ? x : 0",
+        ] {
+            let src =
+                format!("class A {{\n  def getX() {{ ++n }}\n  def f(y) {{\n    {f}\n  }}\n}}\n");
+            reports_only("TernaryCouldBeElvis", &[&src]);
+        }
+        reports_only(
+            "TernaryCouldBeElvis",
+            &[
+                "g { def x = 1 }\nh { x ? x : 0 }\n",
+                "def f(x) { }\nd.with { x ? x : 0 }\n",
+                "def x = 1\ndef f() { x ? x : 0 }\n",
+                "@Field def x = 1\nx ? x : 0\n",
+                // sure, but the name has another meaning in the file
+                "class A {\n  def x\n  def f(x) { x ? x : 0 }\n}\n",
+            ],
+        );
+        for (a, b) in [
+            ("def x = g()\nh { y(", ") }\n"),
+            ("for (x in xs) { g(", ") }\n"),
+            ("for (def x = 1; x < 3; x++) { g(", ") }\n"),
+            ("try { g() } catch (x) { h(", ") }\n"),
+            ("xs.each { x -> g(", ") }\n"),
+            ("class A {\n  A(x) { g(", ") }\n}\n"),
+            ("def (x, y) = g()\nh(", ")\n"),
+            ("switch (y) {\n  case 1:\n    def x = g()\n    h(", ")\n}\n"),
+        ] {
+            let (src, want) = (format!("{a}x ? x : 0{b}"), format!("{a}x ?: 0{b}"));
+            fixes("TernaryCouldBeElvis", &[(&src, &want)]);
+        }
+    }
+
+    #[test]
+    fn elvis_in_a_condition_of_spock() {
+        let spec = |b: &str| {
+            format!(
+                "class A extends Specification {{\n  def f() {{\n    given:\n    def x = 0\n    {b}\n    x == 5\n  }}\n}}\n"
+            )
+        };
+        for b in [
+            "expect:\n    x == 0\n    if (!x) { x = 5 }",
+            "then:\n    x == 0\n    and:\n    x < 1\n    if (!x) { x = 5 }",
+        ] {
+            reports_only("CouldBeElvis", &[&spec(b)]);
+        }
+        fixes(
+            "CouldBeElvis",
+            &[(
+                &spec("expect:\n    x\n    when:\n    g()\n    if (!x) { x = 5 }"),
+                &spec("expect:\n    x\n    when:\n    g()\n    x = x ?: 5"),
+            )],
+        );
+    }
+
+    #[test]
+    fn a_multiple_assignment_keeps_its_parentheses() {
+        fixes(
+            "InvertedIfElse",
+            &[(
+                "if (!((a, b) = [1, 2])) { c() } else { d() }\n",
+                "if (((a, b) = [1, 2])) { d() } else { c() }\n",
             )],
         );
     }

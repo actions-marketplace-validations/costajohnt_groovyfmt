@@ -1001,7 +1001,7 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
         if let Some((_, property, named)) = used(r).filter(|u| u.0 == name) {
             // before Groovy 5 `x?.f(g())` calls `g` for a null `x` too
             let sure = named
-                && cx.is_local(name)
+                && cx.is_local(n, name)
                 && (property || super::themes::arguments(r).iter().all(|a| is_idle(*a)));
             let rest = &text(r, src)[name.len()..];
             push(
@@ -1017,7 +1017,7 @@ fn null_check(cx: &Cx, condition: Option<Node>, v: &mut Vec<Violation>) {
                     "{} isn't null here: what comes before would have failed",
                     quoted(name)
                 ),
-                (property && cx.is_local(name)).then(|| text(l, src).to_string()),
+                (property && cx.is_local(n, name)).then(|| text(l, src).to_string()),
             );
         }
     }
@@ -1050,7 +1050,7 @@ fn null_check_before_instanceof(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         {
             v.push(Violation {
                 fix: (x.kind() == "identifier"
-                    && cx.is_local(text(x, cx.src))
+                    && cx.is_local(n, text(x, cx.src))
                     && n.byte_range().len() <= MOST_CODE
                     && !cx.has_comment(n.byte_range()))
                 .then(|| Edit {
