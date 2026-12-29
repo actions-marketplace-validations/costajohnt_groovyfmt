@@ -1,6 +1,4 @@
-//! CodeNarc's `concurrency` rules. VolatileLongOrDoubleField isn't here: Java has made reads
-//! and writes of a volatile long or double atomic (JLS 17.7), so the rule reports
-//! correct code. SystemRunFinalizersOnExit isn't either: Java 11 removed the method.
+//! CodeNarc's `concurrency` rules, but for VolatileLongOrDoubleField (`classes`).
 //!
 //! Types are judged by name, as CodeNarc does before it resolves them, except that a class
 //! the file imports from another package under a JDK name (`x.Calendar`) isn't the JDK's.

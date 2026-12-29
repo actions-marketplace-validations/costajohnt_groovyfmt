@@ -25,6 +25,7 @@
 - 8 more CodeNarc rules, on what a project may not want in its code: `Println`, `SystemOutPrint`, `SystemErrPrint`, `Instanceof`, `StatelessClass`, `CloseWithoutCloseable`, `JUnitTestMethodWithoutAssert` and `JUnitPublicNonTestMethod`. All are off by default.
 - An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
 - 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
+- 28 more CodeNarc rules, on classes and their members, a few classes of the JDK, and collections: `MissingOverrideAnnotation`, `PublicInstanceField`, `PublicMethodsBeforeNonPublicMethods`, `AbstractClassWithoutAbstractMethod`, `AssignCollectionSort`, `NoJavaUtilDate`, `NoFloat`, `UseCollectMany` and others. All are off by default, and none has a fix. Three that groovyfmt left out until now are among them, so that a configuration carries over whole: `VolatileLongOrDoubleField`, `SystemRunFinalizersOnExit` and `NonFinalSubclassOfSensitiveInterface`.
 
 ### Changed
 

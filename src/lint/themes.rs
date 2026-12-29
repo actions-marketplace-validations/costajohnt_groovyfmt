@@ -6,7 +6,7 @@
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, avoided, braces, calls, concurrency, conventions, design, duplicates,
+    Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
     exceptions, explicit, generic, import_has, import_name, junit, layout, logging, naming,
     security, serialization, shorter, simplify, sizes, style, unnecessary,
 };
@@ -39,6 +39,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    classes::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -195,7 +196,9 @@ const SIMPLIFY: On = On::theme(simplify::RULES);
 const EXPLICIT: On = On::theme(explicit::RULES);
 const AVOIDED: On = On::theme(avoided::RULES);
 /// The rules of `style`, which have a pass of their own.
-const STYLE: On = On::theme(style::RULES);
+const STYLE: On = On::theme(style::RULES).and(On::of(&["NoFloat"]));
+/// Those of `classes`, which have one too.
+const CLASSES: On = On::theme(classes::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -250,6 +253,7 @@ pub(super) const NOT_IN_TESTS: &[&str] = &[
     "JavaIoPackageAccess",
     "FileCreateTempFile",
     "InsecureRandom",
+    "UnsafeImplementationAsMap",
     "UnusedObject",
     "StaticDateFormatField",
     "StaticSimpleDateFormatField",
@@ -1617,6 +1621,9 @@ pub(super) fn check<'t>(
     }
     if on.any(STYLE) {
         style::file(&cx, v);
+    }
+    if on.any(CLASSES) {
+        classes::file(&cx, v);
     }
     if on.any(OBSOLETE) {
         calls::obsolete(&cx, leaves, v);
