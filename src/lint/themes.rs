@@ -7,8 +7,8 @@ use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
-    exceptions, explicit, generic, import_has, import_name, junit, layout, logging, naming,
-    security, serialization, shorter, simplify, sizes, style, unnecessary,
+    exceptions, explicit, generic, grails, import_has, import_name, javadoc, junit, layout,
+    logging, naming, security, serialization, shorter, simplify, sizes, style, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -41,6 +41,8 @@ pub(super) const PARTS: &[&[Rule]] = &[
     avoided::RULES,
     style::RULES,
     classes::RULES,
+    javadoc::RULES,
+    grails::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -200,6 +202,9 @@ const AVOIDED: On = On::theme(avoided::RULES);
 const STYLE: On = On::theme(style::RULES).and(On::of(&["NoFloat"]));
 /// Those of `classes`, which have one too.
 const CLASSES: On = On::theme(classes::RULES);
+/// The rules of `javadoc`, which have a pass of their own.
+pub(super) const JAVADOC: On = On::theme(javadoc::RULES);
+const GRAILS: On = On::theme(grails::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -446,6 +451,7 @@ struct File<'t> {
     conditions: OnceCell<Vec<std::ops::Range<usize>>>,
     shorter: shorter::Facts<'t>,
     avoided: avoided::Facts,
+    grails: grails::Facts<'t>,
 }
 
 /// All that declares one name in a file: variables, parameters, fields and enum constants.
@@ -721,6 +727,15 @@ impl<'t> Cx<'t, '_> {
     /// What the rules of `avoided` know about the file.
     pub fn avoided(&self) -> &avoided::Facts {
         &self.file.avoided
+    }
+
+    /// What the rules of `grails` know about the file.
+    pub fn grails(&self) -> &grails::Facts<'t> {
+        &self.file.grails
+    }
+
+    pub fn path(&self) -> &Path {
+        self.path
     }
 
     /// Every node of the kinds the walk looks at, in order.
@@ -1451,6 +1466,7 @@ pub(super) fn check<'t>(
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
     let (simplify, explicit) = (on.any(SIMPLIFY), on.any(EXPLICIT));
     let avoid = on.any(AVOIDED);
+    let grails = on.any(GRAILS);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1498,6 +1514,9 @@ pub(super) fn check<'t>(
         }
         if avoid {
             avoided::node(&cx, kind, n, v);
+        }
+        if grails {
+            grails::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {
@@ -1665,6 +1684,9 @@ pub(super) fn check<'t>(
     if on.any(CLASSES) {
         classes::file(&cx, v);
     }
+    if grails {
+        grails::servlet_context(&cx, leaves, v);
+    }
     if on.any(OBSOLETE) {
         calls::obsolete(&cx, leaves, v);
     }
@@ -1756,7 +1778,8 @@ pub(super) mod tests {
             };
             let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
-            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx).unwrap_or_default()
+            let path = crate::lint::example_path(rule, "Example.groovy");
+            crate::lint::lint_with(Path::new(path), src, &cx).unwrap_or_default()
         };
         let of = |vs: &[Violation], rule: &str| -> Vec<(usize, usize, String)> {
             let vs = vs.iter().filter(|v| v.rule == rule);

@@ -330,15 +330,35 @@ UnsafeImplementationAsMap = false
 UseCollectMany = true
 UseCollectNested = true
 VolatileLongOrDoubleField = false
+JavadocConsecutiveEmptyLines = true
+JavadocEmptyAuthorTag = true
+JavadocEmptyExceptionTag = true
+JavadocEmptyFirstLine = true
+JavadocEmptyLastLine = true
+JavadocEmptyParamTag = true
+JavadocEmptyReturnTag = true
+JavadocEmptySeeTag = true
+JavadocEmptySinceTag = true
+JavadocEmptyThrowsTag = true
+JavadocEmptyVersionTag = true
+JavadocMissingExceptionDescription = true
+JavadocMissingParamDescription = true
+JavadocMissingThrowsDescription = true
+GrailsDomainGormMethods = false
+GrailsDomainHasEquals = false
+GrailsDomainHasToString = false
+GrailsDomainReservedSqlKeywordName = false
+GrailsDomainStringPropertyMaxSize = false
+GrailsDomainWithServiceReference = false
+GrailsDuplicateConstraint = false
+GrailsDuplicateMapping = false
+GrailsPublicControllerMethod = false
+GrailsServletContextReference = false
+GrailsStatelessService = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (17):
-#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
-#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
-#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
-#   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
-#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, OneTopLevelClass,
-#   SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter
+# Enabled in the source, no groovyfmt equivalent yet (3):
+#   OneTopLevelClass, SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
