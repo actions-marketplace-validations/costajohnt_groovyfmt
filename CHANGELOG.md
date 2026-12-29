@@ -58,7 +58,7 @@
   - `.` doesn't match U+0085, U+2028 and U+2029.
   - `(?m)(?-m)a$` matches at the end of a file and not at the end of each line.
   - `(?m)^$` doesn't report the end of a file that ends in a line break.
-  - `[+--]` and `[--a]` are ranges.
+  - `[+--]` and `[--|]` are ranges. The first was an error, the second only a `-`.
   - What Java refuses is refused (`a{,2}`, `\u{41}`), and so is what differs: a `{` after `\R`, a `-` after `\v` in a class, an empty `\Q\E`.
 - A baseline that is a FIFO is an error. groovyfmt waited for it to be written to.
 - `--fix` is faster on a file with thousands of fixes.
