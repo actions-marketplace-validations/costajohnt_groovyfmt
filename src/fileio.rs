@@ -12,6 +12,10 @@ const NOT_UTF8: &str = "not valid UTF-8";
 /// `--force`: a file named on the command line is read as Groovy whatever its name.
 pub static FORCE: AtomicBool = AtomicBool::new(false);
 
+/// The `*.nf` files of this run that are read as Groovy (`walk::collect`).
+pub static NEXTFLOW: std::sync::OnceLock<std::collections::HashSet<std::path::PathBuf>> =
+    std::sync::OnceLock::new();
+
 /// Whether a file is Groovy by its name or first line: a name a directory walk takes
 /// (`is_groovy_file`), any pipeline name (`is_jenkinsfile`, even `Jenkinsfile.md` or `Jenkinsfile_k8s.md`), or a script whose
 /// shebang runs groovy (`is_groovy_shebang`). Only files named on the command line can fail this; a Makefile or
@@ -57,8 +61,13 @@ pub fn read_as(path: &Path, name: &Path) -> Result<Result<(String, FileId), &'st
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Ok(Err("larger than 10 MB"));
     }
+    let nextflow = || NEXTFLOW.get().is_some_and(|nf| nf.contains(name));
     // a named symlink counts by either name
-    if !FORCE.load(Ordering::Relaxed) && !is_groovy(name, &bytes) && !is_groovy(path, &bytes) {
+    if !FORCE.load(Ordering::Relaxed)
+        && !nextflow()
+        && !is_groovy(name, &bytes)
+        && !is_groovy(path, &bytes)
+    {
         return Ok(Err("not a Groovy file"));
     }
     let id = file_id(&meta, &bytes);
