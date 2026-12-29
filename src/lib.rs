@@ -759,39 +759,35 @@ pub(crate) mod scaling {
         );
     }
 
-    fn linear(n: usize) {
-        std::hint::black_box((0..n as u64 * 1_000).fold(0u64, |a, b| a ^ b));
-    }
-
-    fn quadratic(n: usize) {
-        let n = n as u64 * 10;
-        std::hint::black_box((0..n * n).fold(0u64, |a, b| a ^ b));
+    /// The harness on work that is counted, not timed: `work(n)` nanoseconds for each call. It
+    /// takes the first measurement under the bound, so a single noisy one let real 16x work
+    /// pass, on macOS CI and on a busy Linux machine.
+    fn judge(work: fn(u64) -> u64, max: usize) {
+        let cost = |_: &fn(usize), n: usize, reps: usize| {
+            Duration::from_nanos(work(n as u64) * reps as u64)
+        };
+        let f: fn(usize) = |_| {};
+        scales_up_to("counted work", &f, 1, max, 4, 8, cost);
     }
 
     #[test]
     fn linear_work_passes() {
-        assert_scales("linear", linear, 1, 4, 8);
-        assert_scales_up_to("linear, capped", linear, 1, 8, 4, 8);
+        judge(|n| n * 1_000, usize::MAX);
+        judge(|n| n * 1_000, 8);
     }
 
     #[test]
     #[should_panic(expected = "over 8x")]
     fn quadratic_work_fails() {
-        // from a size far below the clock's resolution, however fast the machine
-        assert_scales("quadratic", quadratic, 1, 4, 8);
+        // from a size far below `MIN_COST`
+        judge(|n| n * n * 100, usize::MAX);
     }
 
     #[test]
     #[should_panic(expected = "over 8x")]
     fn quadratic_work_at_a_hard_limit_fails() {
-        // can't grow: the repeated calls still show 16x. Counted, not timed: the harness
-        // takes the first measurement under the bound, so a single noisy one (seen on macOS
-        // CI) let real 16x work pass. One unit per iteration of `quadratic`.
-        let work = |_: &fn(usize), n: usize, reps: usize| {
-            Duration::from_nanos((n as u64 * 10).pow(2) * reps as u64)
-        };
-        let f: fn(usize) = quadratic;
-        scales_up_to("quadratic, capped", &f, 8, 32, 4, 8, work);
+        // can't grow: the repeated calls still show 16x
+        judge(|n| n * n * 100, 32);
     }
 }
 
