@@ -174,7 +174,6 @@ pub(super) fn looks_at(kind: &str) -> bool {
     matches!(
         kind,
         ";" | "binary_expression"
-            | "method_invocation"
             | "catch_clause"
             | "class_body"
             | "class_declaration"
@@ -248,7 +247,6 @@ pub(super) fn node(
         "map_literal" => duplicate_map_key(src, n, v),
         "switch_block" => duplicate_case(src, n, v),
         "binary_expression" => comparison_with_self(src, tree, n, v),
-        "method_invocation" => equals_self(src, tree, n, v),
         _ => {}
     }
 }
@@ -1016,19 +1014,10 @@ fn comparison_with_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>)
     compared(src, tree, n, l, r, v);
 }
 
-/// ComparisonWithSelf for `x.equals(x)` and `x.compareTo(x)`.
-fn equals_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
-    let of = |n: Node<'_>, f| n.child_by_field_name(f).map(|x| x.byte_range());
-    let Some(f) = n
-        .child_by_field_name("function")
-        .filter(|f| f.kind() == "field_access")
-    else {
-        return;
-    };
-    if !of(f, "field").is_some_and(|r| matches!(&src[r], "equals" | "compareTo")) {
-        return;
-    }
-    if let Some(args) = n.child_by_field_name("arguments")
+/// ComparisonWithSelf for `n`, an `x.equals(...)` or `x.compareTo(...)`.
+pub(super) fn equals_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
+    if let Some(f) = n.child_by_field_name("function")
+        && let Some(args) = n.child_by_field_name("arguments")
         && args.named_child_count() == 1
         && n.child_by_field_name("closure").is_none()
         && let (Some(l), Some(r)) = (f.child_by_field_name("object"), args.named_child(0))

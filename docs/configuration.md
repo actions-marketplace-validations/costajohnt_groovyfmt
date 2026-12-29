@@ -54,7 +54,7 @@ Each file is governed by the nearest `.groovyfmt.toml` or `groovyfmt.toml` found
 
 ## npm-groovy-lint's configuration
 
-A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other config: groovyfmt reads that file, as if `--import-codenarc` had converted it. Its `rules`, severities, options and `extends` presets apply, the rulesets in `codenarcRulesets`, and the indentation. `LineLength` stays a lint rule: it doesn't make the formatter wrap lines.
+A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other config: groovyfmt reads that file, as if `--import-codenarc` had converted it. Its `rules`, severities (npm-groovy-lint's own where it names none), options and `extends` presets apply, the rulesets in `codenarcRulesets`, and the indentation. `LineLength` stays a lint rule: it doesn't make the formatter wrap lines.
 
 - A `.groovyfmt.toml` or `groovyfmt.toml` in the file's directory, or in any directory above it, always wins, even over a `.groovylintrc.json` that is nearer. An empty `.groovyfmt.toml` gives groovyfmt's defaults.
 - Without one, the nearest directory with a file that npm-groovy-lint would use counts. In one directory these names are tried in this order: `.groovylintrc.json`, `.groovylintrc.js`, `.groovylintrc.cjs`, `.groovylintrc.yml`, `.groovylintrc.yaml`, `.groovylintrc`, and `package.json` if it has a `groovylintConfig`.

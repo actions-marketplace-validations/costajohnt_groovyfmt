@@ -70,7 +70,17 @@ def main():
     ).stdout.strip()
     ngl_version = json.loads((ngl / "package.json").read_text())["version"]
 
-    by_class, typed = {}, {}
+    by_class, typed, priority = {}, {}, {}
+
+    def priority_of(cls):
+        # the class's own `priority`, or the one it inherits
+        texts = [p.read_text() for p in (cn / "src/main/groovy/org/codenarc/rule").rglob("*.groovy")]
+        src = next(t for t in texts if re.search(rf"\bclass\s+{cls}\b", t))
+        src = src[re.search(rf"\bclass\s+{cls}\b", src).start() :]
+        m = re.search(r"int\s+priority\s*=\s*(\d)", src)
+        if m:
+            return int(m.group(1))
+        return priority_of(re.match(r"class\s+\w+\s+extends\s+(\w+)", src).group(1))
 
     def add(cls):
         # the file declaring the class (some files declare several), and the rule's `name`
@@ -84,6 +94,9 @@ def main():
             # src/codenarc.rs finds a <rule class> by its class name
             sys.exit(f"{cls}: rule name {name} isn't the class name without Rule")
         # a rule that runs after CodeNarc's CONVERSION phase needs the compiled classpath
+        priority[name] = priority_of(simple)
+        if priority[name] not in (1, 2, 3):
+            sys.exit(f"{cls}: priority {priority[name]}")
         typed[name] = bool(re.search(r"compilerPhase\s*=\s*Phases\.(?!CONVERSION)", src))
 
     # every rule CodeNarc registers by name, and every rule in a bundled ruleset
@@ -132,10 +145,11 @@ def main():
     print(f'pub const CODENARC_VERSION: &str = "{version}";')
     print(f'pub const NPM_GROOVY_LINT_VERSION: &str = "{ngl_version}";')
     print()
-    print("/// Every CodeNarc rule by name, and whether CodeNarc compiles the code to run it.")
-    print("pub const RULES: &[(&str, bool)] = &[")
+    print("/// Every CodeNarc rule by name, whether CodeNarc compiles the code to run it, and its")
+    print("/// priority where a configuration sets none.")
+    print("pub const RULES: &[(&str, bool, u8)] = &[")
     for name in sorted(typed):
-        print(f'    ("{name}", {str(typed[name]).lower()}),')
+        print(f'    ("{name}", {str(typed[name]).lower()}, {priority[name]}),')
     print("];")
     print()
     print("/// CodeNarc's bundled rulesets: each rule in it and whether the ruleset enables it.")

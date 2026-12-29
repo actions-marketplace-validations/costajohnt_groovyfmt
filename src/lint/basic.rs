@@ -587,8 +587,12 @@ pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut 
                     "equals" => {
                         constant_equals(src, n, v);
                         case_converted(src, n, v);
+                        super::general::equals_self(src, tree, n, v);
                     }
-                    "compareTo" => constant_equals(src, n, v),
+                    "compareTo" => {
+                        constant_equals(src, n, v);
+                        super::general::equals_self(src, tree, n, v);
+                    }
                     "split" | "replaceAll" | "replaceFirst" => regex_pattern(src, n, v),
                     "format" => string_format(src, n, v),
                     "each" | "eachWithIndex" | "forEach" => {
