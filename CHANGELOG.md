@@ -27,6 +27,7 @@
 - 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
 - VoidMethodReturnsValue (on by default) reports a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile.
 - UnescapedDollar (on by default) reports a `$` in a double-quoted string with neither a name nor `{` after it, as in `"echo $(date)"`, which Groovy doesn't compile.
+- 28 more CodeNarc rules, on classes and their members, a few classes of the JDK, and collections: `MissingOverrideAnnotation`, `PublicInstanceField`, `PublicMethodsBeforeNonPublicMethods`, `AbstractClassWithoutAbstractMethod`, `AssignCollectionSort`, `NoJavaUtilDate`, `NoFloat`, `UseCollectMany` and others. All are off by default, and none has a fix. Three that groovyfmt left out until now are among them, so that a configuration carries over whole: `VolatileLongOrDoubleField`, `SystemRunFinalizersOnExit` and `NonFinalSubclassOfSensitiveInterface`.
 
 ### Changed
 

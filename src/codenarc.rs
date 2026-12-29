@@ -1324,7 +1324,7 @@ impl Import {
             })
             .collect();
         let names = |f: &dyn Fn(&str) -> bool| on().filter(|n| f(n)).map(String::from).collect();
-        let typed = names(&needs_types);
+        let typed = names(&|n| !ours(n) && needs_types(n));
         let missing =
             names(&|n| !ours(n) && !needs_types(n) && !formatter.iter().any(|(f, _)| *f == n));
         let (mut lint, mut left) = (String::new(), Vec::new());
