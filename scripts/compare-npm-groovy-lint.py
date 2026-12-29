@@ -122,6 +122,36 @@ def check_tree(root):
                 check_source(f'{b}/{f}', read(f'{b}/{f}'))
 
 
+def copy(a, b, like=None):
+    """The regular files of the tree at `a` as `b`, without its history and without links. With
+    `like`, only those that are in that tree too, for one that comes from the sandbox: what ran
+    there may have left anything."""
+    if not stat.S_ISDIR(os.lstat(a).st_mode):
+        raise Refused(f'{a} is not a directory')
+    shutil.rmtree(b, ignore_errors=True)
+    os.makedirs(b)
+    for d, ds, fs in os.walk(a):  # doesn't enter linked directories
+        sub = os.path.relpath(d, a)
+        if d == a and '.git' in ds:
+            ds.remove('.git')
+        for f in fs:
+            if not stat.S_ISREG(os.lstat(f'{d}/{f}').st_mode) or like and not is_file(like, sub, f):
+                continue
+            os.makedirs(f'{b}/{sub}', exist_ok=True)
+            with os.fdopen(os.open(f'{d}/{f}', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as r, open(f'{b}/{sub}/{f}', 'wb') as w:
+                shutil.copyfileobj(r, w)
+
+
+def is_file(root, sub, f):
+    """Whether root/sub/f is a regular file, and no part of the way there from `root` is a link."""
+    at = root
+    for part in os.path.normpath(f'{sub}/{f}').split(os.sep):
+        at = f'{at}/{part}'
+        if not os.path.lexists(at) or os.path.islink(at):
+            return False
+    return os.path.isfile(at)
+
+
 if __name__ != '__main__':
     raise SystemExit
 ap = argparse.ArgumentParser()
@@ -211,12 +241,6 @@ def sandboxed(cwd, command, result, source=None):
     if os.path.lexists(made) and stat.S_ISREG(os.lstat(made).st_mode):
         shutil.copyfile(made, result, follow_symlinks=False)
     return r
-
-
-def copy(a, b):
-    """The tree at `a` as `b`, without its history. Links stay links."""
-    shutil.rmtree(b, ignore_errors=True)
-    shutil.copytree(a, b, symlinks=True, ignore=lambda d, names: ['.git'] if d == a else [])
 
 
 def ngl_args(p):
@@ -566,7 +590,7 @@ def fix(p):
         t = time.monotonic()
         r = sandboxed(f'{run}/src/{p[2]}', [*ngl_args(p), '--noserver', '--fix', '--failon', 'none', '--output', run + '/fix.json'], out(p, 'fix'), a)
         line.append(f'{time.monotonic() - t:.1f} s, exit {r.returncode}')
-        copy(run + '/src', b)
+        copy(run + '/src', b, like=a)
     for a, b, args in ((f'{W}/repos/{name(p)}', 'gf1', ['--lint', '--fix']), (at('gf1'), 'gf2', ['--lint', '--fix']), (at('gf1'), 'gff', [])):
         copy(a, at(b))
         os.makedirs(at(b) + '/.git', exist_ok=True)  # the root of the project

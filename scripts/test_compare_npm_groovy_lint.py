@@ -27,6 +27,29 @@ class Checks(unittest.TestCase):
         with self.assertRaises(M['Refused']):
             f(*a)
 
+    def test_copy(self):
+        """From the sandbox come only regular files that went in, and nothing by way of a link."""
+        back, to, secret = self.root + '/../back', self.root + '/../to', self.write('../secret', 'secret')
+        os.makedirs(self.root + '/d/.git')
+        for f in 'a', 'd/b', 'd/c', 'd/.git/x':
+            self.write(f, 'old')
+        M['copy'](self.root, back)
+        os.remove(back + '/a')
+        os.symlink(secret, back + '/a')
+        os.rename(back + '/d', back + '/e')
+        os.symlink(back + '/e', back + '/d')
+        os.makedirs(back + '/f')
+        for f in 'new', 'f/b':
+            self.write('../back/' + f, 'x')
+        self.write('g', 'old')
+        self.write('../back/g', 'fixed')
+        os.mkfifo(back + '/pipe')
+        M['copy'](back, to, like=self.root)
+        self.assertEqual([(os.path.relpath(d, to), fs) for d, _, fs in os.walk(to)], [('.', ['g'])])
+        self.assertEqual(open(to + '/g').read(), 'fixed')
+        os.symlink(self.root, self.root + '/../link')
+        self.refused(M['copy'], self.root + '/../link', to)
+
     def test_asttest(self):
         for s in ('@ASTTest(value = { x() })', '@  ASTTest({ })', '@groovy.transform.ASTTest({ })', '@\\u0041STTest({ })',
                   '@AST\\uuu0054est({ })', '\\u0040 \\u0041\\u0053TTest({ })', 'import groovy.transform.ASTTest as Fine'):
