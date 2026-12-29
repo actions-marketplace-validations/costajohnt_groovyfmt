@@ -61,13 +61,18 @@ pub(super) fn dead_code(src: &str, tree: &Lazy, jump: Node, v: &mut Vec<Violatio
 
 /// ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock, AssertWithinFinallyBlock. A
 /// `throw` inside a `try` with a `catch`, within the `finally`, may be caught there, so it
-/// is left alone.
+/// is left alone. A `finally` in this one reports what is in it.
 pub(super) fn finally(tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
     };
     crate::preorder(body, |x| {
-        if x != body && matches!(x.kind(), "closure" | "lambda_expression" | "class_body") {
+        if x != body
+            && matches!(
+                x.kind(),
+                "closure" | "lambda_expression" | "class_body" | "finally_clause"
+            )
+        {
             return false;
         }
         match x.kind() {

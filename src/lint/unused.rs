@@ -37,7 +37,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnusedVariable",
         default: true,
-        description: "a local variable whose name never appears after its declaration in its block (not a script's top-level variable, `_`, `ignored`, Spock's `E e = thrown()`, an annotated one, or a `def (a, b)` tuple)",
+        description: "a local variable whose name never appears after its declaration in its block (not a script's top-level variable, `_`, `ignored`, Spock's `E e = thrown()`, an annotated one, a template's `modelTypes = { String title }`, or a `def (a, b)` tuple)",
         why: "A variable nothing reads is dead code, or the sign of a typo: the code meant to use it and uses something else.",
         bad: "def total(items) {\n    def count = items.size()\n    items.sum()\n}",
         good: "def total(items) {\n    items.sum()\n}",
@@ -80,6 +80,7 @@ pub(super) const KINDS: &[&str] = &[
     "block",
     "closure",
     "switch_block",
+    "switch_case",
     "lambda_expression",
 ];
 
@@ -145,6 +146,14 @@ pub(super) fn index(
             continue;
         }
         let k = n.kind();
+        // the grammar's `$name` is ASCII only: `$gr` in `"$grün"`
+        let rest = &src[n.end_byte()..];
+        let t = if k != "string_fragment" && rest.starts_with(|c: char| !c.is_ascii()) {
+            let more = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+            &src[n.start_byte()..n.end_byte() + more.unwrap_or(rest.len())]
+        } else {
+            t
+        };
         if k == "identifier" || k == "type_identifier" {
             // the whole name, which can hold `$` (`$foo`, `a$b`)
             if might(t)
@@ -152,7 +161,7 @@ pub(super) fn index(
             {
                 ps.push(Place {
                     at: n.start_byte(),
-                    local: !is_member_or_key(src, n.start_byte(), n.end_byte()),
+                    local: !is_member_or_key(src, n.start_byte(), n.start_byte() + t.len()),
                 });
             }
             if !t.contains('$') {
@@ -386,6 +395,8 @@ pub(super) fn check(
     // the one returned. Not for Spock's feature (`def "adds"()`) and fixture methods, whose
     // value nothing reads.
     let mut returned = HashSet::new();
+    // the declarations of templates' models, and the labels of `case`s
+    let (mut modelled, mut labels) = (HashSet::new(), Vec::new());
     for n in nodes.iter().copied() {
         while scopes.last().is_some_and(|&end| end <= n.start_byte()) {
             scopes.pop();
@@ -420,7 +431,17 @@ pub(super) fn check(
                 // `None` at a script's top level
                 scope_of.insert(n.id(), scopes.last().copied());
             }
-            "block" | "closure" | "switch_block" | "lambda_expression" => scopes.push(n.end_byte()),
+            "block" | "closure" | "switch_block" | "lambda_expression" => {
+                scopes.push(n.end_byte());
+                if n.kind() == "closure" {
+                    modelled.extend(model(src, tree, n));
+                }
+            }
+            "switch_case" => {
+                let mut c = n.walk();
+                let colon = n.children(&mut c).find(|k| k.kind() == ":");
+                labels.extend(colon.map(|k| n.start_byte()..k.end_byte()));
+            }
             _ => {}
         }
     }
@@ -428,7 +449,7 @@ pub(super) fn check(
     // something reads it by reflection or a transform rewrites it
     decls.retain(|d| {
         (if d.kind() == "local_variable_declaration" {
-            scope_of.get(&d.id()).is_some_and(Option::is_some)
+            scope_of.get(&d.id()).is_some_and(Option::is_some) && !modelled.contains(&d.id())
         } else {
             has_modifier(*d, "private")
         }) && annotations(src, *d)
@@ -439,6 +460,11 @@ pub(super) fn check(
         return;
     }
     let idx = index(src, leaves, wanted(src, &decls));
+    // the `name` of `case 1, name:` is no key, as that of `f(1, name: 2)` is
+    let read = |p: &Place| {
+        let before = labels.partition_point(|l| l.start <= p.at);
+        p.local || before > 0 && p.at < labels[before - 1].end
+    };
     let all = 0..src.len();
     // only private members need it, so only worked out for a file that has one
     let prefixes = std::cell::OnceCell::new();
@@ -522,7 +548,9 @@ pub(super) fn check(
             }
             _ => {
                 if let Some(&Some(end)) = scope_of.get(&d.id()) {
-                    local(src, &idx, d, end, returned.contains(&d.id()), options, v)
+                    let is_read =
+                        |name: &str, after| within(&idx, name, after..end).iter().any(read);
+                    local(src, is_read, d, returned.contains(&d.id()), options, v)
                 }
             }
         }
@@ -604,7 +632,7 @@ pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'
 
 /// UnusedVariable: a local whose name never appears after its declaration, its own value
 /// included, in its scope (the enclosing
-/// block, closure or switch, which ends at `end`). `_`, `ignore` and `ignored` are exempt, as
+/// block, closure or switch): `is_read` says whether it does after an offset. `_`, `ignore` and `ignored` are exempt, as
 /// is Spock's `E e = thrown()`; so are tuple declarations
 /// (`def (a, b) = f()`), where an unused part is usually deliberate, and a script's
 /// top-level variables, which snippets and `evaluate`d scripts leave for the reader.
@@ -613,9 +641,8 @@ pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'
 /// would change what is returned.
 fn local(
     src: &str,
-    idx: &HashMap<String, Vec<Place>>,
+    is_read: impl Fn(&str, usize) -> bool,
     d: Node,
-    end: usize,
     returned: bool,
     options: &Options,
     v: &mut Vec<Violation>,
@@ -639,7 +666,7 @@ fn local(
             .parent()
             .and_then(|p| p.child_by_field_name("value"))
             .map_or(n.end_byte(), |v| v.end_byte());
-        if !within(idx, name, after..end).iter().any(|p| p.local)
+        if !is_read(name, after)
             && !spock_thrown(src, n)
             && !options.names("UnusedVariable", "ignoreVariableNames", name)
         {
@@ -653,6 +680,37 @@ fn local(
             ));
         }
     }
+}
+
+/// The declarations of a template's model, `modelTypes = { String title }`, by id: of a closure
+/// that is assigned to that name or passed on, and holds only declarations without a value.
+/// The template engine reads their names and types, and the template is written elsewhere.
+fn model(src: &str, tree: &Lazy, closure: Node) -> Vec<usize> {
+    let mut c = closure.walk();
+    let mut all = Vec::new();
+    for s in closure.named_children(&mut c).filter(|s| !s.is_extra()) {
+        let mut c = s.walk();
+        if s.kind() != "local_variable_declaration"
+            || s.child_by_field_name("value").is_some()
+            || s.named_children(&mut c)
+                .any(|d| d.child_by_field_name("value").is_some())
+        {
+            return Vec::new();
+        }
+        all.push(s.id());
+    }
+    let is_model = !all.is_empty()
+        && tree.parent(closure).is_some_and(|p| match p.kind() {
+            "argument_list" | "method_invocation" | "command_chain" | "named_argument" => true,
+            "assignment_expression" => p
+                .child_by_field_name("left")
+                .is_some_and(|l| text(l, src) == "modelTypes"),
+            "variable_declarator" => p
+                .child_by_field_name("name")
+                .is_some_and(|l| text(l, src) == "modelTypes"),
+            _ => false,
+        });
+    if is_model { all } else { Vec::new() }
 }
 
 /// The id of the last statement of a body, comments aside.
@@ -767,6 +825,90 @@ mod tests {
         // used after it
         let src = "def f() {\n  def a = env.a\n  a++\n  for (def i = i; i < 3; i++) { }\n  def b = b; g(b)\n}\n";
         assert_eq!(rules(src, "UnusedVariable"), vec![] as Vec<usize>);
+    }
+
+    /// The grammar's `$name` ends at the first letter that isn't ASCII.
+    #[test]
+    fn names_with_other_letters_in_a_string() {
+        for text in [
+            "\"$grün\"",
+            "\"\"\"a $grün.b\"\"\"",
+            "/$grün/",
+            "\"a$grün-$b\"",
+        ] {
+            let src = format!("def f() {{\n  def grün = 1\n  g({text})\n  g()\n}}\n");
+            assert_eq!(
+                rules(&src, "UnusedVariable"),
+                vec![] as Vec<usize>,
+                "{text}"
+            );
+        }
+        let src = "class A {\n  private int grün = 1\n  private getStraße() { 1 }\n  def f() { \"$this.grün $straße\" }\n}\n";
+        assert_eq!(rules(src, "UnusedPrivateField"), vec![] as Vec<usize>);
+        assert_eq!(rules(src, "UnusedPrivateMethod"), vec![] as Vec<usize>);
+        let src = "String f(String prénom, int âge) {\n  \"$prénom $âge\"\n}\n";
+        assert_eq!(rules(src, "UnusedMethodParameter"), vec![] as Vec<usize>);
+        // another name, of which that is the start or the end
+        for text in ["\"$grünes\"", "\"$gr-ün\"", "\"$gr ün\"", "\"$agrün\""] {
+            let src = format!("def f() {{\n  def grün = 1\n  g({text})\n  g()\n}}\n");
+            assert_eq!(rules(&src, "UnusedVariable"), vec![2], "{text}");
+        }
+        let src = "def f() {\n  def gr = 1\n  g(\"$grün\")\n  g()\n}\n";
+        assert_eq!(rules(src, "UnusedVariable"), vec![2]);
+    }
+
+    /// Of a template's model the engine reads the names and types.
+    #[test]
+    fn a_model_of_a_template() {
+        for (open, close) in [
+            ("modelTypes = {", "}"),
+            ("def modelTypes = {", "}"),
+            ("template.make {", "}"),
+            ("template {", "}"),
+            ("make(1, {", "})"),
+            ("make(types: {", "})"),
+        ] {
+            let src = format!("{open}\n  String title\n  // b\n  List<String> a, b\n{close}\n");
+            assert_eq!(
+                rules(&src, "UnusedVariable"),
+                vec![] as Vec<usize>,
+                "{open}"
+            );
+            // with anything else in it, it is a closure like any other
+            for other in ["String b = 'c'", "f()", "b = 1"] {
+                let src = format!("{open}\n  String title\n  {other}\n{close}\n");
+                assert!(rules(&src, "UnusedVariable").contains(&2), "{open} {other}");
+            }
+        }
+        for open in [
+            "def c = {",
+            "c = {",
+            "modelTypes.a = {",
+            "def f() {",
+            "if (a) {",
+        ] {
+            let src = format!("{open}\n  String title\n}}\n");
+            assert_eq!(rules(&src, "UnusedVariable"), vec![2], "{open}");
+        }
+    }
+
+    /// `case 1, name:` reads the variable, where `f(1, name: 2)` has a key.
+    #[test]
+    fn a_case_of_several_values_is_a_use() {
+        let of = |case: &str| {
+            let src = format!(
+                "def f(y) {{\n  def name = 2\n  def x = switch (y) {{\n    {case}\n    default: yield 3\n  }}\n  x\n}}\n"
+            );
+            rules(&src, "UnusedVariable")
+        };
+        for case in [
+            "case 1, name: yield 2",
+            "case 1, 2,\n name : yield 2",
+            "case name, 1: yield 2",
+        ] {
+            assert_eq!(of(case), vec![] as Vec<usize>, "{case}");
+        }
+        assert_eq!(of("case 1, 2: yield g(1, name: 2)"), vec![2]);
     }
 
     #[test]
