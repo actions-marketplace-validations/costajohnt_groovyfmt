@@ -735,9 +735,7 @@ fn call(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>) 
             let plain = !has_interpolation(x);
             if plain {
                 v.push(Violation {
-                    fix: (!cx.has_comment(x.end_byte()..n.end_byte()))
-                        .then(|| delete(x.end_byte()..n.end_byte()))
-                        .and_then(|e| in_place(cx, n, e)),
+                    fix: without_call(cx, x, n),
                     ..at(n, "UnnecessaryToString", "This is a String already".into())
                 });
             }
@@ -1253,6 +1251,15 @@ fn is_to_string(cx: &Cx, x: Node) -> bool {
         && arguments(x).is_empty()
 }
 
+/// The fix that leaves `on` of the call `n`, `on.toString()`.
+fn without_call(cx: &Cx, on: Node, n: Node) -> Option<Edit> {
+    let call = on.end_byte()..n.end_byte();
+    if cx.has_comment(call.clone()) {
+        return None;
+    }
+    in_place(cx, n, delete(call))
+}
+
 /// UnnecessaryToString on the value of a String variable or field.
 fn string_from_call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let Some(t) = n
@@ -1275,10 +1282,18 @@ fn string_from_call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     );
     for x in values.into_iter().filter(|x| is_to_string(cx, *x)) {
         // `'a'.toString()` is reported as a call
-        let on = called(cx.src, x).and_then(|(on, _)| on);
-        if on.is_some_and(|on| on.kind() != "string_literal" || has_interpolation(on)) {
-            v.push(at(x, "UnnecessaryToString", TO_STRING.into()));
+        let Some(on) = called(cx.src, x).and_then(|(on, _)| on) else {
+            continue;
+        };
+        let string = on.kind() == "string_literal";
+        if string && !has_interpolation(on) {
+            continue;
         }
+        v.push(Violation {
+            // a string is never null, as another value may be: `null.toString()` is "null"
+            fix: string.then(|| without_call(cx, on, x)).flatten(),
+            ..at(x, "UnnecessaryToString", TO_STRING.into())
+        });
     }
 }
 
@@ -2005,7 +2020,17 @@ mod tests {
     #[test]
     fn to_string() {
         let rule = "UnnecessaryToString";
-        fixes(rule, &[("x = 'a'.toString().b\n", "x = 'a'.b\n")]);
+        fixes(
+            rule,
+            &[
+                ("x = 'a'.toString().b\n", "x = 'a'.b\n"),
+                ("String a = \"$b\".toString()\n", "String a = \"$b\"\n"),
+                (
+                    "class A { private String a = \"x${b.c()}\".toString(), d }\n",
+                    "class A { private String a = \"x${b.c()}\", d }\n",
+                ),
+            ],
+        );
         reports_only(
             rule,
             &[
@@ -2013,7 +2038,7 @@ mod tests {
                 "class A { String a = b.toString() }\n",
                 "x = 'a' + b.toString()\n",
                 "x = \"a${b.toString()}\"\n",
-                "String a = \"$b\".toString()\n",
+                "String a = \"$b\"/* why */.toString()\n",
             ],
         );
         silent(
