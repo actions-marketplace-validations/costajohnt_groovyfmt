@@ -23,6 +23,7 @@
 - 22 more CodeNarc rules, on what Groovy has its own syntax for: `ExplicitCallToEqualsMethod`, `ExplicitCallToPlusMethod` and 13 others on methods behind an operator, and `ExplicitArrayListInstantiation` and 6 others on collections. All are off by default. `--fix` fixes 14 of them where the operator or literal does the same.
 - 8 more CodeNarc rules, on what a project may not want in its code: `Println`, `SystemOutPrint`, `SystemErrPrint`, `Instanceof`, `StatelessClass`, `CloseWithoutCloseable`, `JUnitTestMethodWithoutAssert` and `JUnitPublicNonTestMethod`. All are off by default.
 - An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
+- 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
 
 ### Changed
 

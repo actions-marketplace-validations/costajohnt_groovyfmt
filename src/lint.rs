@@ -119,6 +119,7 @@ const PARTS: &[&[Rule]] = &[
     simplify::RULES,
     explicit::RULES,
     avoided::RULES,
+    style::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -191,6 +192,7 @@ mod shorter;
 mod simplify;
 mod sizes;
 mod spock;
+mod style;
 mod suppress;
 mod themes;
 mod unnecessary;

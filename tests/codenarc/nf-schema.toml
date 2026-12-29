@@ -286,8 +286,21 @@ Println = false
 StatelessClass = false
 SystemErrPrint = false
 SystemOutPrint = false
+CouldBeSwitchStatement = false
+FactoryMethodName = false
+GetterMethodCouldBeProperty = false
+ImplementationAsType = false
+ImplicitClosureParameter = false
+JUnitPublicProperty = false
+JavaIoPackageAccess = true
+NestedForLoop = false
+NoDouble = false
+ParameterReassignment = false
+PrivateFieldCouldBeFinal = false
+StaticFieldsBeforeInstanceFields = false
+StaticMethodsBeforeInstanceMethods = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (5):
-#   JavaIoPackageAccess, NonFinalSubclassOfSensitiveInterface, SwallowThreadDeath,
-#   SystemRunFinalizersOnExit, VolatileLongOrDoubleField
+# Enabled in the source, no groovyfmt equivalent yet (4):
+#   NonFinalSubclassOfSensitiveInterface, SwallowThreadDeath, SystemRunFinalizersOnExit,
+#   VolatileLongOrDoubleField

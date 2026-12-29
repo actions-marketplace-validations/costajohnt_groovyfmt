@@ -289,19 +289,30 @@ Println = false
 StatelessClass = true
 SystemErrPrint = false
 SystemOutPrint = false
+CouldBeSwitchStatement = true
+FactoryMethodName = false
+GetterMethodCouldBeProperty = false
+ImplementationAsType = false
+ImplicitClosureParameter = false
+JUnitPublicProperty = false
+JavaIoPackageAccess = false
+NestedForLoop = false
+NoDouble = true
+ParameterReassignment = true
+PrivateFieldCouldBeFinal = false
+StaticFieldsBeforeInstanceFields = true
+StaticMethodsBeforeInstanceMethods = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (29):
-#   AssignCollectionSort, AssignCollectionUnique, CouldBeSwitchStatement,
-#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
-#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
-#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
-#   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
-#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, NoDouble, NoFloat,
-#   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
+# Enabled in the source, no groovyfmt equivalent yet (24):
+#   AssignCollectionSort, AssignCollectionUnique, JavadocConsecutiveEmptyLines,
+#   JavadocEmptyAuthorTag, JavadocEmptyExceptionTag, JavadocEmptyFirstLine,
+#   JavadocEmptyLastLine, JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag,
+#   JavadocEmptySinceTag, JavadocEmptyThrowsTag, JavadocEmptyVersionTag,
+#   JavadocMissingExceptionDescription, JavadocMissingParamDescription,
+#   JavadocMissingThrowsDescription, NoFloat, NoJavaUtilDate, OneTopLevelClass,
 #   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
-#   SpaceBeforeCommentDelimiter, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, UseCollectMany, UseCollectNested
+#   SpaceBeforeCommentDelimiter, UseCollectMany, UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
