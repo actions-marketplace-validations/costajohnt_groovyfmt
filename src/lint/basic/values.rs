@@ -597,9 +597,7 @@ pub(super) fn modified_while_iterating<'a>(
         ) && d
             .children_by_field_name("name", &mut d.walk())
             .any(|x| text(x, src) == name);
-        if declares
-            || (d != body && kind == "closure" && !s.closure_ok)
-        {
+        if declares || (d != body && kind == "closure" && !s.closure_ok) {
             // a variable of the same name shadows the collection; a closure that may run
             // later changes nothing during this walk
             if kind != "closure" {

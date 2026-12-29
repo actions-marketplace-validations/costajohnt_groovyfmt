@@ -1128,6 +1128,14 @@ mod tests {
             ),
             vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14]
         );
+        // the first of them without a value; `foo x, y` is a call
+        assert_eq!(
+            rules(
+                "def f() {\n  double a,\n    b\n  Foo c,\n    d = 1\n  foo e, h\n  int i, j\n  use(j)\n}\n",
+                "UnusedVariable"
+            ),
+            vec![2, 3, 4, 5, 7]
+        );
         assert_eq!(
             rules(
                 "def f() {\n  int a = 1, b = a\n  use(b)\n}\ndef g() {\n  h()\n  int c = 1, d = 2\n}\n",

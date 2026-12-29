@@ -517,13 +517,6 @@ fn role(n: Node, up: &[Above], src: &str) -> Role {
         | ("update_expression" | "unary_update_expression", "operand") => Role::Assigned,
         (_, "field" | "property" | "method" | "key" | "label") => Role::Other,
         _ if n.kind() != "identifier" => Role::Other,
-        // the grammar reads `String a, deployApp` as a call
-        ("command_chain", "argument")
-            if p.child_by_field_name("receiver")
-                .is_some_and(|r| names_type(r, src)) =>
-        {
-            local(n.end_byte())
-        }
         // and a command of names alone, `a b c d`, as one statement for each
         ("expression_statement", _) => match bare_before {
             // `a(b).c(d)`: a method of the call's result
@@ -576,18 +569,6 @@ fn bare<'a>(before: Node<'a>, s: Node) -> Option<Node<'a>> {
 
 fn capitalized(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
-}
-
-/// Whether `n` reads as the name of a type: `String`, `java.util.List` or `int`.
-fn names_type(n: Node, src: &str) -> bool {
-    let last = n.child_by_field_name("field").unwrap_or(n);
-    let t = text(last, src);
-    matches!(n.kind(), "identifier" | "field_access")
-        && (capitalized(t)
-            || matches!(
-                t,
-                "boolean" | "byte" | "char" | "double" | "float" | "int" | "long" | "short"
-            ))
 }
 
 /// Whether `n` starts a class's full name, as `jenkins` does in `jenkins.model.Jenkins`.
