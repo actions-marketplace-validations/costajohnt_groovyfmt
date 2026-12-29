@@ -38,6 +38,7 @@
 - UnusedVariable reports a variable whose name is only in its own value: `def x = env.x`. Until now that counted as a use.
 - UnusedVariable doesn't take the name of a property, a method of something else or a key for the variable: `a.x`, `a.x()`, `[x: 1]`, `f(x: 1)`.
 - A rule that a `.groovylintrc.json` turns on without a severity has the severity npm-groovy-lint shows for it, so `UnusedImport` is an info there. It was a warning. The exit status changes only with a `--fail-on` or `fail_on` above `info`.
+- `groovyfmt-ignore-end A` ends only the rule A. After `groovyfmt-ignore-start A, B` it ended both. A bare `groovyfmt-ignore-end` still ends all.
 
 ### Fixed
 
@@ -53,14 +54,15 @@
 - A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
   A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
 - CodeNarc's suppressions cover what they do there in more cases. `codenarc-enable A` after `codenarc-disable A, B` leaves B off, and A is on again from that line. The directives count anywhere in a comment (`// NOPMD codenarc-disable-line A`). `@SuppressWarnings` on the only class of a file, or on its package, covers the whole file, and on an enum constant that constant.
-- `groovyfmt-ignore` covers its own line when the code comes after it, `/* groovyfmt-ignore UnusedImport */ import a.B`, and a comment of several lines covers the line after its end. It covered the line after its first. `groovyfmt-ignore: UnusedImport`, with a colon, counts too.
+- `groovyfmt-ignore` covers its own line when the code comes after it, `/* groovyfmt-ignore UnusedImport */ import a.B`, and a comment of several lines covers the line after its end. It covered the line after its first. `groovyfmt-ignore: UnusedImport`, with a colon, counts too. Alone on the first line of a file with a byte order mark it covers the next line; it covered its own.
+- JenkinsEnvironmentEntry, on by default, no longer reports a value with a comment before it in parentheses, `A = (/* c */ 'a')`. Other rules read such a value too.
 - Default rules no longer report these:
   - UnusedVariable, UnusedPrivateField and UnusedPrivateMethod: a name with a letter outside of ASCII that is only used in a string, `"$grün"`. The same for UnusedMethodParameter.
   - UnusedVariable: the types of a template's model, `modelTypes = { String title }`, and of any closure passed to a call that holds nothing but declarations without a value.
   - UnusedVariable: a variable that is only used in a `case` with several values, `case 1, name:`.
   - ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock and AssertWithinFinallyBlock reported a statement in nested `finally` blocks once for each of them. It is one report now.
 - Code nested over 2,000 levels deep in a Spock `expect:` or `then:` block no longer overflows the stack, which ended the whole run. Five other checks that followed nested code in the same way have been changed too.
-- Lint takes time in proportion to a file's length for three things where 4 times the code took up to 16 times as long: a class with many private methods named as operators (4,000 `private A minus(...)` took 20 s), deeply nested classes with private members, and nested `finally` blocks.
+- Lint takes time in proportion to a file's length for four things where 4 times the code took up to 16 times as long: a class with many private methods named as operators (4,000 `private A minus(...)` took 20 s), deeply nested classes with private members, nested `finally` blocks, and nested closures in a Spock `expect:` or `then:` block.
 - A line that starts with `+` or `-` now stands on its own, as in Groovy, so formatting moves it left: a row `-5 || 0` of a Spock table lines up with the others, and so does `++x`. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before ([#399](https://github.com/costajohnt/groovyfmt/issues/399)).
 - A command call whose argument starts with a name reads as one statement: `println x`, `delete fileTree(dir) { ... }`, `foo a + b`. It read as two, or with a closure as a method `fileTree` whose type is `delete`. `String x` with no value is a declaration, `f { }.g()` calls `g` on what `f` returns, and a `/* */` at the start of a line no longer joins its statement to the one before. In 24,072 files of seven open source projects, 1,898 read differently.
   - Lint rules see these as they are. UnusedVariable also reports an unused `String x`, and UnnecessarySetter `setB c`. UnusedMethodParameter, MethodSize and ImplicitReturnStatement no longer take a call for a method, and GradleRemovedApi no longer reports a bare read of a report's `destination`.

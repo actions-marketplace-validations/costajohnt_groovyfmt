@@ -248,11 +248,17 @@ pub(super) fn statements<'a>(body: Node<'a>, src: &Source) -> Vec<Node<'a>> {
 /// Without wrapping parentheses.
 pub(super) fn unparen(mut n: Node) -> Node {
     while n.kind() == "parenthesized_expression"
-        && let Some(c) = n.named_child(0)
+        && let Some(c) = in_parens(n)
     {
         n = c;
     }
     n
+}
+
+/// What the parentheses `n` are around, which a comment can come before.
+pub(super) fn in_parens(n: Node) -> Option<Node> {
+    let mut c = n.walk();
+    n.named_children(&mut c).find(|x| !is_comment(*x))
 }
 
 pub(crate) fn is_comment(n: Node) -> bool {

@@ -156,14 +156,36 @@ pub(super) fn index(
             continue;
         }
         let k = n.kind();
-        // the grammar's `$name` is ASCII only: `$gr` in `"$grün"`
+        // the grammar's `$name` is ASCII only: `$gr` in `"$grün"`. Groovy goes on with letters and
+        // not with `²` or `½`, which Rust counts as numbers like the digits of other scripts: in
+        // `"$grün²"` it reads `grün`. So the name counts up to the first of those too.
         let rest = &src[n.end_byte()..];
-        let t = if k != "string_fragment" && rest.starts_with(|c: char| !c.is_ascii()) {
-            let more = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
-            &src[n.start_byte()..n.end_byte() + more.unwrap_or(rest.len())]
-        } else {
-            t
-        };
+        if k != "string_fragment"
+            && n.child_count() == 0
+            && rest.starts_with(|c: char| !c.is_ascii())
+        {
+            let start = t
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(0, |i| i + 1);
+            let end = |more: fn(char) -> bool| {
+                n.end_byte() + rest.find(|c| !more(c)).unwrap_or(rest.len())
+            };
+            let from = n.start_byte() + start;
+            let letters = end(|c| c.is_alphabetic() || c.is_ascii_digit() || c == '_');
+            let all = end(|c| c.is_alphanumeric() || c == '_');
+            for to in [letters, all] {
+                if to > n.end_byte()
+                    && might(&src[from..to])
+                    && let Some(ps) = idx.get_mut(&src[from..to])
+                    && ps.last().is_none_or(|p| p.at != from)
+                {
+                    ps.push(Place {
+                        at: from,
+                        local: t.contains('$') || !is_member_or_key(src, from, to),
+                    });
+                }
+            }
+        }
         if k == "identifier" || k == "type_identifier" {
             // the whole name, which can hold `$` (`$foo`, `a$b`)
             if might(t)
@@ -884,8 +906,43 @@ mod tests {
             let src = format!("def f() {{\n  def grün = 1\n  g({text})\n  g()\n}}\n");
             assert_eq!(rules(&src, "UnusedVariable"), vec![2], "{text}");
         }
-        let src = "def f() {\n  def gr = 1\n  g(\"$grün\")\n  g()\n}\n";
-        assert_eq!(rules(src, "UnusedVariable"), vec![2]);
+    }
+
+    /// A name in a string ends before `²` and the like, as Groovy 2.4 to 5 read it.
+    #[test]
+    fn names_before_a_superscript_in_a_string() {
+        for (name, text) in [
+            ("m", "\"$m²\""),
+            ("m", "\"${w}$m³ $w\""),
+            ("m", "/$m½/"),
+            ("m", "\"\"\"$m① a\"\"\""),
+            ("m", "\"$m₂\""),
+            ("m_1", "\"$m_1²\""),
+            ("grün", "\"$grün²\""),
+            ("grün", "\"$grün.b²\""),
+            ("grün1", "\"$grün1²\""),
+            // digits of other scripts are part of it
+            ("m٣", "\"$m٣\""),
+            // from Groovy 3 on it reads `mµs` here, 2.4 `m`
+            ("m", "\"$mµs\""),
+            ("mµs", "\"$mµs\""),
+        ] {
+            let src = format!("def f() {{\n  def {name} = 1\n  g({text})\n  g()\n}}\n");
+            assert_eq!(
+                rules(&src, "UnusedVariable"),
+                vec![] as Vec<usize>,
+                "{name} {text}"
+            );
+        }
+        let src = "class A {\n  private static final int TEN = 10\n  private int getSide() { 1 }\n  def f() { \"$TEN½ $side² $this.side²\" }\n}\n";
+        assert_eq!(rules(src, "UnusedPrivateField"), vec![] as Vec<usize>);
+        assert_eq!(rules(src, "UnusedPrivateMethod"), vec![] as Vec<usize>);
+        let src = "def area(int side) { \"$side²\" }\n";
+        assert_eq!(rules(src, "UnusedMethodParameter"), vec![] as Vec<usize>);
+        for text in ["\"$mm²\"", "\"m²\"", "\"$a.b² m²\""] {
+            let src = format!("def f() {{\n  def ab = 1\n  g({text})\n  g()\n}}\n");
+            assert_eq!(rules(&src, "UnusedVariable"), vec![2], "{text}");
+        }
     }
 
     /// Of a template's model the engine reads the names and types.

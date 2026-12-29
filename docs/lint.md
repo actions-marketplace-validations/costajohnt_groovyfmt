@@ -1094,7 +1094,7 @@ A comment can turn rules off for part of a file. Without a rule list it covers e
 | Comment | Covers |
 |---|---|
 | `// groovyfmt-ignore [Rule, ...]` | its own line when there is code on it, before or after the comment; the line after the comment when there is none |
-| `// groovyfmt-ignore-start [Rule, ...]` ... `// groovyfmt-ignore-end` | every line from the start comment to the end comment (or to the end of the file) |
+| `// groovyfmt-ignore-start [Rule, ...]` ... `// groovyfmt-ignore-end` | every line from the start comment to the end comment (or to the end of the file). `groovyfmt-ignore-end A` ends only the rule A, a bare one ends them all |
 
 CodeNarc's own forms work unchanged, so a project moving from CodeNarc keeps its suppressions:
 
