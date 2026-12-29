@@ -272,6 +272,8 @@ pub(super) struct Facts<'t> {
     chains: RefCell<HashSet<usize>>,
     /// The names that static imports and assignments give a value.
     set: OnceCell<HashSet<String>>,
+    /// The classes the file declares with a parent that isn't an exception by its name.
+    other_parents: OnceCell<HashSet<&'t str>>,
     /// The packages of the file's imports.
     packages: OnceCell<HashSet<String>>,
 }
@@ -450,21 +452,22 @@ impl<'t> Facts<'t> {
 
     /// Whether the file declares a class `name` that isn't an exception by its parent's name.
     fn other_parent(&self, cx: &Cx<'t, '_>, name: &str) -> bool {
-        self.classes(cx).contains(name)
-            && cx
-                .all()
-                .filter(|n| super::themes::is_type(n.kind()) && name_of(cx.src, *n) == name)
-                .any(|n| {
-                    let parents = named_types(cx.src, n, "superclass");
-                    let known = |p: &String| {
-                        ["Exception", "Error", "Throwable"]
-                            .iter()
-                            .any(|e| p.ends_with(e))
-                    };
-                    !parents.iter().all(known)
-                        || (parents.is_empty()
-                            && !named_types(cx.src, n, "super_interfaces").is_empty())
-                })
+        let all = self.other_parents.get_or_init(|| {
+            let types = cx.all().filter(|n| super::themes::is_type(n.kind()));
+            let other = types.filter(|n| {
+                let parents = named_types(cx.src, *n, "superclass");
+                let known = |p: &String| {
+                    ["Exception", "Error", "Throwable"]
+                        .iter()
+                        .any(|e| p.ends_with(e))
+                };
+                !parents.iter().all(known)
+                    || (parents.is_empty()
+                        && !named_types(cx.src, *n, "super_interfaces").is_empty())
+            });
+            other.map(|n| name_of(cx.src, n)).collect()
+        });
+        all.contains(name)
     }
 
     /// The packages the file imports a class from.
@@ -2353,6 +2356,15 @@ mod tests {
             };
             crate::scaling::assert_scales_up_to(what, run, 250, 8_000, 4, 8);
         }
+        // the file's own exception, whose parent is asked for at each getter
+        let run = |n: usize| {
+            let calls = "  e.getMessage()\n".repeat(n);
+            let src = format!(
+                "class ParseError extends IOException {{ }}\ndef f(ParseError e) {{\n{calls}}}\n"
+            );
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("own exceptions", run, 250, 8_000, 4, 8);
     }
 
     // each of these gave another value, or did not compile, on one of Groovy 2.4, 3, 4 and 5
