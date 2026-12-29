@@ -10,7 +10,7 @@ mod exceptions;
 mod numbers;
 mod values;
 
-use super::ast::{Lazy, is_method};
+use super::ast::{Lazy, is_method, types_around};
 use super::{Rule, Violation, at, is_empty_block, quoted};
 use crate::text;
 use conditions::{
@@ -442,6 +442,13 @@ pub(super) const KINDS: &[&str] = &[
     "argument_list",
     "list_literal",
     "map_literal",
+    // with some of the above, `ast::TYPES`
+    "interface_declaration",
+    "trait_declaration",
+    "enum_declaration",
+    "record_declaration",
+    "annotation_type_declaration",
+    "enum_constant",
 ];
 
 /// Ids of the fields read on every binary expression and call. By name, each lookup
@@ -472,6 +479,7 @@ pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut 
     // the ifs of else-if chains already walked from their head (nodes come in preorder)
     let mut chained = HashSet::new();
     let mut concurrent = None;
+    let around = std::cell::LazyCell::new(|| types_around(nodes));
     for &n in nodes {
         match n.kind() {
             "return_statement" | "break_statement" | "continue_statement" => {
@@ -606,7 +614,7 @@ pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut 
                 method(src, tree, n, v);
                 random_returned(src, n, v);
             }
-            "constructor_declaration" if is_method(src, n) => method(src, tree, n, v),
+            "constructor_declaration" if is_method(src, n, &around) => method(src, tree, n, v),
             "catch_clause" => exception_not_thrown(src, tree, n, v),
             _ => {}
         }

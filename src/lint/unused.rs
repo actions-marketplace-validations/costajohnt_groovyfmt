@@ -7,10 +7,11 @@
 //! Every occurrence is indexed once, so the rules stay linear in the file's size: a local's
 //! uses are found by binary search over the positions of its name.
 
-use super::ast::{Lazy, annotations, has_modifier, is_method};
+use super::ast::{Lazy, annotations, has_modifier, is_method, types_around};
 use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{Rule, Violation, at, quoted, words};
 use crate::text;
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -82,6 +83,15 @@ pub(super) const KINDS: &[&str] = &[
     "switch_block",
     "switch_case",
     "lambda_expression",
+    // `ast::TYPES`
+    "class_declaration",
+    "interface_declaration",
+    "trait_declaration",
+    "enum_declaration",
+    "record_declaration",
+    "annotation_type_declaration",
+    "object_creation_expression",
+    "enum_constant",
 ];
 
 /// The kinds of the nodes that can reach a member by a computed name.
@@ -327,24 +337,41 @@ const OPERATOR_METHODS: &[(&str, &[&str])] = &[
     ("asBoolean", &[]),
 ];
 
+/// Where each operator is in a file, in order.
+type Operators = HashMap<&'static str, Vec<usize>>;
+
+fn operators(root: Node) -> Operators {
+    let mut out = Operators::new();
+    for op in OPERATOR_METHODS.iter().flat_map(|(_, ops)| *ops) {
+        out.insert(op, Vec::new());
+    }
+    crate::preorder(root, |n| {
+        if !n.is_named()
+            && let Some(places) = out.get_mut(n.kind())
+        {
+            places.push(n.start_byte());
+        }
+        true
+    });
+    out
+}
+
 /// Whether `name` is an operator method whose operator appears in `class` (or that needs
 /// none). Any use of the operator counts, on whatever operand: that only hides a report.
-fn operator_used(name: &str, class: Node) -> bool {
+fn operator_used(
+    name: &str,
+    class: Node,
+    operators: &impl std::ops::Deref<Target = Operators>,
+) -> bool {
     let Some((_, ops)) = OPERATOR_METHODS.iter().find(|(m, _)| *m == name) else {
         return false;
     };
-    if ops.is_empty() {
-        return true;
-    }
-    let mut c = class.walk();
-    let mut stack = vec![class];
-    while let Some(n) = stack.pop() {
-        if !n.is_named() && ops.contains(&n.kind()) {
-            return true;
-        }
-        stack.extend(n.children(&mut c));
-    }
-    false
+    ops.is_empty()
+        || ops.iter().any(|op| {
+            let places = &operators[op];
+            let next = places.partition_point(|&at| at < class.start_byte());
+            places.get(next).is_some_and(|&at| at < class.end_byte())
+        })
 }
 
 /// Class annotations whose transforms read private fields (`includeFields`, JPA entities,
@@ -395,6 +422,8 @@ pub(super) fn check(
     // the one returned. Not for Spock's feature (`def "adds"()`) and fixture methods, whose
     // value nothing reads.
     let mut returned = HashSet::new();
+    let around = LazyCell::new(|| types_around(nodes));
+    let operators = LazyCell::new(|| operators(tree.root()));
     // the declarations of templates' models, and the labels of `case`s
     let (mut modelled, mut labels) = (HashSet::new(), Vec::new());
     for n in nodes.iter().copied() {
@@ -403,7 +432,7 @@ pub(super) fn check(
         }
         let body = match n.kind() {
             "method_declaration" | "constructor_declaration"
-                if (n.kind() == "method_declaration" || is_method(src, n))
+                if (n.kind() == "method_declaration" || is_method(src, n, &around))
                     && n.child_by_field_name("return_type")
                         .is_none_or(|t| text(t, src) != "void")
                     && n.child_by_field_name("name").is_some_and(|m| {
@@ -425,7 +454,7 @@ pub(super) fn check(
         returned.extend(body.and_then(last_statement));
         match n.kind() {
             "field_declaration" | "method_declaration" => decls.push(n),
-            "constructor_declaration" if is_method(src, n) => decls.push(n),
+            "constructor_declaration" if is_method(src, n, &around) => decls.push(n),
             "local_variable_declaration" => {
                 decls.push(n);
                 // `None` at a script's top level
@@ -485,9 +514,9 @@ pub(super) fn check(
         match d.kind() {
             "field_declaration" => {
                 if !has_modifier(d, "private")
-                    || d.parent()
-                        .and_then(|b| b.parent())
-                        .is_some_and(|c| reads_fields(src, options, c))
+                    || around
+                        .get(&d.id())
+                        .is_some_and(|c| reads_fields(src, options, *c))
                 {
                     continue;
                 }
@@ -519,10 +548,12 @@ pub(super) fn check(
                     continue;
                 };
                 let name = text(n, src);
-                if !has_modifier(d, "private")
-                    || CALLED_BY_NAME.contains(&name)
-                    || d.parent().is_some_and(|body| operator_used(name, body))
-                {
+                if !has_modifier(d, "private") || CALLED_BY_NAME.contains(&name) || {
+                    // a script's method can be called from all of it
+                    let class = around.get(&d.id());
+                    let body = class.and_then(|c| c.child_by_field_name("body"));
+                    operator_used(name, body.unwrap_or_else(|| tree.root()), &operators)
+                } {
                     continue;
                 }
                 // `getFoo()` / `isFoo()` / `setFoo(x)` are also called as the property `foo`
@@ -935,6 +966,32 @@ mod tests {
 
     #[test]
     fn operator_methods_are_used_through_their_operator() {
+        // each class by itself, and a script's method anywhere in it
+        for (src, lines) in [
+            (
+                "class A {\n  private A minus(A o) { this }\n  class B {\n    private B plus(B o) { this }\n  }\n  def f(A a) { a - a + a }\n}\n",
+                vec![4],
+            ),
+            (
+                "class A {\n  private A minus(A o) { this }\n  def b = new Object() {\n    def f(A a) { a -= a }\n    private plus(o) { }\n  }\n}\nx + y\n",
+                vec![5],
+            ),
+            // nor its type parameters
+            (
+                "class A<T> {\n  private int compareTo(A o) { 1 }\n}\n",
+                vec![2],
+            ),
+            (
+                "private minus(o) { }\nclass A { def f() { a - b } }\n",
+                vec![],
+            ),
+            (
+                "private minus(o) { }\nclass A { def f() { a + b } }\n",
+                vec![1],
+            ),
+        ] {
+            assert_eq!(rules(src, "UnusedPrivateMethod"), lines, "{src}");
+        }
         // #256: mircomp FactorOracle, `this << item`
         let src = "class A {\n  void add(x) { this << x }\n  private void leftShift(x) { }\n  private A plus(A o) { this }\n  private A minus(A o) { this }\n  def f(A a) { a + a }\n  private void call(x) { }\n}\n";
         assert_eq!(rules(src, "UnusedPrivateMethod"), vec![5]);

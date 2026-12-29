@@ -243,9 +243,9 @@ pub(super) fn method<'a>(src: &str, tree: &Lazy<'a>, m: Node<'a>, v: &mut Vec<Vi
         && m.child_by_field_name("body").is_some()
         // implements a base class's own typed hook (jjwt's `equals(Jwk)`, #212)
         && !annotations(src, m).contains(&"Override")
-        && !m
-            .parent()
-            .and_then(|b| b.parent())
+        && !tree
+            .parent(m)
+            .and_then(|b| tree.parent(b))
             .is_some_and(|c| declares_object_equals(src, tree, c))
     {
         v.push(at_name(

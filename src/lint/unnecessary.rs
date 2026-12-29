@@ -693,16 +693,11 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
 }
 
 /// The last statement of a block or closure.
-pub(super) fn last_statement(body: Node) -> Option<Node> {
-    let mut i = body.named_child_count();
-    while i > 0 {
-        i -= 1;
-        let s = body.named_child(u32::try_from(i).ok()?)?;
-        if !super::ast::is_comment(s) {
-            return (s.kind() != "closure_parameters").then_some(s);
-        }
-    }
-    None
+fn last_statement(body: Node) -> Option<Node> {
+    let mut c = body.walk();
+    let last = body.named_children(&mut c);
+    let last = last.filter(|s| !super::ast::is_comment(*s)).last();
+    last.filter(|s| s.kind() != "closure_parameters")
 }
 
 /// What a statement, or a block of one, answers with `return true` or a plain `true`, and
@@ -761,9 +756,8 @@ fn true_or_false(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     let last_in_block = |s: Node| {
         cx.parent(s)
-            .filter(|p| matches!(p.kind(), "block" | "closure" | "source_file"))
-            .and_then(last_statement)
-            == Some(s)
+            .is_some_and(|p| matches!(p.kind(), "block" | "closure" | "source_file"))
+            && next_statement(cx, s).is_none()
     };
     let end = match part("alternative") {
         Some(other) => {
