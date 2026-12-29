@@ -504,10 +504,42 @@ def compare(ps):
             print(f'       {w:5} {c}; {len({r[0] for r in rows if r[4] == k and r[5] == c})} projects: ' + ', '.join(f'{x} {y}' for x, y in rules.most_common(7)))
 
 
+def layout(ps):
+    """How many of the reports on layout, which --lint leaves to the formatter, --check has: the same file, the same line."""
+    n = collections.defaultdict(collections.Counter)
+    files, spaced = collections.Counter(), collections.Counter()
+    for p in ps:
+        d = where(p)
+        theirs, _, _ = load(p)
+        flagged = {}
+        for f in {f for f in theirs if any(r in FORMATTER for r, l, m in theirs[f])}:
+            r = subprocess.run([*gf_args(p), '--force', '--check', '--diff', '--', f], cwd=d, capture_output=True, text=True, errors='replace')
+            at, lines = 0, set()
+            for s in r.stdout.split('\n'):
+                h = re.match(r'@@ -(\d+)', s)
+                if h:
+                    at = int(h[1])
+                elif at and s[:1] in ('-', ' '):
+                    if s[0] == '-':
+                        lines.add(at)
+                    at += 1
+            flagged[f] = (r.returncode, lines)
+        for f, (code, lines) in flagged.items():
+            files[code] += 1
+            for r, l, m in theirs[f]:
+                if r in FORMATTER:
+                    n[r]['the line is in the diff' if l in lines else 'the file is flagged' if code == 1 else 'not flagged' if code == 0 else 'not read'] += 1
+    print('files by exit status:', dict(files))
+    for r, c in sorted(n.items(), key=lambda x: -sum(x[1].values())):
+        print(f'{sum(c.values()):6} {r}: ' + ', '.join(f'{v} {k}' for k, v in c.most_common()))
+    total = sum(n.values(), collections.Counter())
+    print(f'{sum(total.values()):6} in all: ' + ', '.join(f'{v} {k}' for k, v in total.most_common()))
+
+
 for step in A.steps:
     os.makedirs(W + '/out', exist_ok=True)
-    if step == 'compare':
-        compare(P)
+    if step in ('compare', 'layout'):
+        {'compare': compare, 'layout': layout}[step](P)
         continue
     for p in P:
         {'fetch': fetch, 'ngl': ngl, 'gf': gf}[step](p)
