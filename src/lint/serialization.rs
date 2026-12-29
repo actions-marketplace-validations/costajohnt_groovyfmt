@@ -2,7 +2,7 @@
 //! nothing when they are declared any other way.
 
 use super::ast::{annotations, has_modifier, params};
-use super::themes::{Cx, members, name_of, named_types, type_name};
+use super::themes::{Cx, members, name_of, type_name};
 use super::unused::declarators;
 use super::{Rule, Violation, at, quoted};
 use tree_sitter::Node;
@@ -47,12 +47,6 @@ pub(super) const RULES: &[Rule] = &[
     },
 ];
 
-fn serializable(cx: &Cx, class: Node) -> bool {
-    named_types(cx.src, class, "super_interfaces")
-        .iter()
-        .any(|t| cx.is_jdk(t, "java.io", "Serializable"))
-}
-
 /// SerializableClassMustDefineSerialVersionUID, on a class.
 pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let defined = || {
@@ -63,7 +57,7 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                     .any(|(name, _)| *name == "serialVersionUID")
         })
     };
-    if serializable(cx, n) && !defined() {
+    if cx.is_serializable(n) && !defined() {
         v.push(at(
             n.child_by_field_name("name").unwrap_or(n),
             "SerializableClassMustDefineSerialVersionUID",
@@ -94,11 +88,9 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         } else if name == "serialVersionUID" {
             // the fields of an interface are static and final; and a class without a parent
             // isn't Serializable
-            let parents = ["superclass", "super_interfaces"];
+            let head = cx.head(class);
             if class.kind() != "class_declaration"
-                || parents
-                    .iter()
-                    .all(|c| named_types(cx.src, class, c).is_empty())
+                || !(head.has("superclass") || head.has("super_interfaces"))
             {
                 continue;
             }
@@ -121,7 +113,7 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                     ),
                 ));
             }
-        } else if name.eq_ignore_ascii_case("serialPersistentFields") && serializable(cx, class) {
+        } else if name.eq_ignore_ascii_case("serialPersistentFields") && cx.is_serializable(class) {
             // Groovy makes the field private when nothing says otherwise, and Java looks at
             // the value, not at the type
             let right = name == "serialPersistentFields"

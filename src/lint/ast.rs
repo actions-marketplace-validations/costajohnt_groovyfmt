@@ -4,7 +4,7 @@
 use super::has_interpolation;
 use crate::text;
 use std::cell::{LazyCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
@@ -374,6 +374,30 @@ pub(crate) fn annotations<'a>(src: &'a str, n: Node) -> Vec<&'a str> {
         .filter_map(|a| a.child_by_field_name("name"))
         .map(|a| text(a, src).rsplit('.').next().unwrap_or(""))
         .collect()
+}
+
+/// What the rules ask of a class for each of its members, and of a method for what is in it. The
+/// annotations and modifiers of a declaration are its children, so that looking through them each
+/// time would take the time of the one times the other.
+pub(super) struct Head<'a> {
+    /// The kinds of its children: the modifiers, and the clauses that name its parents
+    kinds: HashSet<&'a str>,
+    pub annotations: HashSet<&'a str>,
+}
+
+impl<'a> Head<'a> {
+    pub fn new(src: &'a str, n: Node<'a>) -> Head<'a> {
+        let mut c = n.walk();
+        Head {
+            kinds: n.children(&mut c).map(|k| k.kind()).collect(),
+            annotations: annotations(src, n).into_iter().collect(),
+        }
+    }
+
+    /// Whether it has a child of this kind, as `has_modifier`.
+    pub fn has(&self, kind: &str) -> bool {
+        self.kinds.contains(kind)
+    }
 }
 
 /// A method's parameters.

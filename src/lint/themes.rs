@@ -3,7 +3,7 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
+use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
@@ -14,6 +14,7 @@ use crate::text;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// Every theme's rules.
@@ -407,6 +408,10 @@ struct File<'t> {
     /// Each class asked about, by its node id, and the script.
     types: RefCell<HashMap<usize, Type<'t>>>,
     script: OnceCell<Type<'t>>,
+    /// What each class or method asked about says before its body, by its node id, and which
+    /// classes are `Serializable`.
+    heads: RefCell<HashMap<usize, Rc<Head<'t>>>>,
+    serializable: RefCell<HashMap<usize, bool>>,
     /// What the file calls `lock()` or the like on.
     locks: OnceCell<HashSet<&'t str>>,
     /// The names in the file's `synchronized` blocks and methods.
@@ -468,6 +473,8 @@ struct Type<'t> {
     /// In order.
     members: Vec<Node<'t>>,
     fields: HashMap<&'t str, Field<'t>>,
+    /// The names of its static methods.
+    static_methods: OnceCell<HashSet<&'t str>>,
     /// Whether it extends or implements something, as an anonymous class always does.
     has_parent: bool,
 }
@@ -530,6 +537,7 @@ impl<'t> Type<'t> {
         Type {
             members,
             fields,
+            static_methods: OnceCell::new(),
             has_parent,
         }
     }
@@ -627,6 +635,24 @@ impl<'t> Cx<'t, '_> {
         std::iter::successors(of(self.around.len()), move |&c| of(c)).map(|c| self.around[c].node)
     }
 
+    /// What `n`, a class or method around the node, says before its body.
+    pub fn head(&self, n: Node<'t>) -> Rc<Head<'t>> {
+        let mut all = self.file.heads.borrow_mut();
+        let head = all.entry(n.id());
+        head.or_insert_with(|| Rc::new(Head::new(self.src, n)))
+            .clone()
+    }
+
+    /// Whether `class` says itself that it is `Serializable`.
+    pub fn is_serializable(&self, class: Node) -> bool {
+        let mut all = self.file.serializable.borrow_mut();
+        *all.entry(class.id()).or_insert_with(|| {
+            named_types(self.src, class, "super_interfaces")
+                .iter()
+                .any(|t| self.is_jdk(t, "java.io", "Serializable"))
+        })
+    }
+
     /// Whether any scope is around the node.
     pub fn nested(&self) -> bool {
         !self.around.is_empty()
@@ -715,11 +741,16 @@ impl<'t> Cx<'t, '_> {
         // few classes have one, and the few calls that ask are of a setter
         self.has_method(name)
             && self.class().is_some_and(|c| {
-                members(c).iter().any(|m| {
-                    is_function(m.kind())
-                        && name_of(self.src, *m) == name
-                        && has_modifier(*m, "static")
-                })
+                let mut all = self.file.types.borrow_mut();
+                let class = all.entry(c.id()).or_insert_with(|| Type::new(self.src, c));
+                let methods = class.static_methods.get_or_init(|| {
+                    let members = class.members.iter();
+                    members
+                        .filter(|m| is_function(m.kind()) && has_modifier(**m, "static"))
+                        .map(|m| name_of(self.src, *m))
+                        .collect()
+                });
+                methods.contains(name)
             })
     }
 
@@ -1826,6 +1857,59 @@ pub(super) mod tests {
             lint(&format!("xs.find {{ {} ->\n{sets}}}\n", names.join(", ")));
         };
         crate::scaling::assert_scales_up_to("parameters", parameters, 250, 8_000, 4, 8);
+    }
+
+    #[test]
+    fn what_a_declaration_says_is_read_once() {
+        // the annotations and modifiers of a class are its children: with as many annotations
+        // as members, no rule can look through them for each member
+        for (class, member) in [
+            ("class A {", "void a() { }"),
+            ("enum A { X;", "void a() { }"),
+            ("class A {", "int compareTo(o) { 1 }"),
+            ("class A {", "public a() { 1 }"),
+            ("class A extends B {", "def serialVersionUID = 1"),
+            (
+                "class A implements Serializable {",
+                "private void readObject(ObjectInputStream a) { synchronized (b) { } }",
+            ),
+        ] {
+            let run = |n: usize| {
+                let (marks, members) = ("@B\n".repeat(n), format!("{member}\n").repeat(n));
+                std::hint::black_box(walk(&format!("{marks}{class}\n{members}}}\n")));
+            };
+            crate::scaling::assert_scales_up_to(member, run, 125, 2_000, 4, 8);
+        }
+        // nor for each statement of a method
+        for statement in ["a = 1", "if (b) { wait() }"] {
+            let run = |n: usize| {
+                let (marks, all) = ("@B\n".repeat(n), format!("{statement}\n").repeat(n));
+                let src = format!("class A {{\n{marks}def m() {{\n{all}}}\n}}\n");
+                std::hint::black_box(walk(&src));
+            };
+            crate::scaling::assert_scales_up_to(statement, run, 125, 2_000, 4, 8);
+        }
+    }
+
+    #[test]
+    fn the_parents_and_methods_of_a_class_are_read_once() {
+        // SerialPersistentFields, in a class with many interfaces
+        let run = |n: usize| {
+            let parents: Vec<String> = (0..n).map(|i| format!("I{i}")).collect();
+            let fields = "def serialPersistentFields = 1\n".repeat(n);
+            let src = format!("class A implements {} {{\n{fields}}}\n", parents.join(", "));
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("interfaces", run, 125, 2_000, 4, 8);
+        // UnnecessarySetter, which leaves the static methods of the class alone
+        let run = |n: usize| {
+            let methods = "static setA(b) { }\n".repeat(n);
+            let calls = "setB(1)\n".repeat(n);
+            let src =
+                format!("class A {{\n{methods}def setB(b) {{ }}\ndef m() {{\n{calls}}}\n}}\n");
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("static methods", run, 125, 2_000, 4, 8);
     }
 
     #[test]

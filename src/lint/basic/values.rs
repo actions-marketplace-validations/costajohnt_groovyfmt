@@ -129,17 +129,22 @@ pub(super) fn string_local<'a>(
             | "lambda_expression"
             | "class_body" => return None,
             "closure" => {
-                let mut shadowed = false;
-                if let Some(ps) = p
-                    .named_child(0)
-                    .filter(|c| c.kind() == "closure_parameters")
-                {
-                    crate::preorder(ps, |x| {
-                        shadowed |= x.kind() == "identifier" && text(x, src) == name;
-                        !shadowed
-                    });
-                }
-                if shadowed {
+                let parameters = tree.names(p, "parameters", || {
+                    let mut all = Vec::new();
+                    if let Some(ps) = p
+                        .named_child(0)
+                        .filter(|c| c.kind() == "closure_parameters")
+                    {
+                        crate::preorder(ps, |x| {
+                            if x.kind() == "identifier" {
+                                all.push((text(x, src).to_string(), x));
+                            }
+                            true
+                        });
+                    }
+                    all
+                });
+                if parameters.contains_key(name) {
                     return None;
                 }
             }

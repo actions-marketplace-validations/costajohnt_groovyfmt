@@ -287,8 +287,11 @@ const MODIFIERS: &[&str] = &[
 /// that.
 fn public(cx: &Cx, n: Node, kind: &str, v: &mut Vec<Violation>) {
     let Some(w) = word(n, "public") else { return };
-    let scoped = |n: Node| annotations(cx.src, n).contains(&"PackageScope");
-    if scoped(n) || cx.classes().next().is_some_and(scoped) || has_type_parameters(n, kind) {
+    let scoped = |c| cx.head(c).annotations.contains("PackageScope");
+    if annotations(cx.src, n).contains(&"PackageScope")
+        || cx.classes().next().is_some_and(scoped)
+        || has_type_parameters(n, kind)
+    {
         return;
     }
     let returns = n.child_by_field_name("return_type");

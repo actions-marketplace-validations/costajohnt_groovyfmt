@@ -532,13 +532,17 @@ pub(super) fn check(
             .iter()
             .any(|p: &String| name.starts_with(p.as_str()))
     };
+    // of each class with a private field, whether something reads its fields
+    let mut read_fields = HashMap::new();
     for d in decls {
         match d.kind() {
             "field_declaration" => {
                 if !has_modifier(d, "private")
-                    || around
-                        .get(&d.id())
-                        .is_some_and(|c| reads_fields(src, options, *c))
+                    || around.get(&d.id()).is_some_and(|c| {
+                        *read_fields
+                            .entry(c.id())
+                            .or_insert_with(|| reads_fields(src, options, *c))
+                    })
                 {
                     continue;
                 }
@@ -1180,5 +1184,18 @@ mod tests {
         };
         // n blocks deep, within `lint::MAX_DEPTH`
         crate::scaling::assert_scales_up_to("unused symbols", run, 300, 1_200, 4, 8);
+    }
+
+    #[test]
+    fn annotations_of_a_class_are_read_once() {
+        // not for each private field, in a class with as many annotations
+        let run = |n: usize| {
+            let marks = "@B\n".repeat(n);
+            let fields: String = (0..n).map(|i| format!("private a{i}\n")).collect();
+            let vs = lint(&format!("{marks}class A {{\n{fields}}}\n")).expect("parses");
+            let unused = vs.iter().filter(|v| v.rule == "UnusedPrivateField");
+            assert_eq!(unused.count(), n);
+        };
+        crate::scaling::assert_scales_up_to("annotated class", run, 125, 2_000, 4, 8);
     }
 }
