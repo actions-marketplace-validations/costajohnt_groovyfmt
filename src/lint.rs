@@ -120,6 +120,7 @@ const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    classes::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -168,6 +169,7 @@ mod avoided;
 mod basic;
 mod braces;
 mod calls;
+mod classes;
 mod concurrency;
 mod conventions;
 mod design;

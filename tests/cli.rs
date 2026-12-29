@@ -4378,6 +4378,7 @@ const NPM: &str = r#"{ // as npm-groovy-lint has it
   "extends": "recommended-jenkinsfile",
   "rules": {
     "UnnecessarySemicolon": "error",
+    "jenkins.CpsCallFromNonCpsMethod": "error",
     "imports.UnusedImport": { "enabled": false },
     "formatting.Indentation": { "spacesPerIndentLevel": 2 }
   }

@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 338 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 366 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -261,6 +261,9 @@ These rules have options of their own:
 | PrivateFieldCouldBeFinal | `ignoreFieldNames` | | fields to leave alone |
 | PrivateFieldCouldBeFinal | `ignoreJpaEntities` | `false` | leave classes marked `@Entity` or `@MappedSuperclass` alone |
 | StaticMethodsBeforeInstanceMethods | `ignoreMethodNames` | | methods to leave alone |
+| AbstractClassWithoutAbstractMethod | `enhancedMode` | `false` | leave a class alone that extends an abstract class of the same file |
+| PublicMethodsBeforeNonPublicMethods | `ignoreMethodNames` | | methods to leave alone |
+| StatelessSingleton | `instanceRegex` | `instance\|_instance` | the names, as a whole, of a field that holds the instance |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -453,7 +456,6 @@ Where these differ from CodeNarc on purpose:
 - A field set from `new SimpleDateFormat(...)` and declared as `DateFormat` gets one report, from StaticDateFormatField, not two.
 - DoubleCheckedLocking leaves a `volatile` field alone.
 - The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
-- VolatileLongOrDoubleField has no counterpart: reads and writes of a `volatile` `long` or `double` are atomic.
 
 ### Security
 
@@ -468,7 +470,7 @@ Where these differ from CodeNarc on purpose:
 | SystemExit | off | `System.exit(...)` |
 | UnsafeArrayDeclaration | off | a `public static final` array field |
 
-CodeNarc's JavaIoPackageAccess (any `new File(...)`), NonFinalSubclassOfSensitiveInterface (for the SecurityManager, which Java 24 disabled) and SystemRunFinalizersOnExit (a method Java 11 removed) have no counterpart. InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
+InsecureRandom and FileCreateTempFile skip test files, as CodeNarc does. GrailsMassAssignment leaves `super(params)` alone.
 
 ### Serialization
 
@@ -815,6 +817,72 @@ Where they differ from CodeNarc on purpose:
 - ParameterReassignment also looks at the parameters of a constructor.
 - PrivateFieldCouldBeFinal leaves out a static field that a constructor sets and a field that the constructor of another class sets, neither of which can be final. It also leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
 - StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
+
+### Classes and members
+
+| Rule | Default | Flags |
+|---|---|---|
+| AbstractClassWithPublicConstructor | off | a public constructor of an abstract class |
+| AbstractClassWithoutAbstractMethod | off | an abstract class without an abstract method, unless it extends a class named `Abstract...` or `Base...`; with the option `enhancedMode`, nor one that extends an abstract class of the file |
+| AssignCollectionSort | off | a variable declared with the result of `list.sort()`, on its own or with one more call after it; not with `false` as the first argument |
+| AssignCollectionUnique | off | a variable declared with the result of `list.unique()`, on its own or with one more call after it; not with `false` as the first argument |
+| CloneWithoutCloneable | off | a `clone()` in a class that isn't Cloneable, where the file declares every type it extends and implements |
+| ConstantsOnlyInterface | off | an interface with fields and no methods |
+| DirectConnectionManagement | off | a call of `DriverManager.getConnection(...)` |
+| EmptyMethodInAbstractClass | off | a method of an abstract class that is `void` and has no code, or only returns `null`; not a private or static one |
+| FinalClassWithProtectedMember | off | a protected field, method or constructor of a final class; not a method with `@Override` |
+| JdbcConnectionReference | off | `java.sql.Connection` by its full name, in an import too |
+| JdbcResultSetReference | off | `java.sql.ResultSet` by its full name, in an import too |
+| JdbcStatementReference | off | `java.sql.Statement`, `PreparedStatement` or `CallableStatement` by its full name, in an import too |
+| MissingOverrideAnnotation | off | a method without `@Override` that overrides one of a class or interface in the same file, or `toString()`, `hashCode()`, `equals(Object)`, `clone()` or `finalize()` |
+| NoFloat | off | a field, variable, parameter of a method or return type declared as `float` or `Float` |
+| NoJavaUtilDate | off | `new Date(...)`, `Date.parse(text)` or `Date.UTC(...)` of `java.util.Date` |
+| NonFinalSubclassOfSensitiveInterface | off | a class that isn't final and extends `Permission`, `BasicPermission` or `PrivilegedActionException` or implements `PrivilegedAction`, all of `java.security`; not an abstract one |
+| OptionalCollectionReturnType | off | a method that returns an `Optional` of a collection or map, such as `Optional<List<String>>` |
+| OptionalField | off | a field or property declared as `Optional` |
+| OptionalMethodParameter | off | a parameter of a method or constructor declared as `Optional` |
+| PublicInstanceField | off | a field declared `public` that isn't static |
+| PublicMethodsBeforeNonPublicMethods | off | a public method below one of the same class that isn't, unless the option `ignoreMethodNames` has either |
+| StatelessSingleton | off | a class that extends nothing, has `@Singleton` or a single static field that holds its instance (of its own type, or untyped and named as the option `instanceRegex` says), and has no other field |
+| SwallowThreadDeath | off | a `catch` of ThreadDeath that doesn't throw it again |
+| SystemRunFinalizersOnExit | off | a call of `System.runFinalizersOnExit(...)` |
+| UnsafeImplementationAsMap | off | a map cast to an interface or trait of the same file, `[run: { }] as Job`, without a key for each of its methods; not in test files |
+| UseCollectMany | off | `collect { }.flatten()` |
+| UseCollectNested | off | a statement in the closure of a `collect` that calls `collect` on that closure's parameter |
+| VolatileLongOrDoubleField | off | a `volatile` field declared as `long`, `Long`, `double` or `Double` |
+
+None of these has a fix. Some change what other files see, such as a constructor's or a field's visibility. For others the code would do something else: `sort(false)` leaves the list as it was, and `collectMany` takes away one level of lists where `flatten()` takes away all. MissingOverrideAnnotation has none because a class can look different to the compiler, which then refuses the annotation.
+
+Three of them are here so that a project's configuration carries over whole, and are of little use on a current JVM:
+
+- VolatileLongOrDoubleField: reads and writes of a `volatile` `long` or `double` are atomic (Java Language Specification, 17.7). What isn't safe is `count++`, as with a `volatile` `int`.
+- SystemRunFinalizersOnExit: Java 11 removed the method.
+- NonFinalSubclassOfSensitiveInterface: it guards what a SecurityManager asks, which Java 24 disabled.
+
+groovyfmt reads one file at a time, so four rules know less than CodeNarc does on compiled code, and report less:
+
+- MissingOverrideAnnotation knows the methods of the classes and interfaces in the same file, and those of `Object`. It doesn't report `run()` in a class that implements `Runnable`, nor a method of a parent in another file.
+- UnsafeImplementationAsMap knows the interfaces and traits in the same file.
+- CloneWithoutCloneable leaves a class alone that extends or implements anything the file doesn't declare.
+- AbstractClassWithoutAbstractMethod with `enhancedMode` knows the abstract classes in the same file.
+
+CodeNarc in turn reports nothing for the first three where it can't resolve every class a file names, which is the rule rather than the exception when it runs on source alone.
+
+Where they differ from CodeNarc on purpose:
+
+- A class of the JDK counts by its full name too (`java.util.Optional`, `java.lang.System`), and doesn't where the file imports another class of that name. NoJavaUtilDate also reports where the file imports `java.util.Date`, and looks at the arguments of calls.
+- AbstractClassWithPublicConstructor and PublicMethodsBeforeNonPublicMethods don't count a member with `@PackageScope` as public.
+- AbstractClassWithoutAbstractMethod looks at the last part of a parent's name: `extends a.AbstractJob` is left alone.
+- AssignCollectionSort and AssignCollectionUnique leave out a call without an object or on `this` or `super`, and one on a class (`Sorter.sort(a)`). `Boolean.FALSE` counts as `false` for both.
+- EmptyMethodInAbstractClass and MissingOverrideAnnotation leave out static methods, which can't be overridden.
+- The Jdbc rules report a name once for each place it is written, in a static import, a type argument, an array and a `catch` too.
+- MissingOverrideAnnotation leaves out a method with default values unless all the methods the compiler makes of it override one. It also leaves out `setup()`, `cleanup()`, `setupSpec()` and `cleanupSpec()` of a Spock spec, which run in addition to those of the parent.
+- NonFinalSubclassOfSensitiveInterface asks for the full name or an import, and leaves out abstract classes, interfaces, enums and anonymous classes.
+- PublicMethodsBeforeNonPublicMethods compares the methods of one class, not those of all classes in the file.
+- StatelessSingleton knows `@Singleton` without its package. An interface isn't a singleton.
+- SwallowThreadDeath looks at each `catch` on its own, one inside another included, and takes `throw (Error) e` for a throw of `e`.
+- UnsafeImplementationAsMap leaves out a map with a key or an entry that only the running code knows (`[(name): { }]`, `[*: others]`), and doesn't ask for `equals`, `hashCode` and `toString`.
+- UseCollectMany leaves `a*.collect { }.flatten()` alone, which `collectMany` can't replace. UseCollectNested looks at closures with one parameter, and knows that an inner closure has an `it` of its own.
 
 ### JUnit tests
 
@@ -1216,7 +1284,7 @@ A severity the configuration sets is carried over: npm-groovy-lint's `error`, `w
 The report after the table lists, of the rules the configuration enables:
 
 - the rules groovyfmt has no equivalent for yet
-- the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time.
+- the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others; not MissingOverrideAnnotation, which groovyfmt has for what [one file shows](#classes-and-members)). They are out of scope for a tool that reads one file at a time.
 - the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Eighteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterNotOperator, SpaceAfterOpeningBrace, SpaceAfterSemicolon, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundMapEntryColon, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. `indent` is set from Indentation's `spacesPerIndentLevel`, if that is a whole number from 1 to 16. `normalize_spacing` is suggested as a comment above `[lint]`, since it changes how files are formatted. SpaceAroundMapEntryColon asks for `key:value` unless it is configured, and the formatter writes `key: value`, as most configurations of the rule ask; where the source doesn't, the list says so. CodeNarc's other formatting rules count as having no equivalent.
 - the properties of the rules carried over that groovyfmt can't take, with why: it has no such option, the value is code (a variable of a Groovy ruleset) or the regular expression uses something it [doesn't support](#options)
 - whatever it couldn't interpret: custom rules, statements in a Groovy ruleset other than the forms above (a ruleset is code, and isn't run), rules CodeNarc doesn't know (renamed or removed ones), and referenced rulesets it can't or won't read
