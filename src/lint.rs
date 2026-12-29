@@ -120,6 +120,8 @@ const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    javadoc::RULES,
+    grails::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -178,7 +180,9 @@ mod explicit;
 mod general;
 mod generic;
 mod gradle;
+mod grails;
 mod imports;
+mod javadoc;
 mod jenkins;
 mod junit;
 mod layout;
@@ -471,6 +475,9 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if base.themes.any(themes::CONVENTIONS) {
         conventions::check(path, src, base.options, &nodes, &about, &mut v);
     }
+    if base.themes.any(themes::JAVADOC) {
+        javadoc::check(src, base.themes, base.options, &nodes, &about, &mut v);
+    }
     if base.themes.any(themes::DUPLICATES) && !themes::is_test_file(path) {
         duplicates::check(src, base.themes, base.options, &nodes, &about, &mut v);
     }
@@ -632,6 +639,22 @@ fn own_lines(src: &str, n: Node) -> Option<Edit> {
             with: String::new(),
         },
     )
+}
+
+/// The file to run the examples of `rule` in, for the rules on files of one kind; else `other`.
+#[cfg(test)]
+pub(crate) fn example_path(rule: &str, other: &'static str) -> &'static str {
+    match rule {
+        "GrailsDomainGormMethods" => other,
+        "GrailsStatelessService" => "grails-app/services/BookService.groovy",
+        "GrailsPublicControllerMethod" | "GrailsServletContextReference" => {
+            "grails-app/controllers/BookController.groovy"
+        }
+        _ if rule.starts_with("GrailsD") => "grails-app/domain/Book.groovy",
+        _ if rule.starts_with("Jenkins") => "Jenkinsfile",
+        _ if rule.starts_with("Gradle") => "build.gradle",
+        _ => other,
+    }
 }
 
 #[cfg(test)]
@@ -1405,7 +1428,8 @@ mod tests {
         for r in themes::PARTS.iter().copied().flatten() {
             let with = options::with_example(r.name);
             let cx = Context::new(|_| None).with_options(&with);
-            let vs = lint_with(Path::new("Example.groovy"), r.bad, &cx).expect("parses");
+            let path = example_path(r.name, "Example.groovy");
+            let vs = lint_with(Path::new(path), r.bad, &cx).expect("parses");
             emitted.extend(vs.iter().map(|v| v.rule));
         }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
@@ -1426,11 +1450,7 @@ mod tests {
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .filter(|w| w.starts_with(|c: char| c.is_alphabetic()))
                 .collect();
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "Example.groovy",
-            };
+            let path = example_path(r.name, "Example.groovy");
             for w in words {
                 for name in [format!("{w}{long}"), format!("{long}{w}")] {
                     let src = replace_word(r.bad, w, &name);
@@ -1680,14 +1700,13 @@ mod tests {
     fn explain_examples_show_their_rule_and_fixable_matches_the_fixes() {
         for r in RULES {
             // the domain rules look at the file name
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ if r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name) => {
-                    "Example.groovy"
-                }
-                _ => "MathSpec.groovy",
+            let named = r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name);
+            let other = if named {
+                "Example.groovy"
+            } else {
+                "MathSpec.groovy"
             };
+            let path = example_path(r.name, other);
             let with = options::with_example(r.name);
             let cx = Context::new(|_| None).with_options(&with);
             let fired = |src: &str| {

@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 338 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 363 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -261,6 +261,24 @@ These rules have options of their own:
 | PrivateFieldCouldBeFinal | `ignoreFieldNames` | | fields to leave alone |
 | PrivateFieldCouldBeFinal | `ignoreJpaEntities` | `false` | leave classes marked `@Entity` or `@MappedSuperclass` alone |
 | StaticMethodsBeforeInstanceMethods | `ignoreMethodNames` | | methods to leave alone |
+| JavadocEmptyAuthorTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyExceptionTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyParamTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyReturnTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptySeeTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptySinceTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyThrowsTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocEmptyVersionTag | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocMissingExceptionDescription | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocMissingParamDescription | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| JavadocMissingThrowsDescription | `allowMultiline` | `false` | leave a tag alone whose text starts on the line after it |
+| GrailsDomainGormMethods | `gormStaticMethodsNames` | `attach,count,create,createCriteria,createQueryMapForExample,delete,deleteAll,discard,eachTenant,execute,executeQuery,executeUpdate,exists,finalize,find,findAll,findAllWhere,findOrCreateWhere,findOrSaveWhere,findWhere,first,get,getAll,ident,insert,instanceOf,isAttached,last,list,load,lock,merge,mutex,proxy,read,refresh,save,saveAll,unsupported,where,whereAny,whereLazy,withCriteria,withDatastoreSession,withNewSession,withNewTransaction,withSession,withStatelessSession,withTenant,withTransaction` | methods to report besides those that `GormEntity` declares |
+| GrailsDomainReservedSqlKeywordName | `additionalHibernateBasicTypes` | | more types whose fields get a column of their own, separated by commas |
+| GrailsDomainReservedSqlKeywordName | `additionalReservedSqlKeywords` | | more words to report, separated by commas |
+| GrailsPublicControllerMethod | `ignoreMethodNames` | | methods to leave alone |
+| GrailsStatelessService | `ignoreFieldNames` | `dataSource,scope,sessionFactory,transactional,*Service,grailsApplication` | fields to leave alone |
+| GrailsStatelessService | `addToIgnoreFieldNames` | | more fields to leave alone |
+| GrailsStatelessService | `ignoreFieldTypes` | | types of fields to leave alone |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -816,6 +834,64 @@ Where they differ from CodeNarc on purpose:
 - PrivateFieldCouldBeFinal leaves out a static field that a constructor sets and a field that the constructor of another class sets, neither of which can be final. It also leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
 - StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
 
+### Javadoc
+
+| Rule | Default | Flags |
+|---|---|---|
+| JavadocConsecutiveEmptyLines | off | two or more empty lines in a row in a Javadoc comment. Fixable |
+| JavadocEmptyAuthorTag | off | a `@author` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyExceptionTag | off | a `@exception` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyFirstLine | off | a Javadoc comment that starts with an empty line. Fixable |
+| JavadocEmptyLastLine | off | a Javadoc comment that ends with an empty line. Fixable |
+| JavadocEmptyParamTag | off | a `@param` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyReturnTag | off | a `@return` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptySeeTag | off | a `@see` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptySinceTag | off | a `@since` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyThrowsTag | off | a `@throws` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocEmptyVersionTag | off | a `@version` with nothing after it on its line, in a Javadoc comment. Fixable |
+| JavadocMissingExceptionDescription | off | a `@exception` with only a name after it on its line, in a Javadoc comment |
+| JavadocMissingParamDescription | off | a `@param` with only a name after it on its line, in a Javadoc comment |
+| JavadocMissingThrowsDescription | off | a `@throws` with only a name after it on its line, in a Javadoc comment |
+
+The rules look at a comment as CodeNarc does: only at one whose `/**` is alone on its line, and in it only at the lines that start with a `*`, up to the first with text that doesn't. Each rule reports the first place in a comment, and its fix does the others with it. The option `allowMultiline` of the rules on tags leaves a tag alone whose text starts on the next line.
+
+Where they differ from CodeNarc on purpose:
+
+- A `/**` in a string, or at the end of a line in another comment (`src/**`), starts no comment.
+- The three rules on missing descriptions don't report an empty tag, for which there is a rule each. CodeNarc takes the `*` or `*/` on the next line for the name.
+- With `allowMultiline`, a tag that has its text doesn't hide a later one in the same comment that has none.
+- Where a line without a `*` follows, the report is on the line of the tag or of the last `*`, not below it.
+
+### Grails
+
+| Rule | Default | Flags |
+|---|---|---|
+| GrailsDomainGormMethods | off | a call of a GORM method such as `save()` or `list()` on a class of the file that implements `GormEntity`, or on one of its objects |
+| GrailsDomainHasEquals | off | a domain class without `equals(Object)`, `@EqualsAndHashCode` or `@Canonical` |
+| GrailsDomainHasToString | off | a domain class without `toString()`, `@ToString` or `@Canonical` |
+| GrailsDomainReservedSqlKeywordName | off | a domain class, or a field of one that gets a column, named as a reserved word of SQL; a class only where the file has no `package` |
+| GrailsDomainStringPropertyMaxSize | off | a String property of a domain class without `maxSize` or `size` in `constraints` and without `type` in `mapping` |
+| GrailsDomainWithServiceReference | off | a field of a domain class whose name ends in `Service` |
+| GrailsDuplicateConstraint | off | a second entry for the same property in the `constraints` of a domain class |
+| GrailsDuplicateMapping | off | a second entry of the same name in the `mapping` of a domain class, its `columns` included |
+| GrailsPublicControllerMethod | off | a public method of a controller, but for a static one |
+| GrailsServletContextReference | off | `servletContext` in a controller or tag library |
+| GrailsStatelessService | off | a field of a service that isn't final; not a property declared with `def`, nor what the options leave out |
+
+The rules on domain classes look at the files in `grails-app/domain`, GrailsStatelessService at those in `grails-app/services`, GrailsPublicControllerMethod at those in `grails-app/controllers`, and GrailsServletContextReference at these and those in `grails-app/taglib`. The option `applyToFilesMatching` names other files instead. GrailsPublicControllerMethod looks only at classes named `...Controller` and GrailsStatelessService only at those named `...Service`, unless `applyToClassNames` names others.
+
+GrailsDomainGormMethods looks at every file, but needs a class that says it `implements GormEntity`. GORM adds that to a domain class when it is compiled, and one file doesn't show it. The object must be made on the spot (`new Book().save()`), cast, or a variable, field or parameter that the file declares with the class as its type.
+
+GrailsMassAssignment is among the rules on [security](#security).
+
+Where they differ from CodeNarc on purpose:
+
+- GrailsDomainHasEquals and GrailsDomainHasToString leave interfaces and anonymous classes alone, and the first one enums, which can't have an `equals` of their own. An annotation counts with its package too, `@groovy.transform.ToString`.
+- GrailsDomainStringPropertyMaxSize reports on the line of the property's name, not of an annotation above it.
+- GrailsDomainWithServiceReference leaves the constants of an enum alone.
+- GrailsDuplicateConstraint and GrailsDuplicateMapping leave out calls whose name isn't in the text, such as `"$name" nullable: true`. In `importFrom Person, include: ['a', 'b']` the first one knows every name in the list, where CodeNarc knows only the first.
+- GrailsPublicControllerMethod leaves out a method with `@PackageScope`.
+
 ### JUnit tests
 
 | Rule | Default | Flags |
@@ -1040,6 +1116,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - the rules on [Groovy's own syntax](#groovys-own-syntax) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
   - `new ArrayList()` becomes `[]` and `new LinkedHashMap()` becomes `[:]`, which are the same classes. The other collections have no such literal. Not as the argument of a call without parentheses, where `f []` reads an index, nor with `@CompileStatic` or `@TypeChecked`, where `[]` is a `List` and doesn't go in a `Serializable` or an `ArrayList`
   - `ExplicitCallTo...Method`: the operator calls the same method. Not with `@CompileStatic` or `@TypeChecked`, nor for `equals` and `compareTo`, which `==` and `<=>` don't always call, nor `mod`, as `%` calls another method of a BigInteger on Groovy 5, nor before another word, as in `a.plus(b) is c`. Not in a statement that only multiplies or shifts, which in a Spock specification is an interaction: `1 * calc.plus(2) >> 7`. `x.getAt(y)` and `x.putAt(y, z)` only with a name or a constant as `y`, and `putAt` not where a method may return its value (see `CouldBeElvis`)
+- the rules on [Javadoc](#javadoc) (when turned on): the empty line goes, or the line with the empty tag, and with it an empty line that would then come first, last or next to another. An empty tag stays where text below it belongs to it. It stays too, and so do several empty lines in a row, in a comment with `<pre`, ` ``` `, `{@snippet`, `{code` or `----`, where the lines may be part of an example
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
