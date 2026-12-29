@@ -691,6 +691,7 @@ fn model(src: &str, tree: &Lazy, closure: Node) -> Vec<usize> {
     for s in closure.named_children(&mut c).filter(|s| !s.is_extra()) {
         let mut c = s.walk();
         if s.kind() != "local_variable_declaration"
+            || s.child_by_field_name("value").is_some()
             || s.named_children(&mut c)
                 .any(|d| d.child_by_field_name("value").is_some())
         {
@@ -875,7 +876,7 @@ mod tests {
             );
             // with anything else in it, it is a closure like any other
             for other in ["String b = 'c'", "f()", "b = 1"] {
-                let src = format!("{open}\n  String title\n  {other}\n  f()\n{close}\n");
+                let src = format!("{open}\n  String title\n  {other}\n{close}\n");
                 assert!(rules(&src, "UnusedVariable").contains(&2), "{open} {other}");
             }
         }
