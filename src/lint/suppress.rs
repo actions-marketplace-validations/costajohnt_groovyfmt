@@ -362,8 +362,10 @@ fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Dire
     let mut groovylint: HashMap<Vec<String>, VecDeque<usize>> = HashMap::new();
     let code = LazyCell::new(|| code_lines(src, nodes));
     let one_class = LazyCell::new(|| is_one_class(tree.root()));
-    let (annotations, comments): (Vec<Node>, Vec<Node>) =
-        nodes.iter().copied().partition(|n| n.kind() == "annotation");
+    let (annotations, comments): (Vec<Node>, Vec<Node>) = nodes
+        .iter()
+        .copied()
+        .partition(|n| n.kind() == "annotation");
     let warnings = |n: Node<'a>| suppress_warnings(src, tree, n, last, &one_class);
     out.extend(annotations.into_iter().filter_map(warnings));
     for (n, (line, word, rest)) in comments
@@ -653,16 +655,40 @@ mod tests {
     #[test]
     fn code_on_the_line_of_an_ignore_comment() {
         for (src, left) in [
-            ("/* groovyfmt-ignore UnusedImport */ import a.B\nimport a.C\n", vec![2]),
-            ("  /* groovyfmt-ignore UnusedImport */\nimport a.B\nimport a.C\n", vec![3]),
+            (
+                "/* groovyfmt-ignore UnusedImport */ import a.B\nimport a.C\n",
+                vec![2],
+            ),
+            (
+                "  /* groovyfmt-ignore UnusedImport */\nimport a.B\nimport a.C\n",
+                vec![3],
+            ),
             // over two lines: from its end
-            ("/* groovyfmt-ignore UnusedImport\n   for its side effect */\nimport a.B\nimport a.C\n", vec![4]),
-            ("/*\n * a\n */\n/*\n groovyfmt-ignore UnusedImport\n */\nimport a.B\nimport a.C\n", vec![8]),
-            ("/* groovyfmt-ignore UnusedImport\n */ import a.B\nimport a.C\n", vec![3]),
-            ("import a.B /* groovyfmt-ignore UnusedImport\n */\nimport a.C\n", vec![3]),
+            (
+                "/* groovyfmt-ignore UnusedImport\n   for its side effect */\nimport a.B\nimport a.C\n",
+                vec![4],
+            ),
+            (
+                "/*\n * a\n */\n/*\n groovyfmt-ignore UnusedImport\n */\nimport a.B\nimport a.C\n",
+                vec![8],
+            ),
+            (
+                "/* groovyfmt-ignore UnusedImport\n */ import a.B\nimport a.C\n",
+                vec![3],
+            ),
+            (
+                "import a.B /* groovyfmt-ignore UnusedImport\n */\nimport a.C\n",
+                vec![3],
+            ),
             // a colon after the word
-            ("import a.B // groovyfmt-ignore: UnusedImport\nimport a.C\n", vec![2]),
-            ("// groovyfmt-ignore-start: UnusedImport\nimport a.B\n// groovyfmt-ignore-end\nimport a.C\n", vec![4]),
+            (
+                "import a.B // groovyfmt-ignore: UnusedImport\nimport a.C\n",
+                vec![2],
+            ),
+            (
+                "// groovyfmt-ignore-start: UnusedImport\nimport a.B\n// groovyfmt-ignore-end\nimport a.C\n",
+                vec![4],
+            ),
             // another comment is no code
             (
                 "/* groovyfmt-ignore UnusedImport */ /* groovyfmt-ignore UnnecessarySemicolon */ // b\nimport a.B;\nimport a.C\n",
