@@ -433,8 +433,22 @@ struct File<'t> {
     returning: OnceCell<HashSet<usize>>,
     /// The variables of a script's own code, that of its closures included.
     script_names: OnceCell<HashSet<&'t str>>,
+    /// What declares each name in the file (`Cx::is_local`).
+    declarations: OnceCell<HashMap<&'t str, Declarations>>,
+    /// The `expect:` and `then:` blocks of Spock features, in order and apart.
+    conditions: OnceCell<Vec<std::ops::Range<usize>>>,
     shorter: shorter::Facts<'t>,
     avoided: avoided::Facts,
+}
+
+/// All that declares one name in a file: variables, parameters, fields and enum constants.
+#[derive(Default)]
+struct Declarations {
+    /// From the start of the first to the end of the last.
+    all: std::ops::Range<usize>,
+    /// The nodes whose code sees one of them as a variable or parameter, by id, with the byte
+    /// from which it does.
+    scopes: HashMap<usize, usize>,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -744,20 +758,143 @@ impl<'t> Cx<'t, '_> {
         names.contains(name)
     }
 
-    /// Whether `name` is a variable or parameter where the node is: of a method or closure
-    /// around it, or of the script's own code. Another name can be a property, whose getter may
-    /// do something each time.
-    pub fn is_local(&self, name: &str) -> bool {
-        for scope in self.around.iter().rev().map(|s| s.node) {
-            let kind = scope.kind();
-            if is_function(kind) && self.declares(scope, name) {
-                return true;
+    /// Whether `name` is surely a variable or parameter where `n` is: declared before it in a
+    /// block, loop, `catch`, closure or method around it, and nowhere else in the file. Another
+    /// name can be a property, whose getter may do something each time.
+    pub fn is_local(&self, n: Node, name: &str) -> bool {
+        let all = self.file.declarations.get_or_init(|| self.declarations());
+        let Some(known) = all.get(name).filter(|d| !d.scopes.is_empty()) else {
+            return false;
+        };
+        let mut at = n;
+        // deeper code isn't looked at, so that each name in it doesn't go through all around it
+        for _ in 0..100 {
+            let Some(p) = self.parent(at) else {
+                return false;
+            };
+            if known
+                .scopes
+                .get(&p.id())
+                .is_some_and(|from| *from <= n.start_byte())
+            {
+                return p.start_byte() <= known.all.start && known.all.end <= p.end_byte();
             }
-            if is_type(kind) || kind.ends_with("_declaration") {
+            if p.kind().ends_with("_declaration") && p.kind() != "local_variable_declaration"
+                || p.kind() == "class_body"
+            {
                 return false;
             }
+            at = p;
         }
-        self.classes().next().is_none() && self.sees_declaration(name)
+        false
+    }
+
+    fn declarations(&self) -> HashMap<&'t str, Declarations> {
+        let mut all: HashMap<&'t str, Declarations> = HashMap::new();
+        crate::preorder(self.tree.root(), |n| {
+            let mut names = HashSet::new();
+            declared(self.src, n, &mut names);
+            match n.kind() {
+                "field_declaration" => {
+                    let fields = super::unused::declarators(self.src, n);
+                    names.extend(fields.into_iter().map(|(name, _)| name));
+                }
+                "enum_constant" | "record_component" => {
+                    names.insert(name_of(self.src, n));
+                }
+                _ => {}
+            }
+            if !names.is_empty() {
+                let scope = self.scope_of(n);
+                for name in names {
+                    let of_name = all.entry(name).or_insert_with(|| Declarations {
+                        all: n.byte_range(),
+                        scopes: HashMap::new(),
+                    });
+                    of_name.all.end = of_name.all.end.max(n.end_byte());
+                    if let Some((scope, from)) = scope {
+                        of_name.scopes.entry(scope).or_insert(from);
+                    }
+                }
+            }
+            true
+        });
+        all
+    }
+
+    /// The node in which the variable or parameter that `n` declares can be read, by its id, and
+    /// from where. `None` when that isn't sure, and for what is no variable.
+    fn scope_of(&self, n: Node) -> Option<(usize, usize)> {
+        let mut p = self.parent(n)?;
+        match n.kind() {
+            "local_variable_declaration" | "multi_assignment_declaration" => {
+                if annotations(self.src, n).contains(&"Field") {
+                    return None;
+                }
+                while p.kind() == "labeled_statement" {
+                    p = self.parent(p)?;
+                }
+                matches!(
+                    p.kind(),
+                    "block"
+                        | "closure"
+                        | "source_file"
+                        | "switch_case"
+                        | "switch_default"
+                        | "for_statement"
+                )
+                .then(|| (p.id(), n.end_byte()))
+            }
+            "for_in_statement" => Some((n.id(), n.child_by_field_name("body")?.start_byte())),
+            "formal_parameter" | "closure_parameter" => {
+                if p.kind().ends_with("_parameters") {
+                    p = self.parent(p)?;
+                }
+                returns(p.kind()).then(|| (p.id(), n.end_byte()))
+            }
+            "catch_formal_parameter" => {
+                (p.kind() == "catch_clause").then(|| (p.id(), n.end_byte()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `n` is in the `expect:` or `then:` block of a Spock feature, where an assignment
+    /// among the conditions doesn't compile.
+    pub fn in_conditions(&self, n: Node) -> bool {
+        let all = self.file.conditions.get_or_init(|| {
+            let mut all: Vec<std::ops::Range<usize>> = Vec::new();
+            crate::preorder(self.tree.root(), |b| {
+                if !matches!(b.kind(), "block" | "closure") {
+                    return true;
+                }
+                let mut from = None;
+                let mut add = |from: Option<usize>, end| {
+                    if let Some(from) = from
+                        && all.last().is_none_or(|last| last.end <= from)
+                    {
+                        all.push(from..end);
+                    }
+                };
+                for s in b.named_children(&mut b.walk()) {
+                    let label = s
+                        .child_by_field_name("label")
+                        .filter(|_| s.kind() == "labeled_statement");
+                    match label.map(|l| text(l, self.src)) {
+                        None | Some("and") => {}
+                        Some(label) => {
+                            add(from, s.start_byte());
+                            from = matches!(label, "expect" | "then").then(|| s.start_byte());
+                        }
+                    }
+                }
+                add(from, b.end_byte());
+                true
+            });
+            all
+        });
+        let i = all.partition_point(|r| r.end <= n.start_byte());
+        all.get(i).is_some_and(|r| r.start <= n.start_byte())
     }
 
     /// Whether the value of the statement `s` is surely not what its method, closure or script
@@ -775,10 +912,19 @@ impl<'t> Cx<'t, '_> {
         while let Some(n) = next {
             // a script's methods, classes and imports don't run after it
             let runs = !is_comment(n)
-                && !is_type(n.kind())
-                && !matches!(n.kind(), "method_declaration" | "import_declaration");
+                && (!n.kind().ends_with("_declaration")
+                    || matches!(
+                        n.kind(),
+                        "local_variable_declaration" | "multi_assignment_declaration"
+                    ));
             if runs {
-                return n.kind() != "break_statement";
+                let mut s = n;
+                while s.kind() == "labeled_statement"
+                    && let Some(inner) = s.child_by_field_name("statement")
+                {
+                    s = inner;
+                }
+                return s.kind() != "break_statement";
             }
             next = self.after(n);
         }

@@ -43,14 +43,6 @@
 
 ### Fixed
 
-- `--fix` of these rules, all off by default, could change what code does or leave code that doesn't compile. They still report it, and `--fix` now leaves it alone. [Fixing](docs/lint.md#fixing) says when.
-  - UnnecessaryGetter on a method that is no getter, `e.isRetryable()` of a class named `...Exception`. UnnecessaryDotClass on an enum constant or field, `Color.Red.class`. UnnecessaryCast and UnnecessaryBooleanInstantiation, where the file has its own `Map` or `Boolean`, no longer report it.
-  - IfStatementCouldBeTernary, UnnecessaryCast, ExplicitArrayListInstantiation and ExplicitLinkedHashMapInstantiation in a file with `@CompileStatic` or `@TypeChecked`, where the new code has another type.
-  - ExplicitCallToPutAtMethod and CouldBeElvis where a method may return the value: before an `else` or `break`, or as the last statement of a script that has methods after it.
-  - ExplicitCallTo...Method in a Spock interaction, `1 * calc.plus(2) >> 7`.
-  - TernaryCouldBeElvis, UnnecessaryNullCheck, UnnecessaryNullCheckBeforeInstanceOf and UnnecessaryCallForLastElement on a property, whose getter ran once instead of twice; UnnecessaryNullCheck on `x."${f()}"()`, which ran `f()` for a null `x`.
-  - UnnecessaryDoubleInstantiation and UnnecessaryFloatInstantiation of a negative zero.
-- ConfusingTernary writes `x ? [2] : 1` for `!x?1:[2]` with a space after the `?`, as Groovy 4 reads `?[` as an index, and InvertedIfElse keeps the parentheses of `if (!(x = f()))` that Groovy 2.4 needs.
 - UnnecessarySemicolon, on by default, leaves the `;` that is all the last label of a `switch` has: `default: ;`, also with a comment or on its own line. `--fix` removed it, and Groovy 3, 4 and 5 don't compile a label right before the `}`; 2.4 does. 0.33.0 does this too.
 - A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
   A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).

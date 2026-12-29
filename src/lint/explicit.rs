@@ -587,7 +587,10 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
                     "identifier" | "field_access" | "method_invocation" | "subscript_expression"
                 );
                 // the value of an assignment is the value set, that of `putAt` is null
-                let alone = name == "getAt" || cx.statement(n).is_some_and(|s| cx.is_dropped(s));
+                let alone = name == "getAt"
+                    || cx
+                        .statement(n)
+                        .is_some_and(|s| cx.is_dropped(s) && !cx.in_conditions(s));
                 let value = args
                     .get(1)
                     .is_none_or(|a| is_operand(*a) || a.kind() == "binary_expression");
@@ -967,6 +970,18 @@ mod tests {
             "ExplicitLinkedHashMapInstantiation",
             &[
                 "@groovy.transform.CompileStatic\nclass A {\n  Serializable s = new LinkedHashMap()\n}\n",
+            ],
+        );
+    }
+
+    #[test]
+    fn put_at_before_what_does_not_run_and_in_conditions() {
+        reports_only(
+            "ExplicitCallToPutAtMethod",
+            &[
+                "m.putAt('a', 1)\n@interface X { }\n",
+                "def f(c, m) {\n  switch (c) {\n    case 1:\n      m.putAt('a', 1)\n      done: break\n  }\n}\n",
+                "class A extends Specification {\n  def f() {\n    then:\n    p.a == 1\n    p.putAt('b', 2)\n    p.a == 1\n  }\n}\n",
             ],
         );
     }
