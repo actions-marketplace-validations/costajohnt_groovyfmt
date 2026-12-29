@@ -355,17 +355,30 @@ GrailsDuplicateMapping = true
 GrailsPublicControllerMethod = true
 GrailsServletContextReference = true
 GrailsStatelessService = true
+ChainedTest = true
+CoupledTestCase = true
+JUnitAssertAlwaysFails = true
+JUnitAssertAlwaysSucceeds = true
+JUnitAssertEqualsConstantActualValue = false
+JUnitFailWithoutMessage = true
+JUnitPublicField = true
+JUnitSetUpCallsSuper = true
+JUnitStyleAssertions = true
+JUnitTearDownCallsSuper = true
+JUnitUnnecessarySetUp = true
+JUnitUnnecessaryTearDown = true
+JUnitUnnecessaryThrowsException = true
+SpockIgnoreRestUsed = false
+UseAssertEqualsInsteadOfAssertTrue = true
+UseAssertFalseInsteadOfNegation = true
+UseAssertNullInsteadOfAssertEquals = true
+UseAssertSameInsteadOfAssertTrue = true
+UseAssertTrueInsteadOfAssertEquals = true
+UseAssertTrueInsteadOfNegation = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (21):
-#   ChainedTest, CoupledTestCase, CrapMetric, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   NoScriptBindings, OneTopLevelClass, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation
+# Enabled in the source, no groovyfmt equivalent yet (3):
+#   CrapMetric, NoScriptBindings, OneTopLevelClass
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

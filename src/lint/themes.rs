@@ -8,7 +8,8 @@ use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
     exceptions, explicit, generic, grails, import_has, import_name, javadoc, junit, layout,
-    logging, naming, security, serialization, shorter, simplify, sizes, style, unnecessary,
+    logging, naming, security, serialization, shorter, simplify, sizes, style, unit_tests,
+    unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -42,6 +43,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     classes::RULES,
     javadoc::RULES,
     grails::RULES,
+    unit_tests::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -197,6 +199,7 @@ const SHORTER: On = On::theme(shorter::RULES);
 const SIMPLIFY: On = On::theme(simplify::RULES);
 const EXPLICIT: On = On::theme(explicit::RULES);
 const AVOIDED: On = On::theme(avoided::RULES);
+const UNIT_TESTS: On = On::theme(unit_tests::RULES);
 /// The rules of `style`, which have a pass of their own.
 const STYLE: On = On::theme(style::RULES).and(On::of(&["NoFloat"]));
 /// Those of `classes`, which have one too.
@@ -236,6 +239,7 @@ const NEED_MORE: On = RETURNS
         "GStringAsMapKey",
         "GStringExpressionWithinString",
         "LongLiteralWithLowerCaseL",
+        "UseAssertTrueInsteadOfAssertEquals",
     ]));
 
 /// Whether the file is one CodeNarc takes for a test by its name.
@@ -445,6 +449,7 @@ struct File<'t> {
     shorter: shorter::Facts<'t>,
     avoided: avoided::Facts,
     grails: grails::Facts<'t>,
+    unit_tests: unit_tests::Facts,
 }
 
 /// All that declares one name in a file: variables, parameters, fields and enum constants.
@@ -701,6 +706,11 @@ impl<'t> Cx<'t, '_> {
 
     pub fn path(&self) -> &Path {
         self.path
+    }
+
+    /// What the rules of `unit_tests` know about the file.
+    pub fn unit_tests(&self) -> &unit_tests::Facts {
+        &self.file.unit_tests
     }
 
     /// Every node of the kinds the walk looks at, in order.
@@ -1425,7 +1435,7 @@ pub(super) fn check<'t>(
 ) {
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
     let (simplify, explicit) = (on.any(SIMPLIFY), on.any(EXPLICIT));
-    let avoid = on.any(AVOIDED);
+    let (avoid, tests) = (on.any(AVOIDED), on.any(UNIT_TESTS));
     let grails = on.any(GRAILS);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
@@ -1477,6 +1487,9 @@ pub(super) fn check<'t>(
         }
         if grails {
             grails::node(&cx, kind, n, v);
+        }
+        if tests {
+            unit_tests::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {

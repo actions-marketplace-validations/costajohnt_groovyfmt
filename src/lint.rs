@@ -123,6 +123,7 @@ const PARTS: &[&[Rule]] = &[
     classes::RULES,
     javadoc::RULES,
     grails::RULES,
+    unit_tests::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -201,6 +202,7 @@ mod spock;
 mod style;
 mod suppress;
 mod themes;
+mod unit_tests;
 mod unnecessary;
 mod unused;
 
@@ -648,6 +650,7 @@ fn own_lines(src: &str, n: Node) -> Option<Edit> {
 pub(crate) fn example_path(rule: &str, other: &'static str) -> &'static str {
     match rule {
         "GrailsDomainGormMethods" => other,
+        "JUnitAssertEqualsConstantActualValue" => "CartTest.groovy",
         "GrailsStatelessService" => "grails-app/services/BookService.groovy",
         "GrailsPublicControllerMethod" | "GrailsServletContextReference" => {
             "grails-app/controllers/BookController.groovy"

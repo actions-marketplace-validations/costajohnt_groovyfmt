@@ -355,16 +355,27 @@ GrailsDuplicateMapping = true
 GrailsPublicControllerMethod = true
 GrailsServletContextReference = true
 GrailsStatelessService = true
+ChainedTest = true
+CoupledTestCase = true
+JUnitAssertAlwaysFails = true
+JUnitAssertAlwaysSucceeds = true
+JUnitAssertEqualsConstantActualValue = false
+JUnitFailWithoutMessage = true
+JUnitPublicField = true
+JUnitSetUpCallsSuper = true
+JUnitStyleAssertions = true
+JUnitTearDownCallsSuper = true
+JUnitUnnecessarySetUp = true
+JUnitUnnecessaryTearDown = true
+JUnitUnnecessaryThrowsException = true
+SpockIgnoreRestUsed = true
+UseAssertEqualsInsteadOfAssertTrue = true
+UseAssertFalseInsteadOfNegation = true
+UseAssertNullInsteadOfAssertEquals = true
+UseAssertSameInsteadOfAssertTrue = true
+UseAssertTrueInsteadOfAssertEquals = true
+UseAssertTrueInsteadOfNegation = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
-
-# Enabled in the source, no groovyfmt equivalent yet (19):
-#   ChainedTest, CoupledTestCase, JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds,
-#   JUnitFailWithoutMessage, JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions,
-#   JUnitTearDownCallsSuper, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
-#   JUnitUnnecessaryThrowsException, SpockIgnoreRestUsed,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation
 
 # Formatting rules groovyfmt's formatter covers (18):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
