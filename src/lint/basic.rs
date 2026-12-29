@@ -19,7 +19,10 @@ use conditions::{
     in_not, instanceof_not, size_check, two_constants,
 };
 use equality::{equals_and_hash_code, method};
-use exceptions::{dead_code, exception_not_thrown, finally, missing_new};
+use exceptions::{
+    dead_code, exception_not_thrown, finally, missing_new, returns_nothing, returns_value,
+    void_returns,
+};
 use numbers::{
     big_decimal, integer_get_integer, mod_one, random_cast, random_field, random_returned,
 };
@@ -396,15 +399,35 @@ pub(super) const RULES: &[Rule] = &[
 
 /// Listed after Spock's rules, where it was added: the order of `lint::RULES` shows in
 /// `--rules`, SARIF rule indices and docs/lint.md.
-pub(super) const LATE_RULES: &[Rule] = &[Rule {
-    name: "StringLeftShiftDiscarded",
-    default: true,
-    description: "`s << x` as a statement on a local String, which builds a new StringBuffer and leaves s unchanged",
-    why: "On a String, `<<` returns a new StringBuffer holding both values and never changes the String, so `s << x` on its own line does nothing: whatever it was meant to collect is lost (a test that gathers failures into `s` this way never reports them). Reported only for a local declared `String` or with a plain string literal and never assigned anything else, when the statement's value isn't returned (by a closure, a method or a script). To collect into `s`, start from `new StringBuilder()` or write `s += x`; either changes what later code reading `s` gets, so check it (a string later joined to others may need a separator).",
-    bad: "def missing = ''\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
-    good: "def missing = new StringBuilder()\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
-    fixable: false,
-}];
+pub(super) const LATE_RULES: &[Rule] = &[
+    Rule {
+        name: "StringLeftShiftDiscarded",
+        default: true,
+        description: "`s << x` as a statement on a local String, which builds a new StringBuffer and leaves s unchanged",
+        why: "On a String, `<<` returns a new StringBuffer holding both values and never changes the String, so `s << x` on its own line does nothing: whatever it was meant to collect is lost (a test that gathers failures into `s` this way never reports them). Reported only for a local declared `String` or with a plain string literal and never assigned anything else, when the statement's value isn't returned (by a closure, a method or a script). To collect into `s`, start from `new StringBuilder()` or write `s += x`; either changes what later code reading `s` gets, so check it (a string later joined to others may need a separator).",
+        bad: "def missing = ''\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
+        good: "def missing = new StringBuilder()\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "VoidMethodReturnsValue",
+        default: true,
+        description: "a return with a value in a void method, a constructor or a static initializer",
+        why: "Groovy doesn't compile it: `Cannot use return statement with an expression on a method that returns void`. `return null` is allowed. A Jenkins pipeline does run it, as Jenkins rewrites the methods first, so in one only a method with `@NonCPS` is reported.",
+        bad: "class Build {\n    void stop(int code) {\n        return code > 0\n    }\n}",
+        good: "class Build {\n    boolean stop(int code) {\n        return code > 0\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "UnescapedDollar",
+        default: true,
+        description: "a `$` in a double-quoted string with neither a name nor `{` after it",
+        why: "Groovy doesn't compile the file: in a double-quoted string a `$` starts an interpolation. It is common in shell scripts, `$(date)` or `awk '{print $1}'`. Write `\\$`, or use single quotes when the string has no interpolation.",
+        bad: "def day = sh(script: \"echo $(date +%F)\", returnStdout: true)",
+        good: "def day = sh(script: \"echo \\$(date +%F)\", returnStdout: true)",
+        fixable: false,
+    },
+];
 
 /// The node kinds `check` looks at.
 pub(super) const KINDS: &[&str] = &[
@@ -451,12 +474,13 @@ pub(super) const KINDS: &[&str] = &[
     "enum_constant",
 ];
 
-/// Ids of the fields read on every binary expression and call. By name, each lookup
+/// Ids of the fields read on every binary expression, call and method. By name, each lookup
 /// searches the grammar's list of field names.
 struct Fields {
     operator: u16,
     function: u16,
     field: u16,
+    return_type: u16,
 }
 
 fn fields(n: Node) -> &'static Fields {
@@ -468,20 +492,41 @@ fn fields(n: Node) -> &'static Fields {
             operator: id("operator"),
             function: id("function"),
             field: id("field"),
+            return_type: id("return_type"),
         }
     })
 }
 
 /// `nodes`: the nodes of the kinds in `KINDS`, in preorder.
-pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut Vec<Violation>) {
+pub(super) fn check<'a>(
+    path: &std::path::Path,
+    src: &str,
+    tree: &Lazy<'a>,
+    nodes: &[Node<'a>],
+    v: &mut Vec<Violation>,
+) {
     let Some(&first) = nodes.first() else { return };
     let f = fields(first);
     // the ifs of else-if chains already walked from their head (nodes come in preorder)
     let mut chained = HashSet::new();
     let mut concurrent = None;
     let around = std::cell::LazyCell::new(|| types_around(nodes));
+    let pipeline = std::cell::LazyCell::new(|| super::jenkins::is_pipeline(path, tree));
+    // the methods around the node that may not return a value; `None` once looked through
+    let mut voids: Vec<(usize, Option<Node>)> = Vec::new();
     for &n in nodes {
-        match n.kind() {
+        let kind = n.kind();
+        if kind == "return_statement" && !voids.is_empty() {
+            while voids.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
+            let method = voids.last_mut().map(|(_, m)| m);
+            if let Some(m) = method.and_then(|m| m.take_if(|_| returns_value(src, n))) {
+                void_returns(src, tree, m, &around, &pipeline, v);
+            }
+        } else if returns_nothing(src, n, kind, f.return_type) {
+            while voids.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
+            voids.push((n.end_byte(), Some(n)));
+        }
+        match kind {
             "return_statement" | "break_statement" | "continue_statement" => {
                 dead_code(src, tree, n, v);
             }
@@ -699,6 +744,136 @@ mod tests {
         // a doubled `break` has no such reason and is reported
         let src = "switch (x) {\n  case 1:\n    return 1\n    break\n  case 2:\n    throw new E()\n    break\n}\nx = { _, p ->\n  return pipeline {\n    name = p\n  }\n}\nwhile (a) {\n  break\n  break\n}\n";
         assert_eq!(rules(src, "DeadCode"), vec![16]);
+    }
+
+    #[test]
+    fn void_method_returns_value() {
+        let rule = "VoidMethodReturnsValue";
+        // each compiled with Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3, which reject it
+        for src in [
+            "class A { void f() { return 1 } }\n",
+            "class A { void f(x) { if (x) { try { return x } finally { } } } }\n",
+            "class A { void f(x) { switch (x) { case 1: return 1 } } }\n",
+            "class A { void g() { }\n void f() { return g() } }\n",
+            "class A { void f() { return null as String } }\n",
+            "class A { void f() { return { } } }\n",
+            "class A { public <T> void f(T t) { return t } }\n",
+            "class A { @Override static final void f() { return 1 } }\n",
+            "class A { void 'a b'() { return 1 } }\n",
+            "class A { A() { return 1 } }\n",
+            "class A { static { return 1 } }\n",
+            "trait T { void f() { return 1 } }\n",
+            "enum E { X { void f() { return 1 } }\n void f() { } }\n",
+            "void f() { return println('x') }\n",
+            "class A { static void main(String[] a) { return a.length } }\n",
+            "class A { def f() { [1].each { new Runnable() { void run() { return 1 } } } } }\n",
+        ] {
+            assert_eq!(rules(src, rule).len(), 1, "{src}");
+        }
+        // and these compile
+        for src in [
+            "class A { void f() { return } }\n",
+            "class A { void f() { return; } }\n",
+            "class A { void f() {\n  return\n  g()\n} }\n",
+            "class A { void f() { return null } }\n",
+            "class A { void f() { return (null) } }\n",
+            "class A { void f() { return /* c */ null } }\n",
+            "class A { void f() { return // c\n } }\n",
+            "class A { Void f() { return 1 } }\n",
+            "class A { void f() { 1 } }\n",
+            "class A { A() { return null } }\n",
+            "class A { void f() { def c = { return 1 } } }\n",
+            "class A { void f() { Runnable r = () -> { return 1 } } }\n",
+            "class A { void f() { new Object() { def g() { return 1 } } } }\n",
+            "class A { void f() { }\n def g() { return 1 } }\n",
+            // a method without a type, which the grammar takes for a constructor
+            "class A { private static f() { return 1 } }\n",
+            // before Groovy 5 this is the script's own `main`
+            "static void main(String[] a) { return 1 }\n",
+        ] {
+            assert_eq!(rules(src, rule), Vec::<usize>::new(), "{src}");
+        }
+    }
+
+    #[test]
+    fn void_methods_in_one_another() {
+        let class = "new Object() {\n void g() {\n return 2\n }\n def h() { return 3 }\n }";
+        let src = format!("void f() {{\n x.each {{ return 1 }}\n {class}\n return 4\n}}\n");
+        assert_eq!(rules(&src, "VoidMethodReturnsValue"), [5, 9]);
+        for (open, close, most) in [
+            ("void f() { return 1 }\n", "", 8_000),
+            ("void f() { x { return 1 } }\n", "", 8_000),
+            ("void f() { new A() { ", " }; return 1 }\n", 200),
+        ] {
+            let run = |n: usize| {
+                let src = format!("class B {{\n{}{}}}\n", open.repeat(n), close.repeat(n));
+                std::hint::black_box(super::super::lint(&src).unwrap());
+            };
+            crate::scaling::assert_scales_up_to(open, run, most / 32, most, 4, 8);
+        }
+    }
+
+    #[test]
+    fn void_method_of_a_shared_library() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-library-{}", std::process::id()));
+        let src = "class A {\n void f() { return 1 }\n @NonCPS\n void g() { return 1 }\n}\n";
+        for d in [
+            "lib/src/org/x",
+            "lib/vars",
+            "text/src",
+            "text/vars",
+            "app/src",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("lib/vars/deploy.groovy"), "").unwrap();
+        std::fs::write(root.join("text/vars/deploy.txt"), "").unwrap();
+        // the file itself needn't be on disk, as with stdin
+        let found = [
+            "lib/src/org/x/A.groovy",
+            "lib/test/../src/A.groovy",
+            "lib/test/A.groovy",
+            "text/src/A.groovy",
+            "app/src/A.groovy",
+        ]
+        .map(|path| {
+            let found = super::super::lint_file(&root.join(path), src).unwrap();
+            let lines = found.iter().filter(|v| v.rule == "VoidMethodReturnsValue");
+            (path, lines.map(|v| v.line).collect::<Vec<_>>())
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+        let want = [vec![4], vec![4], vec![2, 4], vec![2, 4], vec![2, 4]];
+        assert_eq!(found.clone().map(|(_, lines)| lines), want, "{found:?}");
+    }
+
+    /// Jenkins rewrites the methods of a pipeline (workflow-cps's `CpsTransformer`): the body
+    /// becomes a `throw`, and what it returned the value of the call.
+    #[test]
+    fn void_method_of_a_pipeline() {
+        let src = "void call() { return 1 }\n@NonCPS\nvoid f() { return 1 }\n";
+        for (path, want) in [
+            ("vars/build.groovy", vec![3]),
+            ("Jenkinsfile", vec![3]),
+            ("a/build.groovy", vec![1, 3]),
+            ("a/build.jenkins", vec![3]),
+        ] {
+            let found = super::super::lint_file(std::path::Path::new(path), src).unwrap();
+            let lines = found.iter().filter(|v| v.rule == "VoidMethodReturnsValue");
+            assert_eq!(lines.map(|v| v.line).collect::<Vec<_>>(), want, "{path}");
+        }
+        // a pipeline under any name shows it at its top level
+        for (code, found) in [
+            ("pipeline { }", 0),
+            ("node('linux') { sh 'x' }", 0),
+            ("node { sh 'x' }", 0),
+            ("@Library('x') _", 0),
+            ("library 'x'", 0),
+            ("nodes()", 1),
+            ("def f() { node('x') }", 1),
+        ] {
+            let src = format!("void f() {{ return 1 }}\n{code}\n");
+            assert_eq!(rules(&src, "VoidMethodReturnsValue").len(), found, "{code}");
+        }
     }
 
     /// #212: Groovy 4's `String.leftShift` returns a new StringBuffer.

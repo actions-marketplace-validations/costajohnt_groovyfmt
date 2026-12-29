@@ -25,12 +25,16 @@
 - 8 more CodeNarc rules, on what a project may not want in its code: `Println`, `SystemOutPrint`, `SystemErrPrint`, `Instanceof`, `StatelessClass`, `CloseWithoutCloseable`, `JUnitTestMethodWithoutAssert` and `JUnitPublicNonTestMethod`. All are off by default.
 - An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
 - 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
+- VoidMethodReturnsValue (on by default) reports a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile.
+- UnescapedDollar (on by default) reports a `$` in a double-quoted string with neither a name nor `{` after it, as in `"echo $(date)"`, which Groovy doesn't compile.
 - 28 more CodeNarc rules, on classes and their members, a few classes of the JDK, and collections: `MissingOverrideAnnotation`, `PublicInstanceField`, `PublicMethodsBeforeNonPublicMethods`, `AbstractClassWithoutAbstractMethod`, `AssignCollectionSort`, `NoJavaUtilDate`, `NoFloat`, `UseCollectMany` and others. All are off by default, and none has a fix. Three that groovyfmt left out until now are among them, so that a configuration carries over whole: `VolatileLongOrDoubleField`, `SystemRunFinalizersOnExit` and `NonFinalSubclassOfSensitiveInterface`.
 - 25 more CodeNarc rules, all off by default: 14 on Javadoc comments (`JavadocEmptyFirstLine`, `JavadocEmptyParamTag`, `JavadocMissingParamDescription` and others), and 11 on Grails (`GrailsDomainHasToString`, `GrailsDuplicateConstraint`, `GrailsStatelessService` and others). `--fix` fixes the 11 on empty lines and empty tags in Javadoc.
 - 20 more CodeNarc rules, on tests: `JUnitStyleAssertions`, `UseAssertEqualsInsteadOfAssertTrue`, `UseAssertFalseInsteadOfNegation` and 7 others on JUnit's assertions, `JUnitAssertEqualsConstantActualValue`, `JUnitSetUpCallsSuper` and 3 others on `setUp()` and `tearDown()`, `ChainedTest`, `CoupledTestCase`, `JUnitPublicField`, `JUnitUnnecessaryThrowsException` and `SpockIgnoreRestUsed`. All are off by default, and none has a fix.
 
 ### Changed
 
+- `normalize_spacing` removes the space before the `(` of a call whatever is done with its result: `sh (x).trim()`, `foo (x) + 1`. It left these as written, but Groovy 2.4 to 5 read them the same without the space. It also removes the whitespace at the end of the lines of a comment.
+- UnusedImport reports an import whose class the file only names in full: `a.b.C.f()` needs no `import a.b.C`.
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `--fix` takes the `toString()` off a string with `$` that is the value of a String variable or field: `String s = "a$b".toString()` (UnnecessaryToString).
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
@@ -45,6 +49,7 @@
 
 ### Fixed
 
+- Whitespace after the end of a string or comment over several lines is removed, as at the end of any other line. It was kept.
 - UnnecessarySemicolon, on by default, leaves the `;` that is all the last label of a `switch` has: `default: ;`, also with a comment or on its own line. `--fix` removed it, and Groovy 3, 4 and 5 don't compile a label right before the `}`; 2.4 does. 0.33.0 does this too.
 - A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
   A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).

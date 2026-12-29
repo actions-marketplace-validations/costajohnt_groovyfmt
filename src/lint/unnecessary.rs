@@ -681,7 +681,12 @@ fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
         && x.child_by_field_name("arguments").is_none()
         && x.child_by_field_name("function")
             .is_some_and(|f| f.kind() == "identifier");
-    let sure = !starts && !command && between.trim_matches([' ', '\t']).is_empty();
+    // Groovy doesn't compile the value a void method returns, and a Jenkins pipeline does return it
+    let no_value = cx
+        .parent(body)
+        .and_then(|m| m.child_by_field_name("return_type"))
+        .is_some_and(|t| text(t, cx.src) == "void");
+    let sure = !starts && !command && !no_value && between.trim_matches([' ', '\t']).is_empty();
     v.push(Violation {
         fix: sure.then(|| Edit {
             range: s.start_byte()..x.start_byte(),
@@ -1400,6 +1405,8 @@ pub(super) mod tests {
                 "def f() { return /a/ }\n",
                 "def f() { return /* why */ 1 }\n",
                 "def f() { return g { 1 } }\n",
+                // Jenkins returns it from a pipeline, and elsewhere it doesn't compile
+                "void f() { return 1 }\n",
             ],
         );
         silent(

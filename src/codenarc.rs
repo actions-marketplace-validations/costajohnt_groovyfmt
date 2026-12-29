@@ -2069,6 +2069,8 @@ mod tests {
                         | "Groovy24EmptyElement"
                         | "StringLeftShiftDiscarded"
                         | "NegatedInCheck"
+                        | "VoidMethodReturnsValue"
+                        | "UnescapedDollar"
                         | "UnintendedRegexPattern"
                         | "ContradictoryComparison"
                         | "ImpossibleSizeCheck"

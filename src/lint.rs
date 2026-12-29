@@ -209,11 +209,10 @@ mod unused;
 pub(crate) use ast::Source;
 pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
-use general::{
-    constant_value, has_interpolation, import_has, is_empty_block, is_literal, rebound, words,
-};
+use general::{constant_value, has_interpolation, is_empty_block, is_literal, rebound, words};
 pub(crate) use general::{
-    dollar_names, dotted, hubitat_include, import_name, import_property_names, joins_declaration,
+    dollar_names, dotted, ends_full_name, hubitat_include, import_has, import_name,
+    import_property_names, joins_declaration,
 };
 pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
 pub(crate) use jenkins::library_step;
@@ -413,6 +412,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     let local = std::cell::OnceCell::new();
     let source = ast::lazy(src, tree.root_node());
     general::imports(src, &nodes, &about, &mut v);
+    general::unescaped_dollars(src, &nodes, &about, &mut v);
     jenkins::check(path, src, &source, tree.root_node(), &mut v);
     gradle::check(path, &source, tree.root_node(), base.gradle, &mut v);
     let mut kept = std::collections::HashSet::new();
@@ -457,7 +457,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         directives,
         themed,
     ] = by_module;
-    basic::check(src, &source, &basic_nodes, &mut v);
+    basic::check(path, src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(
         src,
@@ -806,6 +806,82 @@ mod tests {
         // a `$` in a single-quoted string is text
         let src = "import a.X\ndef s = '''\n\"${X}\"\n'''\n";
         assert_eq!(rules(src), vec![("UnusedImport", 1)]);
+    }
+
+    /// `a.b.C` is that class without the import too.
+    #[test]
+    fn a_full_name_is_no_use_of_the_import() {
+        for (used, unused) in [
+            ("a.b.C.f()", true),
+            ("new a.b.C()", true),
+            ("a.b.C x = null", true),
+            ("x = a.b.C", true),
+            ("a.b.C.f(); C.f()", false),
+            ("new a.b.C(C)", false),
+            ("x.a.b.C.f()", false),
+            ("b.C.f()", false),
+            ("d.C.f()", false),
+            ("C.f()", false),
+            ("f(\"${a.b.C.x}\")", false),
+            ("// a.b.C", false),
+        ] {
+            let src = format!("import a.b.C\n{used}\n");
+            let found = rules(&src);
+            assert_eq!(found.contains(&("UnusedImport", 1)), unused, "{used}");
+        }
+        // which class `C` is hangs on both imports
+        let both = "import a.b.C\nimport d.C\na.b.C.f()\n";
+        assert!(rules(both).iter().all(|(rule, _)| *rule != "UnusedImport"));
+        // the alias is another name, and a static import another thing
+        let src = "import a.b.C as D\nimport static a.b.C.x\na.b.C.f(D, x)\n";
+        assert_eq!(rules(src), vec![]);
+    }
+
+    #[test]
+    fn unescaped_dollar() {
+        // each tried on Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3; `false` compiles on one of them
+        for (code, found) in [
+            (r#""a $(b)""#, true),
+            (r#""$ a""#, true),
+            (r#""a$""#, true),
+            (r#""""$""""#, true),
+            (r#""$1""#, true),
+            (r#""\\$(a)""#, true),
+            (r#""$a$""#, true),
+            (r#""${a}$(b)""#, true),
+            (r#""${"$(b)"}""#, true),
+            (r#"["$(a)": 1]"#, true),
+            ("\"\"\"a\n $\n\"\"\"", true),
+            (r#""\$(a)""#, false),
+            (r#""$a ${a} $a.b""#, false),
+            (r#""$é""#, false),
+            (r#""$\u0061""#, false),
+            ("'$(a)'", false),
+            ("'''$(a)'''", false),
+            ("/$(a)$/", false),
+            ("$/$(a)/$", false),
+            ("a // $(b)", false),
+            // the grammar reads `"${` in `"""` as text
+            (r#""""f("${'$'}b/${'$'}c")""""#, false),
+            (r#""""{"v":"${a("${b}", '$1')}"}""""#, false),
+        ] {
+            let found_in = |src: &str| {
+                let vs = lint(src).unwrap();
+                vs.iter().filter(|v| v.rule == "UnescapedDollar").count()
+            };
+            let n = found_in(&format!("x = {code}\n"));
+            assert_eq!(n, usize::from(found), "{code}");
+        }
+        // at the dollar, and once for a string
+        let mut vs = lint("x = \"\"\"a\n  ${b} $(c) $(d)\n\"\"\"\n").unwrap();
+        vs.retain(|v| v.rule == "UnescapedDollar");
+        assert_eq!((vs.len(), vs[0].line, vs[0].col), (1, 2, 8));
+        let run = |n: usize| {
+            let one = "${a} $(b) ".repeat(n);
+            let src = format!("x = \"{one}\"\n{}", "y = \"$ a\"\n".repeat(n));
+            std::hint::black_box(lint(&src).unwrap());
+        };
+        crate::scaling::assert_scales_up_to("lone dollars", run, 250, 8_000, 4, 8);
     }
 
     #[test]
@@ -1413,7 +1489,10 @@ mod tests {
         for (name, src) in [
             ("A.groovy", more),
             ("B.groovy", "// groovyfmt-ignore DeadCode\nprintln 1\n"),
-            ("C.groovy", "class D {\n}\n"),
+            (
+                "C.groovy",
+                "class D {\n void f() { return 1 }\n def s = \"$(a)\"\n}\n",
+            ),
             ("Jenkinsfile", jenkins),
             (
                 "Jenkinsfile",

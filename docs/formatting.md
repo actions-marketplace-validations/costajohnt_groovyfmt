@@ -7,7 +7,7 @@ By default, formatting changes whitespace only:
 - Every line is re-indented from the parse tree (blocks, closures, argument lists, list and map literals, continued expressions, Spock `when:` / `then:` blocks).
 - A line that starts with `+` or `-` stands on its own, as in Groovy, so it is not indented under the line before, unless parentheses, brackets or an operator are still open there. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before.
 - Trailing whitespace is removed, runs of blank lines collapse to one, and the file ends with one newline.
-- Lines inside multi-line strings and comments are left exactly as they are.
+- Lines inside multi-line strings and comments are left exactly as they are. With [`normalize_spacing`](#spacing-within-lines), the whitespace at the end of the lines of a comment goes.
 - Tabs after the indent stay tabs, except on a line whose indent moves by other than a whole tab stop (8 columns, or `indent` with `use_tabs`): there a tab between two tokens becomes the spaces up to its tab stop of the line as written, so tab-aligned columns (`\t\tname:\t\t\t"x"` above `\t\tmultiple:\t\ttrue`) still line up under the new indent. These are the same tabs, turned into the same spaces, as [`normalize_spacing`](#spacing-within-lines) expands, so running it on default-formatted output gives what running it on the original does. Tabs in strings and comments, and in gaps `normalize_spacing` leaves as written (such as before a trailing comment), stay.
 - A Hubitat `#include namespace.Library` line that starts at column 0 is kept as written. The hub expands it before compiling and Groovy itself rejects it, so groovyfmt reads it as a comment: the rest of the file is formatted and linted, and lint ignores the line.
 - Groovy 2.4's empty argument, list element or map entry (`foo(a,,b)`, `[a, , b]`, `[a: 1,, b: 2]`) is kept as written: the spaces between its commas and after the last one never change, and no line breaks there. Groovy 3 and later reject it; the lint rule [Groovy24EmptyElement](lint.md#general) reports it.
@@ -22,14 +22,14 @@ In-place writes go to a temporary file beside the original, which is then rename
 
 ## Spacing within lines
 
-With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces between tokens on each line. It never adds or removes a line break and never touches strings, GString interpolations or comments.
+With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces between tokens on each line. It never adds or removes a line break and never touches strings, GString interpolations or comments, except for the whitespace at the end of a comment's lines.
 
 ### The style
 
 - one space around binary operators, assignment (`=`, `+=`), `?` and `:` in a ternary, `?:`, `->`, `**`, `as`, `in` and `instanceof`
 - one space after a comma and none before it; none before a `;`, one after it
 - no space inside `(…)` or `[…]`, and none inside `<…>` of a generic type (`Map<String, Integer>`)
-- no space between a call, constructor, annotation or method declaration and its `(` (`foo(x)`, `new Foo()`, `@Ann(x)`, `def f(a)`), one after `if`, `for`, `while`, `switch`, `catch` and `synchronized`
+- no space between a call, constructor, annotation or method declaration and its `(` (`foo(x)`, `foo(x).bar()`, `new Foo()`, `@Ann(x)`, `def f(a)`), one after `if`, `for`, `while`, `switch`, `catch` and `synchronized`
 - one space before a `{`, inside a one-line `{ … }` and around `else`, `catch` and `finally` after a `}`
 - in map entries, named arguments, labels and `case x:`, no space before the `:`, and one after it in map entries and named arguments
 - no space after a prefix operator (`-x`, `!x`, `*args`) or before a postfix one (`i++`), around `::`, or before the `[` of an array type (`String[]`), and one after a cast (`(String) x`)
@@ -44,7 +44,6 @@ Some spacing is left as written because changing it could change what the code m
 - member access (`.`, `?.`, `*.`, `.&`)
 - ranges (`1..n`)
 - a subscript after a space (`a [1]`)
-- a call with a space before `(` whose result is used further (`foo (x).bar()`, `foo (x) + 1`), which Groovy may read as a command call
 - a binary operator with a space before it and none after (`a -b`, `println -1`)
 - `<` and `>` comparisons chained like a generic type (`x as Kind<Path>[]`)
 - a closure parameter's default (`{ int b=2 -> }`)
