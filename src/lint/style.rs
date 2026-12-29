@@ -108,7 +108,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "PrivateFieldCouldBeFinal",
         default: false,
-        description: "a private field without annotations that is set either where it is declared or in a constructor, and nowhere else in the file; not one that `ignoreFieldNames` has, nor, with `ignoreJpaEntities`, one of a class marked `@Entity` or `@MappedSuperclass`",
+        description: "a private field without annotations that is set either where it is declared or in a constructor of its class, and nowhere else in the file; not one that `ignoreFieldNames` has, nor, with `ignoreJpaEntities`, one of a class marked `@Entity` or `@MappedSuperclass`",
         why: "`final` tells the reader that the field never changes, and other threads always see its value.",
         bad: "class Shop {\n    private List orders = []\n\n    void add(order) {\n        orders << order\n    }\n}",
         good: "class Shop {\n    private final List orders = []\n\n    void add(order) {\n        orders << order\n    }\n}",
@@ -249,12 +249,23 @@ struct Assigned<'t> {
     set: HashSet<&'t str>,
 }
 
+/// A private field that isn't final.
+struct Private<'t> {
+    class: usize,
+    /// Where its name is.
+    id: Node<'t>,
+    name: &'t str,
+    has_value: bool,
+    is_static: bool,
+}
+
 /// The fields of a file that the rules come back to, by the id of their class.
 #[derive(Default)]
 struct Fields<'t> {
-    /// That PrivateFieldCouldBeFinal looks at: with where the name is, and whether the
-    /// declaration has a value.
-    private: Vec<(usize, Node<'t>, &'t str, bool)>,
+    /// That PrivateFieldCouldBeFinal looks at.
+    private: Vec<Private<'t>>,
+    /// All of them.
+    all: HashSet<(usize, &'t str)>,
     /// `static final` ones.
     constants: HashSet<(usize, &'t str)>,
 }
@@ -379,13 +390,18 @@ pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
         }
         true
     });
-    for (class, field, name, has_value) in fields.private {
-        let built = assigned.built.contains(&(class, name));
-        if has_value != built && !assigned.set.contains(name) {
+    // a constructor can only set the final fields of its own class
+    let elsewhere = assigned.built.iter().filter(|b| !fields.all.contains(*b));
+    assigned.set.extend(elsewhere.map(|(_, name)| *name));
+    for f in fields.private {
+        let built = assigned.built.contains(&(f.class, f.name));
+        // nor static ones, which only the class itself can set
+        let once = f.has_value != built && !(f.is_static && built);
+        if once && !assigned.set.contains(f.name) {
             v.push(at(
-                field,
+                f.id,
                 "PrivateFieldCouldBeFinal",
-                format!("{} is never set again, so it can be final", quoted(name)),
+                format!("{} is never set again, so it can be final", quoted(f.name)),
             ));
         }
     }
@@ -745,6 +761,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
                 continue;
             };
             let name = text(id, src);
+            fields.all.insert((n.id(), name));
             if fixed && has_modifier(*f, "final") {
                 fields.constants.insert((n.id(), name));
             }
@@ -776,7 +793,13 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
                     .names("PrivateFieldCouldBeFinal", "ignoreFieldNames", name)
             {
                 let value = d.child_by_field_name("value").is_some();
-                fields.private.push((n.id(), id, name, value));
+                fields.private.push(Private {
+                    class: n.id(),
+                    id,
+                    name,
+                    has_value: value,
+                    is_static: fixed,
+                });
             }
         }
         instance |= !fixed;
@@ -1191,6 +1214,29 @@ mod tests {
         assert_eq!(found(rule, &class("A(c) { this.b = c }")), [2, 3]);
         // the parameter, not the field
         assert_eq!(found(rule, &class("A(b) { b = 1 }")), [2]);
+        // Groovy 2.4 to 5 compile and run these with `final`
+        for rest in [
+            "A() { b = 1 }\n  A(int c) { }",
+            "A() { this(1); b = 1 }\n  A(int c) { b = c }",
+            "A() { b = 1; b = 2 }",
+            "A() { for (c in 1..3) { b = c } }",
+            "A() { b += 1 }",
+            "A() { b++ }",
+            "A(c) { if (c) { b = 1 } }",
+        ] {
+            assert_eq!(found(rule, &class(rest)), [2, 3], "{rest}");
+        }
+        // and none of these
+        let own = "class A {\n  private a = 1\n  class B {\n    private a\n    B() { a = 2 }\n  }\n}\n";
+        assert_eq!(found(rule, own), [2, 4]);
+        for src in [
+            "class A { private static int a; A() { a = 1 } }\n",
+            "class A { private int a = 1; class B { B() { a = 2 } } }\n",
+            "class A { private a; A() { b { a = 1 } } }\n",
+            "class A { private a; A() { new B() { def c() { a = 1 } } } }\n",
+        ] {
+            assert!(found(rule, src).is_empty(), "{src}");
+        }
         for rest in [
             "A() { c { b = 1 } }\ndef f() { a = 2 }",
             "A() { a = 1 }",

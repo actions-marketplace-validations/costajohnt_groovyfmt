@@ -791,7 +791,7 @@ Where these differ from CodeNarc on purpose:
 | NestedForLoop | off | a `for` in another `for` |
 | NoDouble | off | a field, variable, parameter of a method or return type declared as `double` or `Double` |
 | ParameterReassignment | off | a parameter of a method or closure that is assigned to with `=` |
-| PrivateFieldCouldBeFinal | off | a private field without annotations that is set either where it is declared or in a constructor, and nowhere else in the file; not one that `ignoreFieldNames` has, nor, with `ignoreJpaEntities`, one of a class marked `@Entity` or `@MappedSuperclass` |
+| PrivateFieldCouldBeFinal | off | a private field without annotations that is set either where it is declared or in a constructor of its class, and nowhere else in the file; not one that `ignoreFieldNames` has, nor, with `ignoreJpaEntities`, one of a class marked `@Entity` or `@MappedSuperclass` |
 | StaticFieldsBeforeInstanceFields | off | a static field below a field of the instances |
 | StaticMethodsBeforeInstanceMethods | off | a static method below an instance method that is as visible as it (public, protected or private), unless the option `ignoreMethodNames` has it |
 
@@ -803,7 +803,7 @@ Where they differ from CodeNarc on purpose:
 - JUnitPublicProperty leaves Spock specs alone, where `def x = ...` is the usual way to set up what a feature uses. It also leaves out a property with an annotation, which the framework may need to be public, as JUnit 4 does for `@Rule`.
 - JavaIoPackageAccess leaves a class of the same name alone that the file imports from another package, and so does ImplementationAsType.
 - ParameterReassignment also looks at the parameters of a constructor.
-- PrivateFieldCouldBeFinal leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
+- PrivateFieldCouldBeFinal leaves out a static field that a constructor sets and a field that the constructor of another class sets, neither of which can be final. It also leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
 - StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
 
 ### JUnit tests
