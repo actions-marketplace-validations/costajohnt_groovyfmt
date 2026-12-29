@@ -44,6 +44,8 @@
 - UnnecessarySemicolon, on by default, leaves the `;` that is all the last label of a `switch` has: `default: ;`, also with a comment or on its own line. `--fix` removed it, and Groovy 3, 4 and 5 don't compile a label right before the `}`; 2.4 does. 0.33.0 does this too.
 - A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
   A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
+- CodeNarc's suppressions cover what they do there in more cases. `codenarc-enable A` after `codenarc-disable A, B` leaves B off, and A is on again from that line. The directives count anywhere in a comment (`// NOPMD codenarc-disable-line A`). `@SuppressWarnings` on the only class of a file, or on its package, covers the whole file, and on an enum constant that constant.
+- `groovyfmt-ignore` covers its own line when the code comes after it, `/* groovyfmt-ignore UnusedImport */ import a.B`, and a comment of several lines covers the line after its end. It covered the line after its first. `groovyfmt-ignore: UnusedImport`, with a colon, counts too.
 - Default rules no longer report these:
   - UnusedVariable, UnusedPrivateField and UnusedPrivateMethod: a name with a letter outside of ASCII that is only used in a string, `"$grün"`. The same for UnusedMethodParameter.
   - UnusedVariable: the types of a template's model, `modelTypes = { String title }`, and of any closure passed to a call that holds nothing but declarations without a value.

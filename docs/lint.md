@@ -1092,16 +1092,18 @@ A comment can turn rules off for part of a file. Without a rule list it covers e
 
 | Comment | Covers |
 |---|---|
-| `// groovyfmt-ignore [Rule, ...]` | its own line when it follows code there; the next line when it stands alone |
+| `// groovyfmt-ignore [Rule, ...]` | its own line when there is code on it, before or after the comment; the line after the comment when there is none |
 | `// groovyfmt-ignore-start [Rule, ...]` ... `// groovyfmt-ignore-end` | every line from the start comment to the end comment (or to the end of the file) |
 
 CodeNarc's own forms work unchanged, so a project moving from CodeNarc keeps its suppressions:
 
 | Form | Covers |
 |---|---|
-| `// codenarc-disable [Rule, ...]` ... `// codenarc-enable [Rule, ...]` | from the disable comment to an enable comment for the same rules (or the end of the file); a bare `codenarc-enable` ends them all |
+| `// codenarc-disable [Rule, ...]` ... `// codenarc-enable [Rule, ...]` | each rule from the disable comment to the line before an enable comment that names it (or the end of the file); a bare `codenarc-enable` ends them all |
 | `// codenarc-disable-line [Rule, ...]` | its own line |
-| `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field or variable it annotates; on an import, the whole file. `'all'` and `'CodeNarc'` mean every rule |
+| `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field, enum constant or variable it annotates. On an import, on the package, or on a class that is all there is in the file (no other class in it or beside it, and no script), the whole file. `'all'` and `'CodeNarc'` mean every rule |
+
+As in CodeNarc, a comment can have other text before the directive: `// NOPMD codenarc-disable-line UnusedImport`.
 
 npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A rule can have its category in front (`basic.DeadCode`), and `all` means every rule, as no rule at all does:
 
