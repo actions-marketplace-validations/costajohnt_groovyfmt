@@ -780,7 +780,9 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
             .any(|a| matches!(*a, "Entity" | "MappedSuperclass"));
     let mut instance = false;
     for f in all.iter().filter(|m| m.kind() == "field_declaration") {
+        // asked once for all the names of the declaration
         let fixed = n.kind() == "interface_declaration" || is_static(*f);
+        let constant = fixed && has_modifier(*f, "final");
         let marked = annotations(src, *f);
         let property = !VISIBLE.iter().any(|m| has_modifier(*f, m)) && marked.is_empty();
         let could = !entity
@@ -798,7 +800,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
             };
             let name = text(id, src);
             fields.all.insert((n.id(), name));
-            if fixed && has_modifier(*f, "final") {
+            if constant {
                 fields.constants.insert((n.id(), name));
             }
             if fixed && instance {

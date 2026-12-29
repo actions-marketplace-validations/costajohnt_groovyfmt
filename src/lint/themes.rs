@@ -412,6 +412,8 @@ struct File<'t> {
     /// classes are `Serializable`.
     heads: RefCell<HashMap<usize, Rc<Head<'t>>>>,
     serializable: RefCell<HashMap<usize, bool>>,
+    /// The field declarations asked about, by their node ids, and which declare a logger.
+    loggers: RefCell<HashMap<usize, bool>>,
     /// What the file calls `lock()` or the like on.
     locks: OnceCell<HashSet<&'t str>>,
     /// The names in the file's `synchronized` blocks and methods.
@@ -651,6 +653,13 @@ impl<'t> Cx<'t, '_> {
                 .iter()
                 .any(|t| self.is_jdk(t, "java.io", "Serializable"))
         })
+    }
+
+    /// Whether the field declaration `f`, which can be of many names, declares a logger, as
+    /// `look` says.
+    pub fn is_logger(&self, f: Node<'t>, look: impl FnOnce(Node<'t>) -> bool) -> bool {
+        let mut all = self.file.loggers.borrow_mut();
+        *all.entry(f.id()).or_insert_with(|| look(f))
     }
 
     /// Whether any scope is around the node.
@@ -1910,6 +1919,33 @@ pub(super) mod tests {
             std::hint::black_box(walk(&src));
         };
         crate::scaling::assert_scales_up_to("static methods", run, 125, 2_000, 4, 8);
+    }
+
+    #[test]
+    fn one_declaration_of_many_names_is_read_once() {
+        let names = |n: usize| -> Vec<String> { (0..n).map(|i| format!("a{i}")).collect() };
+        // StaticFieldsBeforeInstanceFields and the other rules of `style`
+        let fields = |n: usize| {
+            let src = format!("class A {{\nstatic def {}\n}}\n", names(n).join(", "));
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("static fields", fields, 125, 2_000, 4, 8);
+        // SerialVersionUID
+        let versions = |n: usize| {
+            let all = vec!["serialVersionUID"; n].join(", ");
+            std::hint::black_box(walk(&format!("class A extends B {{\ndef {all}\n}}\n")));
+        };
+        crate::scaling::assert_scales_up_to("versions", versions, 125, 2_000, 4, 8);
+        // LoggingSwallowsStacktrace
+        let logs = |n: usize| {
+            let (all, calls) = (names(n), names(n).join(".error(e)\n"));
+            let src = format!(
+                "class A {{\ndef {}\ndef m() {{\ntry {{ }} catch (e) {{\n{calls}\n}}\n}}\n}}\n",
+                all.join(", ")
+            );
+            std::hint::black_box(walk(&src));
+        };
+        crate::scaling::assert_scales_up_to("logs", logs, 125, 2_000, 4, 8);
     }
 
     #[test]
