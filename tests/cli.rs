@@ -4395,10 +4395,11 @@ fn lint_names_the_layout_rules_it_leaves_out() {
     d.write("A.groovy", "f()\n");
     d.write("sub/B.groovy", "f()\n");
     let o = run(&d.0, &["--lint"], None);
-    assert_eq!((stdout(&o).as_str(), stderr(&o).as_str()), ("", line));
+    assert_eq!(stdout(&o), "");
+    assert_eq!(stderr(&o), format!("0 violations in 2 files\n{line}"));
     assert_eq!(o.status.code(), Some(0));
     let o = run(&d.0, &["--lint", "--output-format", "json"], None);
-    assert!(!stdout(&o).contains("layout") && stderr(&o) == line);
+    assert!(!stdout(&o).contains("layout") && stderr(&o).ends_with(line));
     // not where the formatter runs, for a buffer, or in the list of rules
     for (args, input) in [
         (&["--check"][..], None),
@@ -4420,7 +4421,8 @@ fn lint_names_the_layout_rules_it_leaves_out() {
     // nor with a config of groovyfmt's own
     d.write(".groovylintrc.json", &both);
     d.write(".groovyfmt.toml", "");
-    assert_eq!(stderr(&run(&d.0, &["--lint", "."], None)), "");
+    let o = run(&d.0, &["--lint", "."], None);
+    assert!(!stderr(&o).contains("layout"), "{}", stderr(&o));
 }
 
 #[test]
