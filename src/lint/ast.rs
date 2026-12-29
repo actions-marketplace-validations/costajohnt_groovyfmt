@@ -307,16 +307,16 @@ pub(super) fn is_method(src: &str, n: Node) -> bool {
 
 /// A variable or a chain of plain property reads, `a` or `this.a.b`: the same text means the
 /// same value.
-pub(super) fn is_path(n: Node) -> bool {
-    match n.kind() {
-        "identifier" => true,
-        "field_access" => {
-            n.child_by_field_name("object").is_some_and(is_path)
-                && n.child_by_field_name("field")
-                    .is_some_and(|f| f.kind() == "identifier")
+pub(super) fn is_path(mut n: Node) -> bool {
+    while n.kind() == "field_access" {
+        let field = n.child_by_field_name("field");
+        let object = n.child_by_field_name("object");
+        match object.filter(|_| field.is_some_and(|f| f.kind() == "identifier")) {
+            Some(o) => n = o,
+            None => return false,
         }
-        _ => false,
     }
+    n.kind() == "identifier"
 }
 
 /// Whether `n` (a declaration) has the modifier token `m`.

@@ -724,6 +724,11 @@ mod tests {
         assert_eq!(rules(src, "ReturnFromFinallyBlock"), vec![2]);
         assert_eq!(rules(src, "ThrowExceptionFromFinallyBlock"), vec![5]);
         assert_eq!(rules(src, "AssertWithinFinallyBlock"), vec![8]);
+        // once, for the innermost of nested ones
+        let src = "try { f() } finally {\n  try { g() } finally {\n    if (a) { return 1 }\n    throw e\n    assert x\n  }\n  return 2\n}\n";
+        assert_eq!(rules(src, "ReturnFromFinallyBlock"), vec![3, 7]);
+        assert_eq!(rules(src, "ThrowExceptionFromFinallyBlock"), vec![4]);
+        assert_eq!(rules(src, "AssertWithinFinallyBlock"), vec![5]);
     }
 
     #[test]

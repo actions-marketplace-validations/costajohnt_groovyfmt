@@ -44,8 +44,14 @@
 - UnnecessarySemicolon, on by default, leaves the `;` that is all the last label of a `switch` has: `default: ;`, also with a comment or on its own line. `--fix` removed it, and Groovy 3, 4 and 5 don't compile a label right before the `}`; 2.4 does. 0.33.0 does this too.
 - A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
   A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
-- Suppressions do what they do in CodeNarc in five more places. `codenarc-enable A` after `codenarc-disable A, B` leaves B off, and A is on again from that line. The directives count anywhere in a comment (`// NOPMD codenarc-disable-line A`). `@SuppressWarnings` on the only class of a file, or on its package, covers the whole file, and on an enum constant that constant.
+- CodeNarc's suppressions cover what they do there in more cases. `codenarc-enable A` after `codenarc-disable A, B` leaves B off, and A is on again from that line. The directives count anywhere in a comment (`// NOPMD codenarc-disable-line A`). `@SuppressWarnings` on the only class of a file, or on its package, covers the whole file, and on an enum constant that constant.
 - `groovyfmt-ignore` covers its own line when the code comes after it, `/* groovyfmt-ignore UnusedImport */ import a.B`, and a comment of several lines covers the line after its end. It covered the line after its first. `groovyfmt-ignore: UnusedImport`, with a colon, counts too.
+- Default rules no longer report these:
+  - UnusedVariable, UnusedPrivateField and UnusedPrivateMethod: a name with a letter outside of ASCII that is only used in a string, `"$grün"`. The same for UnusedMethodParameter.
+  - UnusedVariable: the types of a template's model, `modelTypes = { String title }`, and of any closure passed to a call that holds nothing but declarations without a value.
+  - UnusedVariable: a variable that is only used in a `case` with several values, `case 1, name:`.
+  - ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock and AssertWithinFinallyBlock reported a statement in nested `finally` blocks once for each of them. It is one report now.
+- Code nested over 2,000 levels deep in a Spock `expect:` or `then:` block no longer overflows the stack, which ended the whole run. Five other checks that followed nested code in the same way have been changed too.
 - A line that starts with `+` or `-` now stands on its own, as in Groovy, so formatting moves it left: a row `-5 || 0` of a Spock table lines up with the others, and so does `++x`. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before ([#399](https://github.com/costajohnt/groovyfmt/issues/399)).
 - A command call whose argument starts with a name reads as one statement: `println x`, `delete fileTree(dir) { ... }`, `foo a + b`. It read as two, or with a closure as a method `fileTree` whose type is `delete`. `String x` with no value is a declaration, `f { }.g()` calls `g` on what `f` returns, and a `/* */` at the start of a line no longer joins its statement to the one before. In 24,072 files of seven open source projects, 1,898 read differently.
   - Lint rules see these as they are. UnusedVariable also reports an unused `String x`, and UnnecessarySetter `setB c`. UnusedMethodParameter, MethodSize and ImplicitReturnStatement no longer take a call for a method, and GradleRemovedApi no longer reports a bare read of a report's `destination`.
@@ -56,6 +62,13 @@
 - `--fix` no longer drops a fix because another report in the file gets one by it.
 - The regular expressions of all configs in a run may take 8 MB of memory together, and equal ones are compiled once. Each had a limit of its own, so a config with many could take gigabytes. One that goes over is an error, which names it. A run that only formats compiles none, and the language server reads a config again only when it or a ruleset of it has changed.
 - `--import-codenarc` stops with an error where the references in a ruleset take more than 16 MiB with the rules they copy, or are more than 10,000. It could use up the memory below its limit of 100,000.
+- The regular expressions of options match as in Java in more places:
+  - With `(?x)`, a `[` in a comment is part of the comment, and white space in `\Q...\E` counts.
+  - `.` doesn't match U+0085, U+2028 and U+2029.
+  - `(?m)(?-m)a$` matches at the end of a file and not at the end of each line.
+  - `(?m)^$` doesn't report the end of a file that ends in a line break.
+  - `[+--]` and `[--|]` are ranges. The first was an error, the second only a `-`.
+  - What Java refuses is refused (`a{,2}`, `\u{41}`), and so is what differs: a `{` after `\R`, a `-` after `\v` in a class, an empty `\Q\E`.
 - A baseline that is a FIFO is an error. groovyfmt waited for it to be written to.
 - `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.

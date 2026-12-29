@@ -264,7 +264,14 @@ These rules have options of their own:
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
-Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which. `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which.
+
+They match what Java's do, but for four things:
+
+- `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+- `^` and `$` with `(?m)` know the line breaks `\n`, `\r` and `\r\n`. Java also has U+0085, U+2028 and U+2029. In a file with one of those, IllegalRegex and RequiredRegex look up to there for such a pattern, and report that they went no further.
+- A `^` with `(?m)` that comes after a line break in the pattern (`a\n^`) also matches at the end of a file.
+- `\R` in a group that is repeated, as in `(a|\R){2}`, or before a `\n` can take the two characters of one `\r\n` for two line breaks.
 
 ## Rules
 
@@ -352,7 +359,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 |---|---|---|
 | UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
-| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
+| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), the model of a template (`modelTypes = { String title }`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
 #### What counts as a use
 
