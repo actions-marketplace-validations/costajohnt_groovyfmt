@@ -476,7 +476,7 @@ fn keywords(cx: &Cx, n: Node, all: &[Node], nested: bool, v: &mut Vec<Violation>
         .filter_map(|f| strings(cx, f.value?))
         .flatten()
         .collect();
-    let is_constant = |f| n.kind() == "interface_declaration" || has_modifier(f, "static");
+    let is_constant = |f: Node| n.kind() == "interface_declaration" || has_modifier(f, "static");
     let has_column = |f: Node| {
         !is_constant(f)
             && f.child_by_field_name("type")
@@ -1111,12 +1111,24 @@ mod tests {
         assert_eq!(with("A.groovy", src, GORM, to), [2, 4]);
     }
 
+    /// What the rules here report, and no other's.
+    fn lint_here(path: &str, src: &str) -> Vec<Violation> {
+        let on: String = RULES
+            .iter()
+            .map(|r| format!("{} = true\n", r.name))
+            .collect();
+        let cfg = format!("[lint]\nextends = []\n{on}");
+        let cfg = crate::config::Config::parse(&cfg).unwrap();
+        let cx = crate::lint::Context::new(|_| None).for_config(&cfg);
+        crate::lint::lint_with(std::path::Path::new(path), src, &cx).expect("parses")
+    }
+
     #[test]
     fn long_files_take_linear_time() {
         let long = |what: &str, path: &'static str, make: &dyn Fn(usize) -> String| {
             let run = |n: usize| {
-                let vs = crate::lint::lint_file(std::path::Path::new(path), &make(n));
-                std::hint::black_box(vs.expect("parses"));
+                let vs = lint_here(path, &make(n));
+                std::hint::black_box(vs);
             };
             crate::scaling::assert_scales_up_to(what, run, 250, 16_000, 4, 8);
         };
@@ -1208,8 +1220,6 @@ mod tests {
             ("[#1]", "servletContext, "),
             ("f #1", "servletContext, "),
             ("def a#", ", servletContext"),
-            ("a#", " + servletContext"),
-            ("a#", "[servletContext]"),
         ] {
             long(code, CONTROLLER, &|n| {
                 format!(
@@ -1217,6 +1227,15 @@ mod tests {
                     code.replace('#', &item.repeat(n))
                 )
             });
+        }
+        // these are as deep as they are long
+        for item in [" + servletContext", "[servletContext]"] {
+            let run = |n: usize| {
+                let code = item.repeat(n);
+                let src = format!("class AController {{ def a() {{\na{code}\n}} }}\n");
+                std::hint::black_box(lint_here(CONTROLLER, &src));
+            };
+            crate::scaling::assert_scales_up_to(item, run, 125, 4_000, 4, 8);
         }
         long("a service's names", SERVICE, &|n| {
             format!("class AService {{\n  int a{}\n}}\n", ", b".repeat(n))
@@ -1261,8 +1280,8 @@ mod tests {
         ] {
             let run = |n: usize| {
                 let src = format!("{}{}", open.repeat(n), close.repeat(n));
-                let vs = crate::lint::lint_file(std::path::Path::new(DOMAIN), &src);
-                std::hint::black_box(vs.expect("parses"));
+                let vs = lint_here(DOMAIN, &src);
+                std::hint::black_box(vs);
             };
             crate::scaling::assert_scales_up_to(open, run, 25, 200, 4, 8);
         }
@@ -1273,8 +1292,8 @@ mod tests {
                 "}\n}\n".repeat(n)
             );
             let src = format!("class A {{\nstatic mapping = {{\n{body}}}\n}}\n");
-            let vs = crate::lint::lint_file(std::path::Path::new(DOMAIN), &src);
-            std::hint::black_box(vs.expect("parses"));
+            let vs = lint_here(DOMAIN, &src);
+            std::hint::black_box(vs);
         };
         crate::scaling::assert_scales_up_to("columns", run, 50, 800, 4, 8);
     }

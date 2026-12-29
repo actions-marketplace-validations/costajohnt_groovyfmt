@@ -886,6 +886,7 @@ GrailsMassAssignment is among the rules on [security](#security).
 
 Where they differ from CodeNarc on purpose:
 
+- GrailsDomainGormMethods also reports calls in a closure on a variable from outside of it, whose type CodeNarc doesn't know there.
 - GrailsDomainHasEquals and GrailsDomainHasToString leave interfaces and anonymous classes alone, and the first one enums, which can't have an `equals` of their own. An annotation counts with its package too, `@groovy.transform.ToString`.
 - GrailsDomainStringPropertyMaxSize reports on the line of the property's name, not of an annotation above it.
 - GrailsDomainWithServiceReference leaves the constants of an enum alone.

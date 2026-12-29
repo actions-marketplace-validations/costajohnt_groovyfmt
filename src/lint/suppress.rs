@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn codenarc_comments() {
-        let src = "// codenarc-disable UnusedImport, GrailsStatelessService\nimport a.B\n// codenarc-enable UnusedImport, GrailsStatelessService\nimport a.C\nx = 1; /* codenarc-disable-line */\n/* codenarc-disable */\ny = 2;\n/* codenarc-enable */\nz = 3;\n";
+        let src = "// codenarc-disable UnusedImport, OwnRule\nimport a.B\n// codenarc-enable UnusedImport, OwnRule\nimport a.C\nx = 1; /* codenarc-disable-line */\n/* codenarc-disable */\ny = 2;\n/* codenarc-enable */\nz = 3;\n";
         assert_eq!(
             rules(src),
             vec![("UnusedImport", 4), ("UnnecessarySemicolon", 9)]
@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn unused_suppressions() {
-        let src = "// groovyfmt-ignore\nrun 1\nrun 2 // groovyfmt-ignore UnusedImport, NoSuchRule\n// codenarc-disable-line UnusedImport, GrailsStatelessService\n@SuppressWarnings(['unchecked', 'UnusedPrivateField'])\nclass A { }\n@SuppressWarnings('all')\nclass B { }\n";
+        let src = "// groovyfmt-ignore\nrun 1\nrun 2 // groovyfmt-ignore UnusedImport, NoSuchRule\n// codenarc-disable-line UnusedImport, OwnRule\n@SuppressWarnings(['unchecked', 'UnusedPrivateField'])\nclass A { }\n@SuppressWarnings('all')\nclass B { }\n";
         let v = crate::lint::themes::tests::unthemed(src);
         let got: Vec<_> = v.iter().map(|v| (v.rule, v.line)).collect();
         assert_eq!(
