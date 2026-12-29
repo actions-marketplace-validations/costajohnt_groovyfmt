@@ -246,7 +246,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | Rule | Default | Flags |
 |---|---|---|
 | UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
-| DuplicateImport | on | the same import twice. Fixable |
+| DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
 | UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Fixable |
 | EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
@@ -261,7 +261,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | ConstantIfExpression | on | an `if` whose condition is a literal, so one branch never runs |
 | UnnecessaryGString | off | a double-quoted string with nothing to interpolate (noisy where double quotes are the house style). Fixable |
 | UnusedSuppression | off | a `groovyfmt-ignore` comment that suppresses nothing (or names no rule), or a CodeNarc or npm-groovy-lint comment or `@SuppressWarnings` naming a groovyfmt rule it doesn't suppress ([suppressing reports](#suppressing-reports)) |
-| ComparisonWithSelf | off | a variable compared with itself (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
+| ComparisonWithSelf | off | a variable compared with itself, by an operator, `equals` or `compareTo` (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
 | DoubleNegative | off | `!!x` or `!(!x)` (`!!x` is a common way to turn a value into a boolean) |
 | ForLoopShouldBeWhileLoop | off | `for (; condition;)`, a `for` loop with only a condition (a style preference) |
 | ClassNameSameAsFilename | off | a file whose only top-level code is one class, interface, enum, trait or annotation type, named other than the file less its `.groovy` (a naming convention); a file with any other top-level code is a script and isn't checked |
@@ -659,7 +659,7 @@ Where these differ from CodeNarc on purpose:
 | UnnecessaryInstantiationToGetClass | off | `new X().getClass()` |
 | UnnecessaryIntegerInstantiation | off | `new Integer(...)` of a string or integer constant. Fixable |
 | UnnecessaryLongInstantiation | off | `new Long(...)` of a string or long constant. Fixable |
-| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it |
+| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it; a label (Spock's `when:`) starts a new row |
 | UnnecessaryPackageReference | off | a class with its package (`java.util.Date`) when Groovy imports the package by default or the file imports the class; not in a `.gradle` file, nor where another class of the same name is imported or declared. Fixable |
 | UnnecessaryParenthesesForMethodCallWithClosure | off | empty parentheses before the only argument, a closure: `xs.each() { }`. Fixable |
 | UnnecessarySafeNavigationOperator | off | `?.` after a literal, `new X()`, `this` or `super`. Fixable |

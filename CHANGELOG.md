@@ -27,6 +27,9 @@
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- ComparisonWithSelf reports `x.equals(x)` and `x.compareTo(x)`.
+- DuplicateImport reports an import that an annotated one already has: `import a.*` after `@Grab(...) import a.*`.
+- UnnecessaryObjectReferences counts the statement after a label (`when: a.b()`), and starts counting there.
 - UnusedVariable reports a variable whose name is only in its own value: `def x = env.x`. Until now that counted as a use.
 - UnusedVariable doesn't take the name of a property, a method of something else or a key for the variable: `a.x`, `a.x()`, `[x: 1]`, `f(x: 1)`.
 - A rule that a `.groovylintrc.json` turns on without a severity has the severity npm-groovy-lint shows for it, so `UnusedImport` is an info there. It was a warning. The exit status changes only with a `--fail-on` or `fail_on` above `info`.

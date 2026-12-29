@@ -1301,7 +1301,14 @@ fn references(cx: &Cx, block: Node, v: &mut Vec<Violation>) {
     let mut last = "";
     let mut count = 0;
     let mut c = block.walk();
-    for s in block.named_children(&mut c).filter(|s| !is_comment(*s)) {
+    for mut s in block.named_children(&mut c).filter(|s| !is_comment(*s)) {
+        // Spock's `when: a.b()`; a `with` can't go past the label, so the count starts there
+        while let Some(x) = s
+            .child_by_field_name("statement")
+            .filter(|_| s.kind() == "labeled_statement")
+        {
+            (s, last, count) = (x, "", 0);
+        }
         let of = match s.kind() {
             "expression_statement" => s.named_child(0),
             "command_chain" => Some(s),
@@ -1890,6 +1897,10 @@ mod tests {
         }
         assert_eq!(lines(&run("a.b()\nc.b()", 8), rule), []);
         assert_eq!(lines(&run("a.b()\n// why", 6), rule), [12]);
+        // the statement after a label counts, and those before it don't
+        let labels = format!("{0}when:\n{0}then: {0}", "a.b()\n".repeat(6));
+        assert_eq!(lines(&labels, rule), [6, 13, 19]);
+        assert_eq!(lines(&"when: a.b()\n".repeat(8), rule), []);
         let cfg = Config::parse(&format!(
             "[lint]\n{rule} = {{ maxReferencesAllowed = 2 }}\n"
         ))
