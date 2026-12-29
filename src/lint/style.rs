@@ -288,6 +288,8 @@ pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
     let mut fields = Fields::default();
     let mut runs: HashMap<usize, Run<'t>> = HashMap::new();
     let mut chained = HashSet::new();
+    // where the last annotation ends: `value = 'k'` in one sets nothing
+    let mut annotated = 0;
     static_methods(cx, None, &block_statements(cx.root()), v);
     crate::preorder(cx.root(), |n| {
         while around
@@ -340,6 +342,8 @@ pub(super) fn file<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
                 }
             }
             "if_statement" => condition(cx, n, &mut chained, &mut runs, v),
+            "annotation" => annotated = annotated.max(n.end_byte()),
+            _ if n.start_byte() < annotated => {}
             "assignment_expression" => {
                 let left = n.child_by_field_name("left");
                 let name = left.and_then(|l| assignment(src, l, &around, &mut assigned));
@@ -495,6 +499,15 @@ fn assignment<'t>(
             let t = text(left, src);
             let name = t.rsplit(['.', '@']).next().unwrap_or(t).trim();
             (name.trim_matches(['\'', '"']), on == Some("this"))
+        }
+        // `this['a'] = b`, which can't set a final field in a constructor either
+        "subscript_expression" => {
+            let on = left.child_by_field_name("object")?;
+            let key = left.child_by_field_name("index")?;
+            if text(on, src) == "this" && key.kind() == "string_literal" {
+                assigned.set.insert(text(key, src).trim_matches(['\'', '"']));
+            }
+            return None;
         }
         _ => return None,
     };
@@ -689,7 +702,10 @@ fn getter(cx: &Cx, n: Node, class: Option<Node>, fields: &Fields, v: &mut Vec<Vi
     };
     if constant && !ignored() {
         let mut property = name[3..].to_string();
-        property[..1].make_ascii_lowercase();
+        // `getURL` is the property `URL`
+        if !property[1..].starts_with(char::is_uppercase) {
+            property[..1].make_ascii_lowercase();
+        }
         v.push(at(
             n.child_by_field_name("name").unwrap_or(n),
             RULE,
@@ -1059,6 +1075,21 @@ mod tests {
         ] {
             assert_eq!(found(rule, &class(m)), [4], "{m}");
         }
+        // the names Groovy has for them
+        for (m, property) in [
+            ("getName", "name"),
+            ("getX", "x"),
+            ("getURL", "URL"),
+            ("getUrl", "url"),
+            ("getX1", "x1"),
+        ] {
+            let all = crate::lint::lint(&class(&format!("def {m}() {{ 1 }}"))).unwrap();
+            let v = all.into_iter().find(|v| v.rule == rule).expect(m);
+            assert_eq!(
+                v.message,
+                format!("This could be the final property {property}")
+            );
+        }
         for m in [
             "def getX() { \"a$b\" }",
             "def getX() { c }",
@@ -1199,6 +1230,7 @@ mod tests {
             "def f(a) { }\na = 1\n",
             "def f(a) { a == 1 }\n",
             "a = 1\nb(c -> a = 2)\n",
+            "@CachePut(value = 'k', key = { key })\ndef f(key, value) { }\n",
         ] {
             assert!(found(rule, src).is_empty(), "{src}");
         }
@@ -1226,6 +1258,15 @@ mod tests {
         ] {
             assert_eq!(found(rule, &class(rest)), [2, 3], "{rest}");
         }
+        // an annotation's `b = 1` sets nothing, nor does a key of something else
+        for rest in [
+            "@C(a = 1) def f() { }",
+            "@C(a = { a: 1 }) def f() { }",
+            "def f() { c['a'] = 1 }",
+            "def f() { this['c'] = 1 }",
+        ] {
+            assert_eq!(found(rule, &class(rest)), [2], "{rest}");
+        }
         // and none of these
         let own =
             "class A {\n  private a = 1\n  class B {\n    private a\n    B() { a = 2 }\n  }\n}\n";
@@ -1246,6 +1287,9 @@ mod tests {
             "def f() { a += 1 }",
             "def f() { this.a = 2 }",
             "def f() { this.@a = 2 }",
+            "def f() { this['a'] = 2 }",
+            "def f() { this[\"a\"] += 2 }",
+            "A() { this['a'] = 2 }",
             "def f(A c) { c.a = 2 }",
             "def f() { (a, c) = [1, 2] }",
             "static f() { new A(a: 1) }",

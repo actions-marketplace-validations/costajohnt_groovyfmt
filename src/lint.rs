@@ -953,6 +953,34 @@ mod tests {
             let bound = if max == 64_000 { 8 } else { 32 };
             crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, bound);
         }
+        // the bodies of nested `finally` blocks, and the classes around the members of one
+        for (what, unit, close) in [
+            ("finally", "try { a() } finally {\n", "return 1\n}\n"),
+            (
+                "nested classes",
+                "class A { private int b\nprivate c() { }\nprivate static d() { }\n",
+                "}\n",
+            ),
+        ] {
+            let run = |n: usize| {
+                let src = format!("{}{}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
+        // each private method named as an operator looked for it in the whole class
+        let run = |n: usize| {
+            let src = format!("class A {{\n{}}}\n", "private A minus(T1 a) { a }\n".repeat(n));
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("operators", run, 1_000, 64_000, 4, 8);
+        // the last statement of a block, before the comments at its end
+        let run = |n: usize| {
+            let src = format!("def f() {{\nreturn 1\n{}}}\n", "// a\n".repeat(n));
+            let v = themes::tests::lines(&src, "UnnecessaryReturnKeyword");
+            assert_eq!(v, [2]);
+        };
+        crate::scaling::assert_scales_up_to("comments at the end", run, 1_000, 64_000, 4, 8);
         // DeadCode climbs nothing, so 4 times the nesting is 4 times the work: jumps that are the
         // last of their block, and jumps with code after them
         for (what, unit, close) in [
