@@ -422,7 +422,7 @@ fn fixtures_format_whitespace_only_and_idempotently() {
     for line in [
         "        a  | b  || c",
         "        a -b",
-        "        foo (x).bar()",
+        "        foo(x).bar()",
         "        y [1]",
         "        println \"keep ${a+b}   as is\"",
         "   c  =  d'''  +'e'",

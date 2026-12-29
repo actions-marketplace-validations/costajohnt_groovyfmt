@@ -449,7 +449,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         directives,
         themed,
     ] = by_module;
-    basic::check(src, &source, &basic_nodes, &mut v);
+    basic::check(path, src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(
         src,
@@ -778,6 +778,35 @@ mod tests {
         // a `$` in a single-quoted string is text
         let src = "import a.X\ndef s = '''\n\"${X}\"\n'''\n";
         assert_eq!(rules(src), vec![("UnusedImport", 1)]);
+    }
+
+    /// `a.b.C` is that class without the import too.
+    #[test]
+    fn a_full_name_is_no_use_of_the_import() {
+        for (used, unused) in [
+            ("a.b.C.f()", true),
+            ("new a.b.C()", true),
+            ("a.b.C x = null", true),
+            ("x = a.b.C", true),
+            ("a.b.C.f(); C.f()", false),
+            ("new a.b.C(C)", false),
+            ("x.a.b.C.f()", false),
+            ("b.C.f()", false),
+            ("d.C.f()", false),
+            ("C.f()", false),
+            ("f(\"${a.b.C.x}\")", false),
+            ("// a.b.C", false),
+        ] {
+            let src = format!("import a.b.C\n{used}\n");
+            let found = rules(&src);
+            assert_eq!(found.contains(&("UnusedImport", 1)), unused, "{used}");
+        }
+        // which class `C` is hangs on both imports
+        let both = "import a.b.C\nimport d.C\na.b.C.f()\n";
+        assert!(rules(both).iter().all(|(rule, _)| *rule != "UnusedImport"));
+        // the alias is another name, and a static import another thing
+        let src = "import a.b.C as D\nimport static a.b.C.x\na.b.C.f(D, x)\n";
+        assert_eq!(rules(src), vec![]);
     }
 
     #[test]

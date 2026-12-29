@@ -13,7 +13,7 @@
 //!
 //! `format` re-parses the result and requires the same tokens and the same tree shape, so a
 //! rule that changed how the code parses would be rejected and the file formatted without
-//! spacing changes; the rules below leave the ambiguous shapes (`a -b`, `foo (x).y`) alone so
+//! spacing changes; the rules below leave the ambiguous shapes (`a -b`, `a [1]`) alone so
 //! the check doesn't have to.
 
 use crate::kind;
@@ -215,20 +215,6 @@ const MEMBER: &[&str] = &[
     ".", "?.", "*.", ".&", ".@", "*.@", "?.@", "??.", ".*", "..", "..<", "<..", "<..<", "...", "@",
 ];
 
-/// Where a call's `(` may lose the space before it: the call is a whole statement, argument,
-/// value or element. Anywhere else (`foo (x).y`, `foo (x) + 1`) the space may be what makes
-/// Groovy read it as a command call with a parenthesized argument, so it stays.
-const CALL_CONTEXTS: &[&str] = &[
-    "expression_statement",
-    "argument_list",
-    "variable_declarator",
-    "local_variable_declaration",
-    "return_statement",
-    "list_literal",
-    "map_entry",
-    "named_argument",
-];
-
 fn is_op(t: &Tok) -> bool {
     let k = t.node.kind();
     !t.node.is_named()
@@ -396,16 +382,13 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
     }
     // `foo(x)`, `new Foo(x)`, `@Foo(x)`, `def foo(x)`
     if bk == "(" && pb == "argument_list" && anc.len() >= 3 {
-        let (call, field, _, _) = anc[anc.len() - 2];
-        let ctx = anc[anc.len() - 3].0.kind();
-        let ok = match call.kind() {
-            "annotation" => true,
-            "method_invocation" | "object_creation_expression" => {
-                CALL_CONTEXTS.contains(&ctx)
-                    || (ctx == "assignment_expression" && field == Some("right"))
-            }
-            _ => false,
-        };
+        let call = anc[anc.len() - 2].0;
+        // whatever is done with the result: Groovy 2.4 to 5 read `foo (x).bar()` and
+        // `foo (x) + 1` as they do without the space
+        let ok = matches!(
+            call.kind(),
+            "annotation" | "method_invocation" | "object_creation_expression"
+        );
         // the name ends the callee: not `(byte[]) (x)`, a cast read as a call
         let named = a.node.is_named() || ak == ">";
         return if ok && named && a.node.start_byte() >= call.start_byte() {
@@ -1227,6 +1210,21 @@ mod tests {
             ("foo (x)", "foo(x)"),
             ("def a = foo (x)", "def a = foo(x)"),
             ("stage ('b') {\n}", "stage('b') {\n}"),
+            // each has the same tree in Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3
+            ("foo (x).bar()", "foo(x).bar()"),
+            ("def a1 = foo (x).bar()", "def a1 = foo(x).bar()"),
+            ("v = a.foo (b: 1, c: 2).bar { it }", "v = a.foo(b: 1, c: 2).bar { it }"),
+            ("y = foo (x) + 1", "y = foo(x) + 1"),
+            ("foo (x) -1", "foo(x) -1"),
+            ("foo (x)?.y", "foo(x)?.y"),
+            ("foo (x)[0]", "foo(x)[0]"),
+            ("return foo (x) ?: y", "return foo(x) ?: y"),
+            ("v = foo (x) ? 1 : 2", "v = foo(x) ? 1 : 2"),
+            ("v = foo (x) as String", "v = foo(x) as String"),
+            ("assert foo (x) == 1", "assert foo(x) == 1"),
+            ("if (foo (x).bar()) {}", "if (foo(x).bar()) {}"),
+            ("g(foo (x) << 1)", "g(foo(x) << 1)"),
+            ("v = new Foo (x).bar()", "v = new Foo(x).bar()"),
             (
                 "def f2 ( String a , int b ){ return a }",
                 "def f2(String a, int b) { return a }",
@@ -1248,9 +1246,6 @@ mod tests {
             // to a reader, a command call with a negative argument
             ("a -b", "a -b"),
             ("println -1", "println -1"),
-            // Groovy may read these as `foo((x).bar())` and `foo((x) + 1)`
-            ("def a1 = foo (x).bar()", "def a1 = foo (x).bar()"),
-            ("y = foo (x) + 1", "y = foo (x) + 1"),
             // a subscript, or a command call with a list
             ("a [1]", "a [1]"),
             ("ok = x !in y", "ok = x !in y"),

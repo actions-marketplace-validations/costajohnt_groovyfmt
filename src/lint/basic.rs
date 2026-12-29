@@ -19,7 +19,9 @@ use conditions::{
     in_not, instanceof_not, size_check, two_constants,
 };
 use equality::{equals_and_hash_code, method};
-use exceptions::{dead_code, exception_not_thrown, finally, missing_new};
+use exceptions::{
+    dead_code, exception_not_thrown, finally, missing_new, returns_nothing, void_return,
+};
 use numbers::{
     big_decimal, integer_get_integer, mod_one, random_cast, random_field, random_returned,
 };
@@ -396,7 +398,8 @@ pub(super) const RULES: &[Rule] = &[
 
 /// Listed after Spock's rules, where it was added: the order of `lint::RULES` shows in
 /// `--rules`, SARIF rule indices and docs/lint.md.
-pub(super) const LATE_RULES: &[Rule] = &[Rule {
+pub(super) const LATE_RULES: &[Rule] = &[
+Rule {
     name: "StringLeftShiftDiscarded",
     default: true,
     description: "`s << x` as a statement on a local String, which builds a new StringBuffer and leaves s unchanged",
@@ -404,7 +407,17 @@ pub(super) const LATE_RULES: &[Rule] = &[Rule {
     bad: "def missing = ''\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
     good: "def missing = new StringBuilder()\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
     fixable: false,
-}];
+},
+Rule {
+    name: "VoidMethodReturnsValue",
+    default: true,
+    description: "a return with a value in a void method, a constructor or a static initializer",
+    why: "Groovy doesn't compile it: `Cannot use return statement with an expression on a method that returns void`. `return null` is allowed. A Jenkins pipeline does run it, as Jenkins rewrites the methods first, so in a Jenkinsfile and in `vars/*.groovy` only a method with `@NonCPS` is reported.",
+    bad: "class Build {\n    void stop(int code) {\n        return code > 0\n    }\n}",
+    good: "class Build {\n    boolean stop(int code) {\n        return code > 0\n    }\n}",
+    fixable: false,
+},
+];
 
 /// The node kinds `check` looks at.
 pub(super) const KINDS: &[&str] = &[
@@ -473,15 +486,29 @@ fn fields(n: Node) -> &'static Fields {
 }
 
 /// `nodes`: the nodes of the kinds in `KINDS`, in preorder.
-pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut Vec<Violation>) {
+pub(super) fn check<'a>(
+    path: &std::path::Path,
+    src: &str,
+    tree: &Lazy<'a>,
+    nodes: &[Node<'a>],
+    v: &mut Vec<Violation>,
+) {
     let Some(&first) = nodes.first() else { return };
     let f = fields(first);
     // the ifs of else-if chains already walked from their head (nodes come in preorder)
     let mut chained = HashSet::new();
     let mut concurrent = None;
     let around = std::cell::LazyCell::new(|| types_around(nodes));
+    // where the last of the methods ends that may not return a value
+    let mut void_end = 0;
     for &n in nodes {
-        match n.kind() {
+        let kind = n.kind();
+        if n.start_byte() < void_end && kind == "return_statement" {
+            void_return(path, src, tree, n, &around, v);
+        } else if returns_nothing(src, n, kind) {
+            void_end = void_end.max(n.end_byte());
+        }
+        match kind {
             "return_statement" | "break_statement" | "continue_statement" => {
                 dead_code(src, tree, n, v);
             }
@@ -699,6 +726,71 @@ mod tests {
         // a doubled `break` has no such reason and is reported
         let src = "switch (x) {\n  case 1:\n    return 1\n    break\n  case 2:\n    throw new E()\n    break\n}\nx = { _, p ->\n  return pipeline {\n    name = p\n  }\n}\nwhile (a) {\n  break\n  break\n}\n";
         assert_eq!(rules(src, "DeadCode"), vec![16]);
+    }
+
+    #[test]
+    fn void_method_returns_value() {
+        let rule = "VoidMethodReturnsValue";
+        // each compiled with Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3, which reject it
+        for src in [
+            "class A { void f() { return 1 } }\n",
+            "class A { void f(x) { if (x) { try { return x } finally { } } } }\n",
+            "class A { void f(x) { switch (x) { case 1: return 1 } } }\n",
+            "class A { void g() { }\n void f() { return g() } }\n",
+            "class A { void f() { return null as String } }\n",
+            "class A { void f() { return { } } }\n",
+            "class A { public <T> void f(T t) { return t } }\n",
+            "class A { @Override static final void f() { return 1 } }\n",
+            "class A { void 'a b'() { return 1 } }\n",
+            "class A { A() { return 1 } }\n",
+            "class A { static { return 1 } }\n",
+            "trait T { void f() { return 1 } }\n",
+            "enum E { X { void f() { return 1 } }\n void f() { } }\n",
+            "void f() { return println('x') }\n",
+            "class A { static void main(String[] a) { return a.length } }\n",
+            "class A { def f() { [1].each { new Runnable() { void run() { return 1 } } } } }\n",
+        ] {
+            assert_eq!(rules(src, rule).len(), 1, "{src}");
+        }
+        // and these compile
+        for src in [
+            "class A { void f() { return } }\n",
+            "class A { void f() { return; } }\n",
+            "class A { void f() {\n  return\n  g()\n} }\n",
+            "class A { void f() { return null } }\n",
+            "class A { void f() { return (null) } }\n",
+            "class A { void f() { return /* c */ null } }\n",
+            "class A { void f() { return // c\n } }\n",
+            "class A { Void f() { return 1 } }\n",
+            "class A { void f() { 1 } }\n",
+            "class A { A() { return null } }\n",
+            "class A { void f() { def c = { return 1 } } }\n",
+            "class A { void f() { Runnable r = () -> { return 1 } } }\n",
+            "class A { void f() { new Object() { def g() { return 1 } } } }\n",
+            "class A { void f() { }\n def g() { return 1 } }\n",
+            // a method without a type, which the grammar takes for a constructor
+            "class A { private static f() { return 1 } }\n",
+            // before Groovy 5 this is the script's own `main`
+            "static void main(String[] a) { return 1 }\n",
+        ] {
+            assert_eq!(rules(src, rule), Vec::<usize>::new(), "{src}");
+        }
+    }
+
+    /// Jenkins rewrites the methods of a pipeline (workflow-cps's `CpsTransformer`): the body
+    /// becomes a `throw`, and what it returned the value of the call.
+    #[test]
+    fn void_method_of_a_pipeline() {
+        let src = "void call() { return 1 }\n@NonCPS\nvoid f() { return 1 }\n";
+        for (path, want) in [
+            ("vars/build.groovy", vec![3]),
+            ("Jenkinsfile", vec![3]),
+            ("a/build.groovy", vec![1, 3]),
+        ] {
+            let found = super::super::lint_file(std::path::Path::new(path), src).unwrap();
+            let lines = found.iter().filter(|v| v.rule == "VoidMethodReturnsValue");
+            assert_eq!(lines.map(|v| v.line).collect::<Vec<_>>(), want, "{path}");
+        }
     }
 
     /// #212: Groovy 4's `String.leftShift` returns a new StringBuffer.

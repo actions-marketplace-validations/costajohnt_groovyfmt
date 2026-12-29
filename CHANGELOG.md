@@ -25,9 +25,12 @@
 - 8 more CodeNarc rules, on what a project may not want in its code: `Println`, `SystemOutPrint`, `SystemErrPrint`, `Instanceof`, `StatelessClass`, `CloseWithoutCloseable`, `JUnitTestMethodWithoutAssert` and `JUnitPublicNonTestMethod`. All are off by default.
 - An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
 - 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
+- VoidMethodReturnsValue (on by default) reports a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile.
 
 ### Changed
 
+- `normalize_spacing` removes the space before the `(` of a call whatever is done with its result: `sh (x).trim()`, `foo (x) + 1`. It left these as written, but Groovy 2.4 to 5 read them the same without the space. It also removes the whitespace at the end of the lines of a comment.
+- UnusedImport reports an import whose class the file only names in full: `a.b.C.f()` needs no `import a.b.C`.
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `--fix` takes the `toString()` off a string with `$` that is the value of a String variable or field: `String s = "a$b".toString()` (UnnecessaryToString).
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
@@ -42,6 +45,7 @@
 
 ### Fixed
 
+- Whitespace after the end of a string or comment over several lines is removed, as at the end of any other line. It was kept.
 - `--fix` of these rules, all off by default, could change what code does or leave code that doesn't compile. They still report it, and `--fix` now leaves it alone. [Fixing](docs/lint.md#fixing) says when.
   - UnnecessaryGetter on a method that is no getter, `e.isRetryable()` of a class named `...Exception`. UnnecessaryDotClass on an enum constant or field, `Color.Red.class`. UnnecessaryCast and UnnecessaryBooleanInstantiation, where the file has its own `Map` or `Boolean`, no longer report it.
   - IfStatementCouldBeTernary, UnnecessaryCast, ExplicitArrayListInstantiation and ExplicitLinkedHashMapInstantiation in a file with `@CompileStatic` or `@TypeChecked`, where the new code has another type.

@@ -302,6 +302,8 @@ pub(crate) fn import_has(d: Node, t: &str) -> bool {
 /// away by their first byte and length before the map hashes them.
 struct Used {
     names: HashMap<String, bool>,
+    /// The package of each class that one import brings in under its own name
+    packages: HashMap<String, String>,
     /// By first byte, a bit for each length a name has
     lengths: [u64; 256],
 }
@@ -310,6 +312,7 @@ impl Used {
     fn of(names: impl Iterator<Item = String>) -> Used {
         let mut used = Used {
             names: HashMap::new(),
+            packages: HashMap::new(),
             lengths: [0; 256],
         };
         for name in names {
@@ -321,12 +324,32 @@ impl Used {
         used
     }
 
+    /// Whether `word` can be one of the names.
+    fn may_be(&self, word: &str) -> bool {
+        let first = word.as_bytes().first();
+        first.is_some_and(|b| self.lengths[usize::from(*b)] & (1 << (word.len() % 64)) != 0)
+    }
+
     fn see(&mut self, word: &str) {
-        if let Some(&b) = word.as_bytes().first()
-            && self.lengths[usize::from(b)] & (1 << (word.len() % 64)) != 0
+        if self.may_be(word)
             && let Some(seen) = self.names.get_mut(word)
         {
             *seen = true;
+        }
+    }
+
+    /// The word at `n`, unless it ends the full name of the class imported under it: `a.b.C`
+    /// means that class with or without `import a.b.C`.
+    fn see_leaf(&mut self, src: &str, n: Node) {
+        let word = text(n, src);
+        if !self.may_be(word) {
+            return;
+        }
+        let package = src[..n.start_byte()]
+            .strip_suffix('.')
+            .and_then(|before| before.strip_suffix(self.packages.get(word)?.as_str()));
+        if package.is_none_or(|b| b.ends_with(|c| java_part(c) || matches!(c, '.' | '$' | '@'))) {
+            self.see(word);
         }
     }
 
@@ -356,6 +379,18 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
         names.push(import_name(*d, src).1.to_string());
         names
     }));
+    let several = rebound(src, &decls);
+    for d in &decls {
+        let (name, symbol) = import_name(*d, src);
+        let plain = !import_has(*d, "static") && !import_has(*d, ".*");
+        if let Some((package, class)) = name.rsplit_once('.')
+            && plain
+            && class == symbol
+            && !several.contains(symbol)
+        {
+            used.packages.insert(class.into(), package.into());
+        }
+    }
     // where the last node ends whose children aren't looked at
     let mut past = 0;
     for (n, (kind, bits)) in each() {
@@ -398,14 +433,14 @@ pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Vio
                 dollar_names(text(n, src), &mut used);
             }
             if n.child_count() == 0 {
-                used.see(text(n, src));
+                used.see_leaf(src, n);
             }
         }
     }
     // Hubitat appends an `#include`d library to the file, and the library uses the file's
     // imports, so in such a file none can be removed (#192)
     let include = hubitat_include(src, root);
-    let rebound = rebound(src, &decls);
+    let rebound = several;
     let mut seen = HashSet::new();
     for d in decls.iter().copied() {
         let (name, symbol) = import_name(d, src);
