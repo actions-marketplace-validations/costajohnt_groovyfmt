@@ -19,8 +19,10 @@
 //! Without a rule list a directive covers every rule. Either comment form works (`//` or
 //! `/* */`). A report is suppressed by where it starts.
 
+use super::ast::Lazy;
 use super::{Rule, Violation, at, quoted};
 use crate::text;
+use std::collections::{HashMap, VecDeque};
 use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
@@ -39,53 +41,38 @@ pub(super) const RULES: &[Rule] = &[
 /// The node kinds `apply` looks at.
 pub(super) const KINDS: &[&str] = &["line_comment", "block_comment", "annotation"];
 
-/// The rules a directive names: all of them, or a list with whether each suppressed
-/// anything.
+/// The rules a directive names: all of them, or a list.
 enum Rules {
-    All(bool),
-    Some(Vec<(String, bool)>),
+    All,
+    Some(Vec<String>),
 }
 
 impl Rules {
     /// `A, B -- why`: the names before an optional ` -- ` and the reason after it.
     fn parse(list: &str) -> Rules {
         let list = list.split(" -- ").next().unwrap_or("");
-        let names: Vec<(String, bool)> = list
+        let names: Vec<String> = list
             .split([',', ' ', '\t'])
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| (s.to_string(), false))
+            .map(str::to_string)
             .collect();
         if names.is_empty() {
-            Rules::All(false)
+            Rules::All
         } else {
             Rules::Some(names)
         }
     }
 
-    /// Whether both name the same rules, in any order.
-    fn same(&self, other: &Rules) -> bool {
-        match (self, other) {
-            (Rules::All(_), Rules::All(_)) => true,
-            (Rules::Some(a), Rules::Some(b)) => {
-                a.len() == b.len() && a.iter().all(|(x, _)| b.iter().any(|(y, _)| x == y))
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether this covers `rule`, marking the name used if so.
-    fn take(&mut self, rule: &str) -> bool {
+    /// The names in order, the same for two directives that name the same rules. None for all.
+    fn sorted(&self) -> Vec<String> {
         match self {
-            Rules::All(used) => {
-                *used = true;
-                true
+            Rules::All => Vec::new(),
+            Rules::Some(names) => {
+                let mut names = names.clone();
+                names.sort_unstable();
+                names
             }
-            Rules::Some(names) => names.iter_mut().any(|(n, used)| {
-                let hit = bare(n) == rule;
-                *used |= hit;
-                hit
-            }),
         }
     }
 }
@@ -112,7 +99,7 @@ struct Directive<'a> {
     rules: Rules,
 }
 
-pub(super) fn apply(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
+pub(super) fn apply<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut Vec<Violation>) {
     // most files have none: one scan of the text instead of a look at every comment
     if ![
         "groovyfmt-ignore",
@@ -125,50 +112,120 @@ pub(super) fn apply(src: &str, nodes: &[Node], v: &mut Vec<Violation>) {
     {
         return;
     }
-    let mut ds = directives(src, nodes);
+    let ds = directives(src, tree, nodes);
     if ds.is_empty() {
         return;
     }
+    // Both ways round by binary search: the time is that of the reports and the directives, not
+    // of one times the other. First which directives suppress something, each judged alone, so
+    // that none is called unused because an outer one got there first.
+    let places = Places::of(v);
+    let unused: Vec<(Node, String)> = ds
+        .iter()
+        .filter_map(|d| Some((d.node, d.unused(&places)?)))
+        .collect();
+    // then which reports a directive covers
+    let mut covers: HashMap<(bool, &str), Vec<(usize, usize)>> = HashMap::new();
+    for d in &ds {
+        let theirs = d.family != Family::Groovyfmt;
+        let mut add = |name| {
+            let lines = covers.entry((theirs, name)).or_default();
+            lines.push((d.from, d.to));
+        };
+        match &d.rules {
+            Rules::All => add(""),
+            Rules::Some(names) => names.iter().for_each(|n| add(bare(n))),
+        }
+    }
+    for lines in covers.values_mut() {
+        // by first line, each with the furthest last line up to there
+        lines.sort_unstable();
+        let mut far = 0;
+        for (_, to) in lines {
+            far = far.max(*to);
+            *to = far;
+        }
+    }
+    let covered = |theirs: bool, rule: &str, line: usize| {
+        covers.get(&(theirs, rule)).is_some_and(|lines| {
+            let before = lines.partition_point(|&(from, _)| from <= line);
+            before > 0 && lines[before - 1].1 >= line
+        })
+    };
     v.retain(|x| {
-        // every directive covering the report counts as used, so none is called unused
-        // because an outer one got there first
-        let mut hit = false;
-        for d in ds.iter_mut() {
-            let lines = d.from..=d.to;
-            let theirs = d.family != Family::Groovyfmt;
-            if lines.contains(&x.line)
-                || theirs && x.method_line.is_some_and(|l| lines.contains(&l))
-            {
-                hit |= d.rules.take(x.rule);
+        !["", x.rule].iter().any(|rule| {
+            covered(false, rule, x.line)
+                || covered(true, rule, x.line)
+                || x.method_line.is_some_and(|l| covered(true, rule, l))
+        })
+    });
+    for (node, names) in unused {
+        v.push(at(
+            node,
+            "UnusedSuppression",
+            format!(
+                "This suppression of {} matches no report; remove it (or fix the rule name)",
+                quoted(&names)
+            ),
+        ));
+    }
+}
+
+/// The lines of a file's reports, in order: of each rule, and of all under `""`.
+struct Places {
+    at: HashMap<&'static str, Vec<usize>>,
+    /// The lines of the methods, where CodeNarc has the reports of their parameters
+    methods: HashMap<&'static str, Vec<usize>>,
+}
+
+impl Places {
+    fn of(v: &[Violation]) -> Places {
+        let mut places = Places {
+            at: HashMap::new(),
+            methods: HashMap::new(),
+        };
+        for x in v {
+            for rule in ["", x.rule] {
+                places.at.entry(rule).or_default().push(x.line);
+                if let Some(l) = x.method_line {
+                    places.methods.entry(rule).or_default().push(l);
+                }
             }
         }
-        !hit
-    });
-    for d in &ds {
-        let unused: Vec<&str> = match &d.rules {
+        let all = places.at.values_mut().chain(places.methods.values_mut());
+        all.for_each(|lines| lines.sort_unstable());
+        places
+    }
+}
+
+impl Directive<'_> {
+    /// Whether it covers a report of `rule`, or any report for `""`.
+    fn takes(&self, rule: &str, places: &Places) -> bool {
+        let within = |lines: &HashMap<&str, Vec<usize>>| {
+            lines.get(rule).is_some_and(|lines| {
+                let next = lines.partition_point(|&l| l < self.from);
+                lines.get(next).is_some_and(|&l| l <= self.to)
+            })
+        };
+        within(&places.at) || self.family != Family::Groovyfmt && within(&places.methods)
+    }
+
+    /// The rules it names and has no report of, if there are any.
+    fn unused(&self, places: &Places) -> Option<String> {
+        let ours = self.family == Family::Groovyfmt;
+        match &self.rules {
             // a bare `codenarc-disable` or `@SuppressWarnings('all')` serves CodeNarc and
             // the compiler too, so only groovyfmt's own are judged
-            Rules::All(false) if d.family == Family::Groovyfmt => vec!["any rule"],
-            Rules::All(_) => vec![],
-            Rules::Some(names) => names
-                .iter()
-                .filter(|(n, used)| {
-                    !used
-                        && (d.family == Family::Groovyfmt
-                            || super::RULES.iter().any(|r| r.name == bare(n)))
-                })
-                .map(|(n, _)| n.as_str())
-                .collect(),
-        };
-        if !unused.is_empty() {
-            v.push(at(
-                d.node,
-                "UnusedSuppression",
-                format!(
-                    "This suppression of {} matches no report; remove it (or fix the rule name)",
-                    quoted(&unused.join(", "))
-                ),
-            ));
+            Rules::All => (ours && !self.takes("", places)).then(|| "any rule".into()),
+            Rules::Some(names) => {
+                let unused: Vec<&str> = names
+                    .iter()
+                    .filter(|n| !self.takes(bare(n), places))
+                    .filter(|n| ours || super::RULES.iter().any(|r| r.name == bare(n)))
+                    .map(String::as_str)
+                    .collect();
+                (!unused.is_empty()).then(|| unused.join(", "))
+            }
         }
     }
 }
@@ -228,14 +285,21 @@ fn directive(b: &str) -> Option<(&str, &str)> {
     })
 }
 
-fn directives<'a>(src: &'a str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
+/// The regions of a family that are open, as indexes into the directives, by each name they
+/// have (`""` for all rules), so that an end looks only at those it closes. A region with
+/// several names stays under the others when one of them closes it.
+type Open = HashMap<String, Vec<usize>>;
+
+fn directives<'a>(src: &'a str, tree: &Lazy<'a>, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
     let last = src.split('\n').count();
     let mut out: Vec<Directive> = Vec::new();
-    // open regions, by family: indexes into `out`
-    let mut open: Vec<usize> = Vec::new();
+    let mut ignored = Open::new();
+    let mut codenarc = Open::new();
+    // npm-groovy-lint's, by all their names
+    let mut groovylint: HashMap<Vec<String>, VecDeque<usize>> = HashMap::new();
     for (n, line, comment) in nodes.iter().flat_map(|&n| comments(src, n)) {
         if n.kind() == "annotation" {
-            if let Some(d) = suppress_warnings(src, n, last) {
+            if let Some(d) = suppress_warnings(src, tree, n, last) {
                 out.push(d);
             }
             continue;
@@ -245,16 +309,16 @@ fn directives<'a>(src: &'a str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
         };
         let mut rules = Rules::parse(rest);
         if word.starts_with("groovylint-")
-            && matches!(&rules, Rules::Some(names) if names[0].0 == "all")
+            && matches!(&rules, Rules::Some(names) if names[0] == "all")
         {
-            rules = Rules::All(false);
+            rules = Rules::All;
         }
         let (family, from, to) = match word {
             "groovyfmt-ignore" => {
-                let alone = src[..n.start_byte()]
-                    .rsplit('\n')
-                    .next()
-                    .is_some_and(|before| before.trim().is_empty());
+                let mut before = src[..n.start_byte()].chars().rev();
+                let alone = before
+                    .find(|c| *c == '\n' || !c.is_whitespace())
+                    .is_none_or(|c| c == '\n');
                 let l = if alone { line + 1 } else { line };
                 (Family::Groovyfmt, l, l)
             }
@@ -264,11 +328,9 @@ fn directives<'a>(src: &'a str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
             "groovylint-disable" => (Family::Groovylint, line, last),
             "groovylint-enable" => {
                 // npm-groovy-lint ends the first open region with the same rules, and only that
-                if let Some(k) = open
-                    .iter()
-                    .position(|&i| out[i].family == Family::Groovylint && out[i].rules.same(&rules))
-                {
-                    out[open.remove(k)].to = line;
+                let same = groovylint.get_mut(&rules.sorted());
+                if let Some(i) = same.and_then(VecDeque::pop_front) {
+                    out[i].to = line;
                 }
                 continue;
             }
@@ -277,34 +339,42 @@ fn directives<'a>(src: &'a str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
             _ => {
                 // an end: closes the open regions of its family (those naming its rules,
                 // when it names any)
-                let family = if word == "groovyfmt-ignore-end" {
-                    Family::Groovyfmt
+                let open = if word == "groovyfmt-ignore-end" {
+                    &mut ignored
                 } else {
-                    Family::Codenarc
+                    &mut codenarc
                 };
-                open.retain(|&i| {
-                    let d = &mut out[i];
-                    let closes = d.family == family
-                        && match (&rules, &d.rules) {
-                            (Rules::All(_), _) => true,
-                            (Rules::Some(names), Rules::Some(theirs)) => names
-                                .iter()
-                                .any(|(n, _)| theirs.iter().any(|(t, _)| t == n)),
-                            (Rules::Some(_), Rules::All(_)) => false,
-                        };
-                    if closes {
-                        d.to = line;
-                    }
-                    !closes
-                });
+                let closes: Vec<usize> = match &rules {
+                    Rules::All => std::mem::take(open).into_values().flatten().collect(),
+                    Rules::Some(names) => names
+                        .iter()
+                        .filter_map(|n| open.remove(n))
+                        .flatten()
+                        .collect(),
+                };
+                for i in closes {
+                    // the first end counts
+                    out[i].to = out[i].to.min(line);
+                }
                 continue;
             }
         };
-        if matches!(
-            word,
-            "groovyfmt-ignore-start" | "codenarc-disable" | "groovylint-disable"
-        ) {
-            open.push(out.len());
+        let open = match word {
+            "groovyfmt-ignore-start" => Some(&mut ignored),
+            "codenarc-disable" => Some(&mut codenarc),
+            _ => None,
+        };
+        if let Some(open) = open {
+            let names = match &rules {
+                Rules::All => vec![String::new()],
+                Rules::Some(names) => names.clone(),
+            };
+            for name in names {
+                open.entry(name).or_default().push(out.len());
+            }
+        } else if word == "groovylint-disable" {
+            let same = groovylint.entry(rules.sorted()).or_default();
+            same.push_back(out.len());
         }
         out.push(Directive {
             node: n,
@@ -319,7 +389,12 @@ fn directives<'a>(src: &'a str, nodes: &[Node<'a>]) -> Vec<Directive<'a>> {
 
 /// `@SuppressWarnings('A')` / `@SuppressWarnings(['A', 'B'])`, covering the declaration it
 /// annotates (an import: the whole file).
-fn suppress_warnings<'a>(src: &str, n: Node<'a>, last: usize) -> Option<Directive<'a>> {
+fn suppress_warnings<'a>(
+    src: &str,
+    tree: &Lazy<'a>,
+    n: Node<'a>,
+    last: usize,
+) -> Option<Directive<'a>> {
     let name = text(n.child_by_field_name("name")?, src);
     if name.rsplit('.').next() != Some("SuppressWarnings") {
         return None;
@@ -335,12 +410,8 @@ fn suppress_warnings<'a>(src: &str, n: Node<'a>, last: usize) -> Option<Directiv
         true
     });
     let all = names.iter().any(|x| x == "all" || x == "CodeNarc");
-    let rules = if all {
-        Rules::All(false)
-    } else {
-        Rules::Some(names.into_iter().map(|x| (x, false)).collect())
-    };
-    let decl = n.parent()?;
+    let rules = if all { Rules::All } else { Rules::Some(names) };
+    let decl = tree.parent(n)?;
     let (from, to) = if decl.kind() == "import_declaration" {
         (1, last)
     } else if decl.kind().ends_with("_declaration") {
@@ -469,6 +540,21 @@ mod tests {
         // #117: a DSL delegate's private members, on the method or the class
         let src = "class Site {\n  @SuppressWarnings('UnusedPrivateMethod')\n  private void page() { }\n  private void gone() { }\n}\n@SuppressWarnings(['UnusedPrivateMethod', 'UnusedPrivateField'])\nclass Dsl {\n  private int n\n  private void entry() { }\n}\n";
         assert_eq!(rules(src), vec![("UnusedPrivateMethod", 4)]);
+    }
+
+    /// A rule named twice is used twice.
+    #[test]
+    fn a_rule_named_twice() {
+        let src =
+            "// groovyfmt-ignore UnusedImport, basic.UnusedImport, UnusedImport\nimport a.B\n";
+        assert_eq!(rules(src), vec![]);
+        let src = "import a.B\n// codenarc-disable UnusedImport, DeadCode\nimport a.C\n// codenarc-enable DeadCode\nimport a.D\n// codenarc-enable UnusedImport\nimport a.E\n";
+        let lines: Vec<usize> = rules(src)
+            .iter()
+            .map(|r| r.1)
+            .filter(|l| l % 2 == 1)
+            .collect();
+        assert_eq!(lines, vec![1, 5, 7]);
     }
 
     #[test]
