@@ -10,6 +10,13 @@ STEP is one or more of:
   ngl      lint each with npm-groovy-lint, into DIR/out
   gf       lint each with groovyfmt, into DIR/out
   compare  match the two by file, line and rule, and sort the differences into groups
+  layout   count the reports on layout that groovyfmt --check has, as --lint leaves them out
+  fix      run the fixes of each on copies, twice, into DIR/fixed, and lint the results with
+           npm-groovy-lint
+  fixed    parse the results with Groovy 3 and 4 and count what the fixes did
+  time     time both, npm-groovy-lint without its server and with it running
+
+fixed needs --groovy, a directory with groovy-3*.jar and groovy-4*.jar.
 
 NODE_MODULES holds npm-groovy-lint (npm install --ignore-scripts npm-groovy-lint@19.0.3). It,
 JAVA and BIN have to be inside DIR.
@@ -122,6 +129,7 @@ ap.add_argument('--work', required=True)
 ap.add_argument('--groovyfmt')
 ap.add_argument('--ngl')
 ap.add_argument('--java')
+ap.add_argument('--groovy')
 ap.add_argument('--only', default='', help='only projects whose name contains this')
 ap.add_argument('steps', nargs='+')
 A = ap.parse_args()
@@ -138,6 +146,7 @@ def tool(x, below=True):
 
 NODE = tool(shutil.which('node') or '/usr/bin/node', below=False)
 A.groovyfmt, A.ngl, A.java = tool(A.groovyfmt), tool(A.ngl), tool(A.java)
+A.groovy = A.groovy and tool(A.groovy)
 P = [p for p in PROJECTS if A.only in p[0]]
 JAVA_OPTIONS = '-Xms256m,-Xmx2g,-Dgroovy.grape.enable=false'
 
@@ -181,24 +190,33 @@ mount -o remount,ro,bind "$1"
 mount --bind "/mnt/$2" "$1/$2"
 umount -l /mnt
 mount -o remount,ro,bind /
+ip link set lo up
 cd "$3"
 shift 3
 exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 "$@"
 '''
 
 
-def sandboxed(cwd, command, result):
+def sandboxed(cwd, command, result, source=None):
     """Run `command` in `cwd` with an empty directory W/run to write to, and copy the file it leaves
-    there under the name of `result` to `result`, if it is a regular one."""
+    there under the name of `result` to `result`, if it is a regular one. With `source`, a copy of it is in W/run/src."""
     run = f'{W}/run'
     shutil.rmtree(run, ignore_errors=True)
     os.mkdir(run)
+    if source:
+        copy(source, run + '/src')
     r = subprocess.run(['unshare', '-rnmpf', '--kill-child', '--mount-proc', 'bash', '-c', SANDBOX, 'sandbox', W, 'run', cwd, *command],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
     made = f'{run}/{os.path.basename(result)}'
     if os.path.lexists(made) and stat.S_ISREG(os.lstat(made).st_mode):
         shutil.copyfile(made, result, follow_symlinks=False)
     return r
+
+
+def copy(a, b):
+    """The tree at `a` as `b`, without its history. Links stay links."""
+    shutil.rmtree(b, ignore_errors=True)
+    shutil.copytree(a, b, symlinks=True, ignore=lambda d, names: ['.git'] if d == a else [])
 
 
 def ngl_args(p):
@@ -536,10 +554,198 @@ def layout(ps):
     print(f'{sum(total.values()):6} in all: ' + ', '.join(f'{v} {k}' for k, v in total.most_common()))
 
 
+def fix(p):
+    """The fixes of each on a copy, and again on the result: DIR/fixed/ngl1, ngl2, gf1, gf2, and gff, which is gf1
+    formatted. Then what npm-groovy-lint reports in ngl1, gf1 and gff."""
+    check(p)
+    at = lambda k: f'{W}/fixed/{k}/{name(p)}'
+    run = f'{W}/run'
+    os.makedirs(W + '/fixed', exist_ok=True)
+    line = []
+    for a, b in (f'{W}/repos/{name(p)}', at('ngl1')), (at('ngl1'), at('ngl2')):
+        t = time.monotonic()
+        r = sandboxed(f'{run}/src/{p[2]}', [*ngl_args(p), '--noserver', '--fix', '--failon', 'none', '--output', run + '/fix.json'], out(p, 'fix'), a)
+        line.append(f'{time.monotonic() - t:.1f} s, exit {r.returncode}')
+        copy(run + '/src', b)
+    for a, b, args in ((f'{W}/repos/{name(p)}', 'gf1', ['--lint', '--fix']), (at('gf1'), 'gf2', ['--lint', '--fix']), (at('gf1'), 'gff', [])):
+        copy(a, at(b))
+        os.makedirs(at(b) + '/.git', exist_ok=True)  # the root of the project
+        r = subprocess.run([*gf_args(p), *args, '.'], cwd=f'{at(b)}/{p[2]}', capture_output=True, text=True, errors='replace')
+        if r.returncode > 1:
+            print(r.stderr[-500:])
+    for k in 'ngl1', 'gf1', 'gff':
+        o = out(p, 'after-' + k)
+        if os.path.exists(o):
+            os.remove(o)
+        r = sandboxed(f'{run}/src/{p[2]}', [*ngl_args(p), '--noserver', '--failon', 'none', '--output', f'{run}/{os.path.basename(o)}'], o, at(k))
+        line.append(f'{k}: {json.load(open(o))["summary"]["totalFoundNumber"] if os.path.exists(o) else r.stderr[-300:]}')
+    print(p[0], '; '.join(line), flush=True)
+
+
+# Reads each file named in a list as Groovy, without compiling it: writes whether that works, and the
+# strings in it
+PARSE = r"""
+import groovy.json.JsonOutput
+import org.codehaus.groovy.ast.*
+import org.codehaus.groovy.ast.expr.*
+import org.codehaus.groovy.control.*
+def result = new File(args[1])
+new File(args[0]).eachLine('UTF-8') { path ->
+    def out = [path: path, error: null, strings: []]
+    try {
+        def unit = SourceUnit.create(path, new File(path).getText('UTF-8'))
+        unit.parse()
+        unit.completePhase()
+        unit.nextPhase()
+        unit.convert()
+        def visitor = new ClassCodeVisitorSupport() {
+            protected SourceUnit getSourceUnit() { unit }
+            void visitConstantExpression(ConstantExpression e) {
+                if (e.value instanceof String) { out.strings << e.value }
+            }
+        }
+        unit.AST.classes.each { visitor.visitClass(it) }
+        if (unit.errorCollector.hasErrors()) { out.error = unit.errorCollector.errors[0].cause.message }
+    } catch (CompilationFailedException e) {
+        out.error = e.message.readLines().drop(1).join(' ').take(200)
+    }
+    result.append(JsonOutput.toJson(out) + '\n', 'UTF-8')
+}
+"""
+
+
+def parsed(jar, files):
+    """What PARSE says of each file, with the Groovy in `jar`."""
+    s = f'{W}/parse.groovy'
+    open(s, 'w').write(PARSE)
+    cp = os.pathsep.join([jar] + [x for x in jars('groovy-json') if version(x) == version(jar)])
+    names, o = f'{W}/parse.txt', f'{W}/out/parsed.json'
+    open(names, 'w').write('\n'.join(files) + '\n')
+    if os.path.exists(o):
+        os.remove(o)
+    r = sandboxed(W, [A.java, '-Xmx2g', '-Dgroovy.grape.enable=false', '-cp', cp, 'groovy.ui.GroovyMain', s, names, W + '/run/parsed.json'], o)
+    if r.returncode:
+        sys.exit(r.stderr[-2000:])
+    return {x['path']: x for x in map(json.loads, open(o))}
+
+
+def jars(kind):
+    return sorted(f'{A.groovy}/{f}' for f in os.listdir(A.groovy) if re.fullmatch(kind + r'-[\d.]+\.jar', f))
+
+
+def version(jar):
+    return re.search(r'-([\d.]+)\.jar', jar)[1]
+
+
+def fixed(ps):
+    kinds = 'ngl1', 'gf1', 'gff'
+    rows = []
+    n = collections.defaultdict(collections.Counter)
+    files = {k: [] for k in ('before', 'ngl1', 'ngl2', 'gf1', 'gf2', 'gff')}
+    for p in ps:
+        for k in files:
+            root = where(p) if k == 'before' else os.path.normpath(f'{W}/fixed/{k}/{name(p)}/{p[2]}')
+            files[k] += [(p[0], f, f'{root}/{f}') for f in ngl_files(where(p))]
+    text = {k: [read(x[2]) for x in v] for k, v in files.items()}
+    trees = {}
+    for jar in jars('groovy'):
+        want = {x[2] for k in ('before', *kinds) for i, x in enumerate(files[k]) if k == 'before' or text[k][i] != text['before'][i]}
+        trees[version(jar)] = parsed(jar, sorted(want))
+    for i, (p, f, path) in enumerate(files['before']):
+        for k, again in ('ngl1', 'ngl2'), ('gf1', 'gf2'), ('gff', None):
+            if text[k][i] == text['before'][i]:
+                n[k]['unchanged'] += 1
+            else:
+                n[k]['changed'] += 1
+                for v, t in trees.items():
+                    a, b = t[path], t[files[k][i][2]]
+                    if b['error'] and not a['error']:
+                        n[k][f'no longer parse with Groovy {v}'] += 1
+                        rows.append((k, v, 'no longer parses', p, f, b['error']))
+                    if a['error'] and not b['error']:
+                        n[k][f'parse with Groovy {v}, and did not'] += 1
+                a, b = (list(trees.values())[-1][x]['strings'] for x in (path, files[k][i][2]))
+                lost = collections.Counter(a) - collections.Counter(b)
+                made = collections.Counter(b) - collections.Counter(a)
+                if made and not list(trees.values())[-1][files[k][i][2]]['error']:
+                    n[k]['have a string that was not there'] += 1
+                    rows.append((k, '', 'another string', p, f, repr((list(lost)[:3], list(made)[:3]))[:600]))
+            if again and text[again][i] != text[k][i]:
+                n[k]['change again in a second run'] += 1
+                rows.append((k, '', 'not stable', p, f, ''))
+    with open(f'{W}/out/fixed.tsv', 'w') as o:
+        o.writelines('\t'.join(re.sub(r'\s+', ' ', x) for x in r) + '\n' for r in rows)
+    for k in kinds:
+        print(k, dict(n[k]))
+    left = {k: collections.Counter() for k in ('ngl', *(f'after-{k}' for k in kinds))}
+    for k in left:
+        for p in ps:
+            for v in json.load(open(out(p, k)))['files'].values():
+                left[k].update(e['rule'] for e in v['errors'])
+        print(k, sum(left[k].values()), 'reports,', sum(v for r, v in left[k].items() if r in FORMATTER), 'on layout')
+    for r, v in left['ngl'].most_common():
+        c = [left[k][r] for k in left]
+        if len(set(c)) > 1:
+            print(f'  {r}: ' + ' '.join(map(str, c)))
+
+
+# Runs the command in its arguments, and writes the seconds it took and the most memory that all
+# processes of the sandbox had together: each one's share (PSS), looked at every 20 ms
+MEASURE = r"""
+import json, os, resource, subprocess, sys, threading, time
+most, done = 0, False
+def pss(p):
+    try:
+        return next(int(l.split()[1]) for l in open(f'/proc/{p}/smaps_rollup') if l.startswith('Pss:'))
+    except (OSError, StopIteration):
+        return 0
+def look():
+    global most
+    while not done:
+        most = max(most, sum(pss(p) for p in os.listdir('/proc') if p.isdigit() and int(p) != os.getpid()))
+        time.sleep(.02)
+o, times, first, *command = sys.argv[1:]
+threading.Thread(target=look).start()
+def run():
+    t = time.monotonic()
+    r = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    return round(time.monotonic() - t, 3), r.returncode
+warm = [run() for i in range(int(first))]
+runs = [run() for i in range(int(times))]
+done = True
+most = max(most, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss) # for one that ends before a look
+json.dump({'first': warm, 'runs': runs, 'mb': round(most / 1024)}, open(o, 'w'))
+"""
+
+
+def timed(p):
+    """Each three times, the machine otherwise idle: npm-groovy-lint starting Java each time, npm-groovy-lint with
+    its server, which a first run starts, and groovyfmt."""
+    check(p)
+    files = [f for f in ngl_files(where(p))]
+    size = sum(read(f'{where(p)}/{f}').count(b'\n') for f in files)
+    r = {'files': len(files), 'lines': size}
+    for k, first, command in (('cold', 0, [*ngl_args(p), '--noserver', '--failon', 'none']),
+                              ('server', 1, [*ngl_args(p), '--failon', 'none']),
+                              ('groovyfmt', 1, [*gf_args(p), '--lint'])):
+        o = out(p, 'time-' + k)
+        x = sandboxed(where(p), ['/usr/bin/python3', '-I', '-c', MEASURE, f'{W}/run/{os.path.basename(o)}', '3', str(first), *command], o)
+        if x.returncode:
+            sys.exit(x.stderr[-1000:])
+        m = json.load(open(o))
+        r[k] = sorted(t for t, code in m['runs'])[1]
+        r[k + ' exit'] = m['runs'][0][1]
+        r[k + ' mb'] = m['mb']
+        if k == 'server':
+            r['server first'] = m['first'][0][0]
+    json.dump(r, open(out(p, 'time'), 'w'))
+    print(p[0], r, flush=True)
+
+
 for step in A.steps:
     os.makedirs(W + '/out', exist_ok=True)
-    if step in ('compare', 'layout'):
-        {'compare': compare, 'layout': layout}[step](P)
+    if step in ('compare', 'layout', 'fixed'):
+        {'compare': compare, 'layout': layout, 'fixed': fixed}[step](P)
         continue
     for p in P:
-        {'fetch': fetch, 'ngl': ngl, 'gf': gf}[step](p)
+        {'fetch': fetch, 'ngl': ngl, 'gf': gf, 'fix': fix, 'time': timed}[step](p)
