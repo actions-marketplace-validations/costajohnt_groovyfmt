@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compare groovyfmt with npm-groovy-lint on public projects that configure npm-groovy-lint.
 
-docs/comparison.md holds the results. Run it with a newer groovyfmt to bring them up to date:
+docs/comparison.md holds the results: the text of scripts/comparison-page.md with the numbers from here in it.
+Run it with a newer groovyfmt to bring them up to date:
 
     python3 -I scripts/compare-npm-groovy-lint.py --work DIR --groovyfmt BIN --ngl NODE_MODULES --java JAVA STEP...
 
@@ -14,9 +15,12 @@ STEP is one or more of:
   fix      run the fixes of each on copies, twice, into DIR/fixed, and lint the results with
            npm-groovy-lint
   fixed    parse the results with Groovy 3 and 4 and count what the fixes did
+  cases    run the fixes of each on the files in scripts/comparison-cases, each a few lines that
+           show one kind of result, and parse what comes out
   time     time both, npm-groovy-lint without its server and with it running
+  page     write docs/comparison.md from what the other steps found
 
-fixed needs --groovy, a directory with groovy-3*.jar and groovy-4*.jar.
+fixed and cases need --groovy, a directory with groovy-3*.jar and groovy-4*.jar.
 
 NODE_MODULES holds npm-groovy-lint (npm install --ignore-scripts npm-groovy-lint@19.0.3). It,
 JAVA and BIN have to be inside DIR.
@@ -29,7 +33,7 @@ compiles), a source in another encoding, a link that leaves it, and any configur
 network, no home directory and no capabilities, and can only write to an empty directory of its
 own (Linux, `unshare` and `setpriv`).
 """
-import argparse, collections, json, os, re, shutil, stat, subprocess, sys, time
+import argparse, collections, difflib, json, os, re, shutil, stat, subprocess, sys, time
 
 # repository, commit, the directory to lint ("." is the root), the configuration if it isn't in it
 PROJECTS = [l.split() for l in '''
@@ -160,6 +164,7 @@ ap.add_argument('--groovyfmt')
 ap.add_argument('--ngl')
 ap.add_argument('--java')
 ap.add_argument('--groovy')
+ap.add_argument('--commit', help='the commit of groovyfmt, for the page')
 ap.add_argument('--only', default='', help='only projects whose name contains this')
 ap.add_argument('steps', nargs='+')
 A = ap.parse_args()
@@ -207,6 +212,14 @@ def check(p):
         os.makedirs(f'{W}/refused', exist_ok=True)
         os.rename(root, f'{W}/refused/{name(p)}-{int(time.time())}')
         sys.exit(f'refused, and moved to {W}/refused: {e}')
+
+
+def save(step, r):
+    json.dump(r, open(f'{W}/out/sum-{step}.json', 'w'), indent=1)
+
+
+def saved(step):
+    return json.load(open(f'{W}/out/sum-{step}.json'))
 
 
 # DIR read only but for one directory, and no network, home directory, other process, variable or
@@ -361,7 +374,7 @@ def pairs(a, b, near):
 
 # --- why the two differ --------------------------------------------------------------------
 
-LACKS, OURS, THEIRS, PURPOSE, LINE = 'groovyfmt lacks it', 'groovyfmt is wrong', 'CodeNarc or npm-groovy-lint is wrong', 'different on purpose', 'another line'
+LACKS, LAYOUT, BUILD, OURS, THEIRS, PURPOSE, LINE = 'no such rule', 'layout', 'not searched', 'groovyfmt is wrong', 'CodeNarc or npm-groovy-lint is wrong', 'different on purpose', 'another line'
 
 # Reports only npm-groovy-lint makes: rule, what the line has to match, group, cause. The first that fits counts.
 # Each cause was found by reading reports; one that fits none is printed as not explained.
@@ -391,34 +404,18 @@ MISSED = [
     ('DuplicateNumberLiteral', '', THEIRS, 'numbers the configuration ignores as a JSON list ([0, 1])'),
     ('DuplicateImport|UnusedImport', '@Grab', THEIRS, 'an import that @Grab stands for'),
     ('UnusedObject', '->', THEIRS, 'the value of a lambda'),
-    ('ComparisonWithSelf', r'\.equals\(', OURS, '`x.equals(x)` is not reported'),
     ('UnusedImport', '', OURS, 'an import whose class is only used by its full name'),
-    ('UnnecessaryObjectReferences', '', OURS, 'the statement after a label (`when:`) is not counted'),
     ('DuplicateStringLiteral', "'(false|true)'", THEIRS, "'false' is taken for the same as false"),
 ]
 EXTRA = [
     ('UnusedImport', '', THEIRS, "the import's name is only a part of another word"),
     ('AssignmentToStaticFieldFromInstanceMethod', '', THEIRS, "a script's static @Field is missed"),
-    ('DuplicateNumberLiteral', '', OURS, 'numbers the configuration ignores as a JSON list ([0, 1]) are reported'),
     ('UnusedVariable', r'=\s*\w+(\s*\{|\()', THEIRS, 'a variable whose only use is in its own value, where Groovy does not know it yet'),
     ('UnnecessarySetter', '', PURPOSE, 'a setter call in a closure is reported too'),
     ('Block(Starts|Ends)WithBlankLine', '', PURPOSE, 'a block whose header takes several lines is reported too'),
 ]
 NOT_GROOVY = re.compile(r'Unexpected (input|character)|token recognition error')
 UNRESOLVED = re.compile(r'Apparent variable|type parameters?\)|Static type checking|Unable to load class')
-
-
-def silenced(lines, line, rule):
-    """Whether a groovylint-disable comment covers the line, as npm-groovy-lint's lib/filter.js has it."""
-    def names(kind, s):
-        m = re.search(kind + r'(?![-\w])(.*)', s)
-        return m and (not re.search(r'\w', m[1]) or 'all' in m[1].split() or rule in m[1])
-    if names('groovylint-disable-line', lines[line - 1]) or line > 1 and names('groovylint-disable-next-line', lines[line - 2]):
-        return True
-    on = False
-    for s in lines[:line]:
-        on = True if names('groovylint-disable', s) else False if 'groovylint-enable' in s else on
-    return on
 
 
 def used_elsewhere(d, f, name, line, seen={}):
@@ -448,9 +445,9 @@ def missed(p, f, r, l, m, lines, st, broken):
             return OURS, 'a syntax error that groovyfmt reads as code'
         return None
     if r in FORMATTER:
-        return LACKS, 'covered by formatting, not reported by lint'
+        return LAYOUT, 'a report on layout, which `groovyfmt --check` covers'
     if r not in RULES[0]:
-        return LACKS, 'no such rule'
+        return LACKS, 'groovyfmt has no such rule'
     if st != 'read':
         return OURS, 'a rule on lines, in a file that is not Groovy'
     if r in ('UnusedPrivateMethod', 'UnusedPrivateField'):
@@ -459,7 +456,7 @@ def missed(p, f, r, l, m, lines, st, broken):
         n = re.search(r'The (?:method|field) (\w+)', m)[1]
         if used_elsewhere(where(p), f, n, l):
             return THEIRS, 'a private member that other code of the project uses'
-        return OURS, 'an unused private member is missed for its name in a string, or for a computed name'
+        return PURPOSE, 'an unused private member whose name is a word in a string, or in a class that computes names'
     if r == 'UnusedVariable' and not re.search(r'\b_\b|def\s*\(', s):
         n = re.search(r'variable \[(\w+)\]', m)[1]
         after = re.sub(r'(?m)(^|\s)//.*$', '', '\n'.join(lines[l:]))
@@ -472,8 +469,6 @@ def missed(p, f, r, l, m, lines, st, broken):
         return PURPOSE, 'an unused variable whose name is a word in a string, which can be code'
     if r == 'DuplicateImport' and '\n'.join(lines[:l - 1]).count('"""') % 2:
         return THEIRS, 'imports in a string'
-    if r == 'DuplicateImport':
-        return OURS, 'the same import as one under @Grab'
     if r == 'UnusedImport' and s in lines[:l - 1]:
         return PURPOSE, 'an unused import that is there twice has one report as unused'
     return next((x[2:] for x in MISSED if re.fullmatch(x[0], r) and re.search(x[1], s)), None)
@@ -482,9 +477,6 @@ def missed(p, f, r, l, m, lines, st, broken):
 def extra(p, f, r, l, m, lines, st, broken):
     if broken:
         return THEIRS, 'CodeNarc cannot read the file and runs only its rules on lines'
-    # CodeNarc reports a parameter where its method starts, so a comment there covers it
-    if any(silenced(lines, k, r) for k in range(max(1, l - 6) if r.endswith('MethodParameter') else l, l + 1)):
-        return OURS, 'groovylint-disable comments are not followed'
     return next((x[2:] for x in EXTRA if re.fullmatch(x[0], r) and re.search(x[1], lines[l - 1])), None)
 
 
@@ -500,17 +492,17 @@ def compare(ps):
         for f in sorted(theirs_all | set(g) | set(state)):
             a, b, st = list(n[f]), list(g[f]), state.get(f, 'read')
             lines = open(f'{where(p)}/{f}', errors='replace').read().split('\n')
-            def add(r, l, group, cause, m, at=''):
-                rows.append((p[0], f, r, l, group, cause, at, m))
+            def add(r, l, group, cause, m, at='', side='npm'):
+                rows.append((p[0], f, r, l, group, cause, at, m, side))
             # files only one of the two reads
             kind = 'both' if st != 'not picked' and f in theirs_all else 'only groovyfmt' if f not in theirs_all else 'only npm-groovy-lint'
             picked[kind] += 1
             if kind == 'only groovyfmt':
                 for r, l, m in b:
-                    add(r, l, 'only in a file that groovyfmt alone reads', '', m)
+                    add(r, l, 'only in a file that groovyfmt alone reads', '', m, side='gf')
                 continue
             skipped = kind != 'both'
-            why = '.nf files are not searched for' if f.endswith('.nf') else 'a source directory named build is taken for output' if '/build/' in '/' + f else 'the file is not searched for'
+            why = 'a source directory named build is taken for output' if '/build/' in '/' + f else 'the file is not searched for'
             broken = any(r == 'NglParseError' and NOT_GROOVY.search(m) for r, l, m in a)
             # npm-groovy-lint's parse error and ours are the same report, on whatever lines
             for x in [x for x in a if x[0] == 'NglParseError' and NOT_GROOVY.search(x[2])]:
@@ -520,7 +512,7 @@ def compare(ps):
                     add(*x[:2], 'same', '', x[2])
             hit = pairs(a, b, 0)
             for (r, l, m), y in hit:
-                add(r, l, OURS if skipped else 'same', why + ' (the report is the same when it is named)' if skipped else '', m)
+                add(r, l, BUILD if skipped else 'same', why if skipped else '', m)
             done = {(x[0], x[1], x[2]) for x, y in hit}
             for x in [x for x in a if x in done]:
                 a.remove(x)
@@ -531,13 +523,17 @@ def compare(ps):
                 add(r, l, *(missed(p, f, r, l, m, lines, 'read' if skipped else st, broken) or ('NOT EXPLAINED', 'only npm-groovy-lint')), m)
             for r, l, m in b:
                 if r not in RULES[1]:
-                    add(r, l, "a rule of groovyfmt's own", '', m)
+                    add(r, l, "a rule of groovyfmt's own", '', m, side='gf')
                 elif not skipped:
-                    add(r, l, *(extra(p, f, r, l, m, lines, st, broken) or ('NOT EXPLAINED', 'only groovyfmt')), m)
+                    add(r, l, *(extra(p, f, r, l, m, lines, st, broken) or ('NOT EXPLAINED', 'only groovyfmt')), m, side='gf')
     with open(f'{W}/out/rows.tsv', 'w') as o:
         for r in rows:
             o.write('\t'.join(re.sub(r'\s+', ' ', str(x)) for x in r) + '\n')
     print('files:', dict(picked))
+    exits, severity = levels(ps)
+    print('exit status:', exits, '\nseverity:', severity)
+    save('compare', {'files': picked, 'reports': sum(len(x) for p in ps for x in load(p)[0].values()), 'exits': exits, 'severity': severity,
+                     'rows': [[r[4], r[5], r[2], r[0], r[8]] for r in rows]})
     groups = collections.Counter(r[4] for r in rows)
     for k, v in groups.most_common():
         print(f'\n{v:6} {k}')
@@ -546,10 +542,30 @@ def compare(ps):
             print(f'       {w:5} {c}; {len({r[0] for r in rows if r[4] == k and r[5] == c})} projects: ' + ', '.join(f'{x} {y}' for x, y in rules.most_common(7)))
 
 
+LEVELS = 'error', 'warning', 'info'
+
+
+def levels(ps):
+    """In how many projects each fails at each level, and how many shared reports have the same severity."""
+    exits, severity = {}, collections.Counter()
+    for p in ps:
+        a = {(os.path.relpath(f, where(p)), e['rule'], int(e['line'])): e['severity'] for f, v in json.load(open(out(p, 'ngl')))['files'].items() for e in v['errors']}
+        b = {(os.path.normpath(f['path']), e['rule'], e['line']): e['severity'] for f in json.load(open(out(p, 'gf')))['files'] for e in f['diagnostics']}
+        severity.update('same' if a[k] == b[k] else f'{k[1]}: {a[k]}, {b[k]}' for k in a if k in b)
+        for i, x in enumerate(LEVELS):
+            t, o = ({k[1] for k, s in c.items() if s in LEVELS[:i + 1]} for c in (a, b))
+            e = exits.setdefault(x, {'both fail': 0, 'both pass': 0, 'only npm-groovy-lint fails': [], 'only groovyfmt fails': []})
+            if bool(t) == bool(o):
+                e['both fail' if t else 'both pass'] += 1
+            else:
+                e['only npm-groovy-lint fails' if t else 'only groovyfmt fails'].append(sorted(t or o))
+    return exits, severity
+
+
 def layout(ps):
     """How many of the reports on layout, which --lint leaves to the formatter, --check has: the same file, the same line."""
     n = collections.defaultdict(collections.Counter)
-    files, spaced = collections.Counter(), collections.Counter()
+    files, others = collections.Counter(), 0
     for p in ps:
         d = where(p)
         theirs, _, _ = load(p)
@@ -566,6 +582,10 @@ def layout(ps):
                         lines.add(at)
                     at += 1
             flagged[f] = (r.returncode, lines)
+        if flagged:  # the files --check flags in these projects without a report on layout
+            r = subprocess.run([*gf_args(p), '--check', '.'], cwd=d, capture_output=True, text=True, errors='replace')
+            found = {os.path.normpath(x) for x in r.stdout.split('\n')}
+            others += len(found & set(ngl_files(d)) - {f for f, (code, lines) in flagged.items() if code == 1})
         for f, (code, lines) in flagged.items():
             files[code] += 1
             for r, l, m in theirs[f]:
@@ -576,6 +596,8 @@ def layout(ps):
         print(f'{sum(c.values()):6} {r}: ' + ', '.join(f'{v} {k}' for k, v in c.most_common()))
     total = sum(n.values(), collections.Counter())
     print(f'{sum(total.values()):6} in all: ' + ', '.join(f'{v} {k}' for k, v in total.most_common()))
+    print(others, 'other files are flagged')
+    save('layout', {'all': sum(total.values()), 'projects': sum(any(r in FORMATTER for v in load(p)[0].values() for r, l, m in v) for p in ps), **total, 'others': others})
 
 
 KINDS = 'ngl1', 'gf1', 'gff', 'gfs'
@@ -673,9 +695,86 @@ def version(jar):
     return re.search(r'-([\d.]+)\.jar', jar)[1]
 
 
+def restore(a, b, was):
+    """`b` with the lines of `a` again where `was` says so of the lines before and after."""
+    a, b, r = a.split('\n'), b.split('\n'), []
+    for kind, i, j, k, l in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        r += a[i:j] if kind == 'replace' and was('\n'.join(a[i:j]), '\n'.join(b[k:l])) else b[k:l]
+    return '\n'.join(r)
+
+
+# Text to count before and after
+COUNTED = {'`==~` in place of `=~`': b'==~', '`SecureRandom` in place of `Random`': b'new SecureRandom()'}
+
+# The kinds of change after which a file no longer parses, each named after its file in comparison-cases, and
+# how to undo only that change: one is the cause when the file parses again without it
+UNDO = {
+    'less-or-equal': lambda a, b: b.replace('< =', '<='),
+    'safe-to-string': lambda a, b: re.sub(r'\?(?=\n)', '?.toString()', b),
+    'triple-quotes': lambda a, b: restore(a, b, lambda x, y: '"""' in x and "'''" in y),
+    'escaped-quote': lambda a, b: restore(a, b, lambda x, y: '\\""' in x and "\\''" in y),
+    'nested-new': lambda a, b: restore(a, b, lambda x, y: 'new ArrayList()' in x and '[];' in y),
+}
+
+
+def causes(files):
+    """Why each of `files`, (path before, path after), no longer parses, from UNDO."""
+    shutil.rmtree(W + '/undone', ignore_errors=True)
+    os.makedirs(W + '/undone')
+    made = {}
+    for i, (a, b) in enumerate(files):
+        a, b = (read(x).decode('utf-8', 'replace') for x in (a, b))
+        for c, undo in UNDO.items():
+            s = undo(a, b)
+            if s != b:
+                q = f'{W}/undone/{i}-{c}.groovy'
+                open(q, 'w', newline='').write(s)
+                made[q] = i, c
+    t = parsed(jars('groovy')[-1], sorted(made)) if made else {}
+    r = {i: 'not explained' for i in range(len(files))}
+    for q, (i, c) in made.items():
+        if not t[q]['error']:
+            r[i] = c
+    return [r[i] for i in range(len(files))]
+
+
+def other_text(lost, made):
+    """What happened to the text of a string: `lost` and `made` are the strings only there before, and only there after."""
+    if any('${' in x for x in made) and not any('${' in x for x in lost):
+        return 'values are no longer filled in'
+    bare = lambda x: re.sub(r'\s', '', x)
+    return 'other spaces or line breaks' if {bare(x) for x in made} <= {bare(x) for x in lost} else 'other text'
+
+
+def cases():
+    """The fixes of each on the files in comparison-cases."""
+    source = os.path.dirname(os.path.realpath(__file__)) + '/comparison-cases'
+    d = W + '/cases-'
+    sandboxed(W + '/run/src', [NODE, f'{A.ngl}/npm-groovy-lint/lib/index.js', '--javaexecutable', A.java, '--javaoptions=' + JAVA_OPTIONS, '--noserver', '--fix', '--failon', 'none'], f'{W}/run/none', source)
+    copy(W + '/run/src', d + 'ngl', like=source)
+    copy(source, d + 'gf')
+    os.makedirs(d + 'gf/.git')
+    subprocess.run([A.groovyfmt, '--lint', '--fix', '.'], cwd=d + 'gf', capture_output=True)
+    names = sorted(f for f in os.listdir(source) if f.endswith('.groovy'))
+    dirs = {'before': source, 'ngl': d + 'ngl', 'gf': d + 'gf'}
+    r = {f[:-7]: {k: {} for k in dirs} for f in names}
+    for jar in jars('groovy'):
+        t = parsed(jar, [f'{x}/{f}' for x in dirs.values() for f in names])
+        for f in names:
+            for k, x in dirs.items():
+                r[f[:-7]][k][version(jar)] = not t[f'{x}/{f}']['error']
+    for f in names:
+        a, x = r[f[:-7]], {k: read(f'{v}/{f}').decode().split('\n') for k, v in dirs.items()}
+        for k in 'ngl', 'gf':
+            a[k + ' diff'] = [s for s in difflib.unified_diff(x['before'], x[k], lineterm='', n=0)][2:]
+        print('==', f, {k: a[k] for k in dirs}, *a['ngl diff'], '-- groovyfmt', *a['gf diff'], sep='\n')
+    save('cases', r)
+
+
 def fixed(ps):
     kinds = KINDS
     rows = []
+    lost_files, strings = {k: {} for k in kinds}, {k: collections.Counter() for k in kinds}
     n = collections.defaultdict(collections.Counter)
     files = {k: [] for k in ('before', 'ngl2', 'gf2', *KINDS)}
     for p in ps:
@@ -697,6 +796,7 @@ def fixed(ps):
                     a, b = t[path], t[files[k][i][2]]
                     if b['error'] and not a['error']:
                         n[k][f'no longer parse with Groovy {v}'] += 1
+                        lost_files[k][p, f] = path, files[k][i][2]
                         rows.append((k, v, 'no longer parses', p, f, b['error']))
                     if a['error'] and not b['error']:
                         n[k][f'parse with Groovy {v}, and did not'] += 1
@@ -705,24 +805,36 @@ def fixed(ps):
                 made = collections.Counter(b) - collections.Counter(a)
                 if made and not list(trees.values())[-1][files[k][i][2]]['error']:
                     n[k]['have a string that was not there'] += 1
-                    rows.append((k, '', 'another string', p, f, repr((list(lost)[:3], list(made)[:3]))[:600]))
+                    strings[k][other_text(lost, made)] += 1
+                    rows.append((k, '', 'another string', p, f, other_text(lost, made) + ': ' + repr((list(lost)[:3], list(made)[:3]))[:600]))
+                for what, x in COUNTED.items():
+                    n[k][what] += max(0, text[k][i].count(x) - text['before'][i].count(x))
             if again and text[again][i] != text[k][i]:
                 n[k]['change again in a second run'] += 1
                 rows.append((k, '', 'not stable', p, f, ''))
     with open(f'{W}/out/fixed.tsv', 'w') as o:
         o.writelines('\t'.join(re.sub(r'\s+', ' ', x) for x in r) + '\n' for r in rows)
+    why = {k: collections.Counter(causes(sorted(v.values()))) for k, v in lost_files.items()}
     for k in kinds:
-        print(k, dict(n[k]))
-    left = {k: collections.Counter() for k in ('ngl', *(f'after-{k}' for k in kinds))}
+        print(k, dict(n[k]), dict(strings[k]), dict(why[k]))
+    left, unread = {k: {} for k in ('ngl', *(f'after-{k}' for k in kinds))}, collections.Counter()
     for k in left:
         for p in ps:
-            for v in json.load(open(out(p, k)))['files'].values():
-                left[k].update(e['rule'] for e in v['errors'])
-        print(k, sum(left[k].values()), 'reports,', sum(v for r, v in left[k].items() if r in FORMATTER), 'on layout')
-    for r, v in left['ngl'].most_common():
-        c = [left[k][r] for k in left]
+            for f, v in json.load(open(out(p, k)))['files'].items():
+                # the path is below repos/PROJECT before, and below run/src after
+                f = os.path.relpath(f, where(p) if k == 'ngl' else os.path.normpath(f'{W}/run/src/{p[2]}'))
+                gone = (p[0], f) in lost_files['ngl1']
+                for e in v['errors']:
+                    unread[k] += gone
+                    x = left[k].setdefault(e['rule'], [0, 0])
+                    x[0] += 1
+                    x[1] += not gone
+        print(k, sum(v[0] for v in left[k].values()), 'reports,', sum(v[0] for r, v in left[k].items() if r in FORMATTER), 'on layout,', unread[k], 'in the files that no longer parse')
+    for r, v in sorted(left['ngl'].items(), key=lambda x: -x[1][0]):
+        c = [left[k].get(r, [0, 0])[1] for k in left]
         if len(set(c)) > 1:
             print(f'  {r}: ' + ' '.join(map(str, c)))
+    save('fixed', {'files': len(files['before']), 'n': n, 'strings': strings, 'causes': why, 'left': left, 'unread': unread})
 
 
 # Runs the command in its arguments, and writes the seconds it took and the most memory that all
@@ -778,8 +890,103 @@ def timed(p):
     print(p[0], r, flush=True)
 
 
+def table(head, rows):
+    line = lambda c: '| ' + ' | '.join(str(x) for x in c) + ' |'
+    return '\n'.join([line(head), '|' + '---|' + '---:|' * (len(head) - 1), *map(line, rows)])
+
+
+def num(x):
+    return f'{x:,}' if isinstance(x, int) else str(x)
+
+
+def page():
+    """docs/comparison.md: the text of comparison-page.md with a number or table for each {{name}} in it."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    c, l, f, k = (saved(x) for x in ('compare', 'layout', 'fixed', 'cases'))
+    rows = c['rows']  # group, cause, rule, project, whose report
+    count = lambda group, side=None: sum(r[0] == group and side in (None, r[4]) for r in rows)
+    v = {'groovyfmt': subprocess.run([A.groovyfmt, '--version'], capture_output=True, text=True).stdout.split()[-1],
+         'java': re.search(r'"([\d.]+)', subprocess.run([A.java, '-version'], capture_output=True, text=True).stderr)[1],
+         'projects': len(PROJECTS), 'files': c['files']['both'], 'files only npm-groovy-lint': c['files'].get('only npm-groovy-lint', 0),
+         'files only groovyfmt': c['files'].get('only groovyfmt', 0), 'reports': c['reports'], 'rules': len(gf_rules())}
+    mine = [('Both report it on the same line', 'same'), ('On layout: `groovyfmt --check` does this', LAYOUT), ('Both report it, on another line', LINE),
+            ('CodeNarc or npm-groovy-lint is wrong', THEIRS), ('Left out on purpose', PURPOSE), ('groovyfmt has no such rule', LACKS),
+            ('In a directory named `build`, which groovyfmt skips', BUILD), ('groovyfmt misses it', OURS)]
+    assert sum(count(g, 'npm') for _, g in mine) == c['reports'], [(g, count(g, 'npm')) for _, g in mine]
+    v['reports table'] = table(['Reports of npm-groovy-lint', ''], [(a, num(count(g, 'npm'))) for a, g in mine] + [('All', num(c['reports']))])
+    v['ours table'] = table(['Reports only groovyfmt has', ''], [(a, num(count(g, 'gf'))) for a, g in (
+        ('CodeNarc misses it', THEIRS), ("A rule of groovyfmt's own", "a rule of groovyfmt's own"), ('In a file that npm-groovy-lint does not read', 'only in a file that groovyfmt alone reads'),
+        ('Reported on purpose', PURPOSE), ('groovyfmt is wrong', OURS)) if count(g, 'gf')])
+    for n, g, side in ('missing', LACKS, 'npm'), ('purpose', PURPOSE, None), ('theirs', THEIRS, 'npm'), ('theirs missed', THEIRS, 'gf'), ('misses', OURS, None):
+        t = collections.Counter((r[1] if g != LACKS or 'void' in r[1] else r[2]) for r in rows if r[0] == g and side in (None, r[4]))
+        v[n + ' table'] = table(['Rule' if g == LACKS else 'What', 'Reports'], [(a[:1].upper() + a[1:] if a[:1] != '`' else a, num(b)) for a, b in sorted(t.items(), key=lambda x: (-x[1], x[0]))])
+        v[n] = sum(t.values())
+    v['exits table'] = table(['`--failon`', 'both fail', 'both pass', 'only npm-groovy-lint fails', 'only groovyfmt fails'],
+                             [(x, e['both fail'], e['both pass'], len(e['only npm-groovy-lint fails']), len(e['only groovyfmt fails'])) for x, e in c['exits'].items()])
+    v['same severity'], v['shared'] = c['severity'].get('same', 0), sum(c['severity'].values())
+    v.update({'layout ' + a: b for a, b in l.items()})
+    n, kinds = f['n'], ('ngl1', 'gf1', 'gff', 'gfs')
+    get = lambda k, x: num(n[k].get(x, 0))
+    v['fix files'] = f['files']
+    left = {a: sum(x[0] for x in b.values()) for a, b in f['left'].items()}
+    lay = {a: sum(x[0] for r, x in b.items() if r in FORMATTER) for a, b in f['left'].items()}
+    again = lambda k: get(k, 'change again in a second run') if k in ('ngl1', 'gf1') else 'not run'
+    jars_ = [version(j) for j in jars('groovy')]
+    v['fixes table'] = table(['', '`npm-groovy-lint --fix`', '`groovyfmt --lint --fix`', 'and then `groovyfmt`', 'with `normalize_spacing`'],
+        [('files changed', *(get(k, 'changed') for k in kinds))]
+        + [(f'no longer parses with Groovy {j}', *(get(k, f'no longer parse with Groovy {j}') for k in kinds)) for j in jars_]
+        + [('text of a string is another', *(get(k, 'have a string that was not there') for k in kinds)),
+           ('a second run changes it again', *(again(k) for k in kinds)),
+           (f'reports left, of {num(left["ngl"])}', *(num(left[f'after-{k}']) for k in kinds)),
+           (f'of these on layout, of {num(lay["ngl"])}', *(num(lay[f'after-{k}']) for k in kinds))])
+    for a in left:
+        v['left ' + a], v['layout left ' + a], v['unread ' + a] = left[a], lay[a], f['unread'].get(a, 0)
+    v['unread gone'] = f['unread']['ngl'] - f['unread']['after-ngl1']
+    v['spacing left'] = sum(x[1] for r, x in f['left']['after-gff'].items() if r.startswith('Space')) - sum(x[1] for r, x in f['left']['after-ngl1'].items() if r.startswith('Space'))
+    v.update({'changed ' + a: b for k in ('ngl1',) for a, b in {**n[k], **f['strings'][k]}.items()})
+    v.update({'gf ' + a: b for a, b in {**n['gf1'], **f['strings']['gf1']}.items()})
+    v['no longer parses'] = max(n['ngl1'].get(f'no longer parse with Groovy {j}', 0) for j in jars_)
+    v['groovy versions'] = ' and '.join(jars_)
+    v.update({'cause ' + a: f['causes']['ngl1'].get(a, 0) for a in [*UNDO, 'not explained']})
+    at = lambda k, r: f['left'][k].get(r, [0, 0])[1]
+    for a, x, y in ('only theirs', 'after-ngl1', 'after-gfs'), ('only ours', 'after-gfs', 'after-ngl1'):
+        t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gfs', r)) for r in f['left']['ngl'] if at(x, r) < at(y, r) and at(x, r) < at('ngl', r)), key=lambda t: (-abs(t[2] - t[3]), t[0]))
+        v[a + ' table'] = table(['Rule', 'before', 'after npm-groovy-lint', 'after groovyfmt'], t)
+    for a, x in k.items():
+        assert all(x['before'].values()) and all(x['gf'].values()), (a, x)
+        assert (a in UNDO) != all(x['ngl'].values()), (a, x)
+        v['case ' + a] = '```diff\n' + '\n'.join(s for s in x['ngl diff'] if s[:2] != '@@') + '\n```'
+    T = [json.load(open(out(p, 'time'))) for p in PROJECTS]
+    T.sort(key=lambda t: t['lines'])
+    s = lambda x: f'{x:.2f} s' if x < 100 else f'{x:.0f} s'
+    row = lambda a, t: (a, num(t['files']), num(t['lines']), *(s(t[x]) for x in ('cold', 'server', 'groovyfmt')))
+    total = {x: sum(t[x] for t in T) for x in ('files', 'lines', 'cold', 'server', 'groovyfmt')}
+    v['time table'] = table(['', 'files', 'lines', 'npm-groovy-lint', 'with its server running', 'groovyfmt'],
+                            [row('smallest', T[0]), row('middle', T[len(T) // 2]), row('largest', T[-1]), row('all', total)])
+    v['memory table'] = table(['Most memory', 'npm-groovy-lint', 'with its server running', 'groovyfmt'],
+                              [(a, *(f'{num(g(t[x + " mb"] for t in T))} MB' for x in ('cold', 'server', 'groovyfmt'))) for a, g in (('in the smallest run', min), ('in the largest run', max))])
+    v['server first'] = s(max(t['server first'] for t in T))
+    v['cores'] = os.cpu_count()
+    v.update({'total ' + x: s(total[x]) for x in ('cold', 'server', 'groovyfmt')})
+    v['commit'] = A.commit or sys.exit('page needs --commit')
+    v['memory'] = round(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 1e9)
+    v['cpu'] = os.uname().machine
+    v['repositories table'] = '\n'.join(f'- [{p[0]}](https://github.com/{p[0]}/tree/{p[1]})' + ('' if p[2] == '.' else f', only `{p[2]}`') for p in sorted(PROJECTS, key=lambda p: p[0].lower()))
+    used = set()
+    def put(m):
+        used.add(m[1])
+        return num(v[m[1]])
+    text = re.sub(r'\{\{(.+?)\}\}', put, open(here + '/comparison-page.md').read())
+    with open(os.path.dirname(here) + '/docs/comparison.md', 'w') as o:
+        o.write(text)
+    print('docs/comparison.md written; not used:', ', '.join(sorted(set(v) - used)))
+
+
 for step in A.steps:
     os.makedirs(W + '/out', exist_ok=True)
+    if step in ('cases', 'page'):
+        {'cases': cases, 'page': page}[step]()
+        continue
     if step in ('compare', 'layout', 'fixed'):
         {'compare': compare, 'layout': layout, 'fixed': fixed}[step](P)
         continue
