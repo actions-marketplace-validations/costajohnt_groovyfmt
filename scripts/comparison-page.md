@@ -2,7 +2,7 @@
 
 What happens when a project that uses [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) runs groovyfmt with the same configuration? This page compares the two on {{projects}} public repositories that have a `.groovylintrc.json`: what they report, what their fixes do, and how long they take.
 
-groovyfmt {{groovyfmt}} at commit {{commit}} and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java {{java}}) each ran with the project's own configuration, as it is in the repository.
+groovyfmt {{groovyfmt}} at commit {{commit}} and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java {{java}}, Node {{node}}) each ran with the project's own configuration, as it is in the repository.
 
 ## In short
 
@@ -10,7 +10,7 @@ groovyfmt {{groovyfmt}} at commit {{commit}} and npm-groovy-lint 19.0.3 (CodeNar
 - Where both report the same thing, the severity is the same in {{same severity}} of {{shared}} reports.
 - npm-groovy-lint fixes more kinds of reports: {{left after-ngl1}} are left after its `--fix`, {{left after-gff}} after groovyfmt's and formatting. After its fixes, {{no longer parses}} of {{fix files}} files no longer parse, and none after groovyfmt's.
 - Linting all projects one after another took groovyfmt {{total groovyfmt}}, and npm-groovy-lint {{total server}} with its server already running. See [time and memory](#time-and-memory).
-- groovyfmt has no `NoDouble` and some other rules, and it reads each file for itself: see [what groovyfmt does not do](#what-groovyfmt-does-not-do).
+- groovyfmt lacks {{rules missing}} of the rules npm-groovy-lint has, and it reads only the syntax: see [what groovyfmt does not do](#what-groovyfmt-does-not-do).
 
 ## Reports
 
@@ -28,7 +28,7 @@ npm-groovy-lint reports layout line by line, with rules such as Indentation. `gr
 
 `--check` is the stricter of the two. In these projects it also flags {{layout others}} files without a report on layout. A project that turns it on has to format once.
 
-### Rules groovyfmt doesn't have
+### What groovyfmt doesn't have
 
 {{missing table}}
 
@@ -46,7 +46,7 @@ Reports that only groovyfmt has:
 
 {{theirs missed table}}
 
-CodeNarc compiles each file on its own. A class of another file or library can then look like an error, which npm-groovy-lint shows as NglParseError. groovyfmt only reads the syntax, and has no such reports.
+npm-groovy-lint compiles each file on its own to find errors. A class of another file or library can then look like an error, which npm-groovy-lint shows as NglParseError. groovyfmt only reads the syntax, and has no such reports.
 
 ### groovyfmt is wrong or misses something
 
@@ -60,7 +60,7 @@ groovyfmt gives a rule the severity that npm-groovy-lint gives it, since the rel
 
 {{exits table}}
 
-Where only npm-groovy-lint fails, the reason is an NglParseError or an UnusedVariable that the tables above list.
+The rules behind the last two columns: {{why only npm-groovy-lint fails}} where only npm-groovy-lint fails, and {{why only groovyfmt fails}} where only groovyfmt does.
 
 ## Fixes
 
@@ -124,21 +124,23 @@ Text in strings over several lines, {{changed other spaces or line breaks}} file
 
 {{case text-in-string}}
 
-groovyfmt leaves the text of such strings alone. It changes the strings of {{gf have a string that was not there}} files: it joins `'a' + 'b'`, and writes `mavenCentral()` for `jcenter()`, which is no longer there.
+groovyfmt leaves the text of such strings alone. The {{gf have a string that was not there}} files in its column have `'a' + 'b'` joined into one string, or `mavenCentral()` for `jcenter()`, as JCenter is shut down.
 
 ## Time and memory
 
-Linting each project three times, the time in the middle. The machine has {{cores}} cores ({{cpu}}) and {{memory}} GB, and did nothing else.
+Each project was linted three times, and the table has the median. The machine is a Linux virtual machine with {{cores}} {{cpu}} cores and {{memory}} GB, and did nothing else. Java had 2 GB.
+
+The smallest, the middle and the largest project are those by lines, and the slowest is the one that npm-groovy-lint with its server takes longest for.
 
 {{time table}}
 
 {{memory table}}
 
-npm-groovy-lint starts a server on its first run, which stays for later ones. The second column is a run with that server already up, its best case. The first run with it took up to {{server first}}. The memory is of all processes together, the server's included.
+npm-groovy-lint starts a server on its first run, which stays for later ones. The column for it has runs with that server already up and no file changed in between, so that it can use its cache: its best case. The first run with it took up to {{server first}}. The memory is of all processes together, the server's included.
 
 ## What groovyfmt does not do
 
-- It has {{rules}} rules. Of CodeNarc's, those in [the table above](#rules-groovyfmt-doesnt-have) made reports here and are missing.
+- It has {{rules}} rules, its own included. Not among them are {{rules missing}} that npm-groovy-lint has: {{missing rules}}. In these projects [few of them](#what-groovyfmt-doesnt-have) made reports.
 - It doesn't compile. A rule that needs the type of an expression from another file or a library can't be exact, and is limited or left out.
 - It doesn't run code: no rules written in Groovy, and no `.groovylintrc.js`.
 - It doesn't format `.nf` files.

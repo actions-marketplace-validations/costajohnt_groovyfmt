@@ -401,7 +401,8 @@ MISSED = [
     ('ParameterAssignmentInFilterClosure', '', PURPOSE, 'an assignment that is not the answer of the closure'),
     ('CompareToWithoutComparable', '', PURPOSE, 'a class with an interface, which may be the Comparable'),
     ('MultipleUnaryOperators', '!!', PURPOSE, '`!!` is for DoubleNegative'),
-    ('EqualsAndHashCode', '', PURPOSE, 'hashCode without equals, in a class with a parent'),
+    ('JUnitPublicProperty', '', PURPOSE, 'a property of a Spock spec, the usual way to set up what a feature uses'),
+    ('EqualsAndHashCode', '', PURPOSE, 'a hashCode without equals, in a class with a parent'),
     ('UnusedMethodParameter', '', PURPOSE, 'the name is in the method, as text'),
     ('SerializableClassMustDefineSerialVersionUID', r'\btrait\b', THEIRS, 'a trait, which cannot hold a serialVersionUID'),
     ('DuplicateNumberLiteral', '', THEIRS, 'numbers the configuration ignores as a JSON list ([0, 1])'),
@@ -414,6 +415,7 @@ EXTRA = [
     ('UnusedImport', '', THEIRS, "the import's name is only a part of another word"),
     ('AssignmentToStaticFieldFromInstanceMethod', '', THEIRS, "a script's static @Field is missed"),
     ('UnusedVariable', r'=\s*\w+(\s*\{|\()', THEIRS, 'a variable whose only use is in its own value, where Groovy does not know it yet'),
+    ('ParameterReassignment', '', THEIRS, 'a parameter of a constructor'),
     ('UnnecessarySetter', '', PURPOSE, 'a setter call in a closure is reported too'),
     ('Block(Starts|Ends)WithBlankLine', '', PURPOSE, 'a block whose header takes several lines is reported too'),
 ]
@@ -819,6 +821,12 @@ def fixed(ps):
                 rows.append((k, '', 'not stable', p, f, ''))
     with open(f'{W}/out/fixed.tsv', 'w') as o:
         o.writelines('\t'.join(re.sub(r'\s+', ' ', x) for x in r) + '\n' for r in rows)
+    for k in 'gff', 'gfs':  # --check lists the files that formatting would change again
+        for p in ps:
+            r = subprocess.run([*gf_args(p), '--check', '.'], cwd=f'{W}/fixed/{k}/{name(p)}/{p[2]}', capture_output=True, text=True, errors='replace')
+            again = {os.path.normpath(x) for x in r.stdout.split('\n')} & set(ngl_files(where(p)))
+            n[k]['change again in a second run'] += len(again)
+            rows += [(k, '', 'not stable', p[0], f, '') for f in sorted(again)]
     why = {k: collections.Counter(causes(sorted(v.values()))) for k, v in lost_files.items()}
     for k in kinds:
         print(k, dict(n[k]), dict(strings[k]), dict(why[k]))
@@ -926,6 +934,8 @@ def page():
         v[n] = sum(t.values())
     v['exits table'] = table(['`--failon`', 'both fail', 'both pass', 'only npm-groovy-lint fails', 'only groovyfmt fails'],
                              [(x, e['both fail'], e['both pass'], len(e['only npm-groovy-lint fails']), len(e['only groovyfmt fails'])) for x, e in c['exits'].items()])
+    for x in 'npm-groovy-lint', 'groovyfmt':
+        v[f'why only {x} fails'] = ', '.join(sorted({r for e in c['exits'].values() for q in e[f'only {x} fails'] for r in q}))
     v['same severity'], v['shared'] = c['severity'].get('same', 0), sum(c['severity'].values())
     v.update({'layout ' + a: b for a, b in l.items()})
     n, kinds = f['n'], ('ngl1', 'gf1', 'gff', 'gfs')
@@ -933,13 +943,12 @@ def page():
     v['fix files'] = f['files']
     left = {a: sum(x[0] for x in b.values()) for a, b in f['left'].items()}
     lay = {a: sum(x[0] for r, x in b.items() if r in FORMATTER) for a, b in f['left'].items()}
-    again = lambda k: get(k, 'change again in a second run') if k in ('ngl1', 'gf1') else 'not run'
     jars_ = [version(j) for j in jars('groovy')]
     v['fixes table'] = table(['', '`npm-groovy-lint --fix`', '`groovyfmt --lint --fix`', 'and then `groovyfmt`', 'with `normalize_spacing`'],
         [('files changed', *(get(k, 'changed') for k in kinds))]
         + [(f'no longer parses with Groovy {j}', *(get(k, f'no longer parse with Groovy {j}') for k in kinds)) for j in jars_]
-        + [('text of a string is another', *(get(k, 'have a string that was not there') for k in kinds)),
-           ('a second run changes it again', *(again(k) for k in kinds)),
+        + [('text of a string, or the name of a method, is another', *(get(k, 'have a string that was not there') for k in kinds)),
+           ('a second run changes it again', *(get(k, 'change again in a second run') for k in kinds)),
            (f'reports left, of {num(left["ngl"])}', *(num(left[f'after-{k}']) for k in kinds)),
            (f'of these on layout, of {num(lay["ngl"])}', *(num(lay[f'after-{k}']) for k in kinds))])
     for a in left:
@@ -961,19 +970,23 @@ def page():
         v['case ' + a] = '```diff\n' + '\n'.join(s for s in x['ngl diff'] if s[:2] != '@@') + '\n```'
     T = [json.load(open(out(p, 'time'))) for p in PROJECTS]
     T.sort(key=lambda t: t['lines'])
-    s = lambda x: f'{x:.2f} s' if x < 100 else f'{x:.0f} s'
+    s = lambda x: f'{x * 1000:.0f} ms' if x < .1 else f'{x:.2f} s' if x < 100 else f'{x:.0f} s'
     row = lambda a, t: (a, num(t['files']), num(t['lines']), *(s(t[x]) for x in ('cold', 'server', 'groovyfmt')))
     total = {x: sum(t[x] for t in T) for x in ('files', 'lines', 'cold', 'server', 'groovyfmt')}
     v['time table'] = table(['', 'files', 'lines', 'npm-groovy-lint', 'with its server running', 'groovyfmt'],
-                            [row('smallest', T[0]), row('middle', T[len(T) // 2]), row('largest', T[-1]), row('all', total)])
+                            [row('smallest', T[0]), row('middle', T[len(T) // 2]), row('largest', T[-1]),
+                             row('slowest', max(T, key=lambda t: t['server'])), row('all', total)])
     v['memory table'] = table(['Most memory', 'npm-groovy-lint', 'with its server running', 'groovyfmt'],
                               [(a, *(f'{num(g(t[x + " mb"] for t in T))} MB' for x in ('cold', 'server', 'groovyfmt'))) for a, g in (('in the smallest run', min), ('in the largest run', max))])
     v['server first'] = s(max(t['server first'] for t in T))
+    lacks = sorted(codenarc_rules() - gf_rules() - FORMATTER)
+    v['rules missing'], v['missing rules'] = len(lacks), ', '.join(lacks)
     v['cores'] = os.cpu_count()
     v.update({'total ' + x: s(total[x]) for x in ('cold', 'server', 'groovyfmt')})
     v['commit'] = A.commit or sys.exit('page needs --commit')
     v['memory'] = round(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 1e9)
     v['cpu'] = os.uname().machine
+    v['node'] = subprocess.run([NODE, '--version'], capture_output=True, text=True).stdout.strip().lstrip('v')
     v['repositories table'] = '\n'.join(f'- [{p[0]}](https://github.com/{p[0]}/tree/{p[1]})' + ('' if p[2] == '.' else f', only `{p[2]}`') for p in sorted(PROJECTS, key=lambda p: p[0].lower()))
     used = set()
     def put(m):
