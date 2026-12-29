@@ -1,7 +1,8 @@
 //! Rules on `throw`, `catch` and `finally`, and code a jump leaves unreachable.
 
 use super::super::ast::{
-    Lazy, annotations, is_comment, is_jump, is_method, next_statement, prev_statement, same_frame, unparen,
+    Lazy, annotations, is_comment, is_jump, is_method, next_statement, prev_statement, same_frame,
+    unparen,
 };
 use super::super::{Violation, at, quoted};
 use crate::text;
@@ -100,7 +101,8 @@ pub(super) fn void_return(
     };
     let kind = m.kind();
     let name = m.child_by_field_name("name").map_or("", |x| text(x, src));
-    if !returns_nothing(src, m, kind) || kind == "constructor_declaration" && is_method(src, m, around)
+    if !returns_nothing(src, m, kind)
+        || kind == "constructor_declaration" && is_method(src, m, around)
     {
         return;
     }

@@ -399,24 +399,24 @@ pub(super) const RULES: &[Rule] = &[
 /// Listed after Spock's rules, where it was added: the order of `lint::RULES` shows in
 /// `--rules`, SARIF rule indices and docs/lint.md.
 pub(super) const LATE_RULES: &[Rule] = &[
-Rule {
-    name: "StringLeftShiftDiscarded",
-    default: true,
-    description: "`s << x` as a statement on a local String, which builds a new StringBuffer and leaves s unchanged",
-    why: "On a String, `<<` returns a new StringBuffer holding both values and never changes the String, so `s << x` on its own line does nothing: whatever it was meant to collect is lost (a test that gathers failures into `s` this way never reports them). Reported only for a local declared `String` or with a plain string literal and never assigned anything else, when the statement's value isn't returned (by a closure, a method or a script). To collect into `s`, start from `new StringBuilder()` or write `s += x`; either changes what later code reading `s` gets, so check it (a string later joined to others may need a separator).",
-    bad: "def missing = ''\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
-    good: "def missing = new StringBuilder()\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
-    fixable: false,
-},
-Rule {
-    name: "VoidMethodReturnsValue",
-    default: true,
-    description: "a return with a value in a void method, a constructor or a static initializer",
-    why: "Groovy doesn't compile it: `Cannot use return statement with an expression on a method that returns void`. `return null` is allowed. A Jenkins pipeline does run it, as Jenkins rewrites the methods first, so in a Jenkinsfile and in `vars/*.groovy` only a method with `@NonCPS` is reported.",
-    bad: "class Build {\n    void stop(int code) {\n        return code > 0\n    }\n}",
-    good: "class Build {\n    boolean stop(int code) {\n        return code > 0\n    }\n}",
-    fixable: false,
-},
+    Rule {
+        name: "StringLeftShiftDiscarded",
+        default: true,
+        description: "`s << x` as a statement on a local String, which builds a new StringBuffer and leaves s unchanged",
+        why: "On a String, `<<` returns a new StringBuffer holding both values and never changes the String, so `s << x` on its own line does nothing: whatever it was meant to collect is lost (a test that gathers failures into `s` this way never reports them). Reported only for a local declared `String` or with a plain string literal and never assigned anything else, when the statement's value isn't returned (by a closure, a method or a script). To collect into `s`, start from `new StringBuilder()` or write `s += x`; either changes what later code reading `s` gets, so check it (a string later joined to others may need a separator).",
+        bad: "def missing = ''\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
+        good: "def missing = new StringBuilder()\nfor (name in names) {\n    if (!found(name)) {\n        missing << name << '\\n'\n    }\n}\nif (missing) {\n    throw new IllegalStateException(\"missing:\\n$missing\")\n}",
+        fixable: false,
+    },
+    Rule {
+        name: "VoidMethodReturnsValue",
+        default: true,
+        description: "a return with a value in a void method, a constructor or a static initializer",
+        why: "Groovy doesn't compile it: `Cannot use return statement with an expression on a method that returns void`. `return null` is allowed. A Jenkins pipeline does run it, as Jenkins rewrites the methods first, so in a Jenkinsfile and in `vars/*.groovy` only a method with `@NonCPS` is reported.",
+        bad: "class Build {\n    void stop(int code) {\n        return code > 0\n    }\n}",
+        good: "class Build {\n    boolean stop(int code) {\n        return code > 0\n    }\n}",
+        fixable: false,
+    },
 ];
 
 /// The node kinds `check` looks at.

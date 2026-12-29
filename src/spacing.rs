@@ -1213,7 +1213,10 @@ mod tests {
             // each has the same tree in Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3
             ("foo (x).bar()", "foo(x).bar()"),
             ("def a1 = foo (x).bar()", "def a1 = foo(x).bar()"),
-            ("v = a.foo (b: 1, c: 2).bar { it }", "v = a.foo(b: 1, c: 2).bar { it }"),
+            (
+                "v = a.foo (b: 1, c: 2).bar { it }",
+                "v = a.foo(b: 1, c: 2).bar { it }",
+            ),
             ("y = foo (x) + 1", "y = foo(x) + 1"),
             ("foo (x) -1", "foo(x) -1"),
             ("foo (x)?.y", "foo(x)?.y"),
