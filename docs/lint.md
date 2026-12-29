@@ -1016,7 +1016,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
   - `UnnecessaryDotClass`: not before a further `.name` or `[`, nor in parentheses, where `(Foo) x` would be a cast
   - `UnnecessaryCast`: not with type arguments, nor when something is called on the value
   - `UnnecessaryPackageReference`: only for a class the file imports by name, or a common one of `java.lang`. A class of the file's own package comes before the others
-  - `UnnecessaryToString`: only on a string constant
+  - `UnnecessaryToString`: only on a string constant, and on a string with `$` that is the value of a String variable or field. Another value may be null, and `null.toString()` is `'null'`
   - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case, nor for a call without a receiver over 4,000 characters long
 - the [simplifications](#simplifications) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
   - `ConsecutiveStringConcatenation` and `ConsecutiveLiteralAppends`: only strings in the same single or double quotes, without a `\` or, in double quotes, a `$`; and `append` only on a StringBuilder or StringBuffer that the file declares or makes
