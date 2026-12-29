@@ -8,7 +8,7 @@ use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, concurrency, conventions, design, duplicates,
     exceptions, explicit, generic, import_has, import_name, junit, layout, logging, naming,
-    security, serialization, shorter, simplify, sizes, style, unnecessary,
+    security, serialization, shorter, simplify, sizes, style, unit_tests, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -39,6 +39,7 @@ pub(super) const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    unit_tests::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -194,6 +195,7 @@ const SHORTER: On = On::theme(shorter::RULES);
 const SIMPLIFY: On = On::theme(simplify::RULES);
 const EXPLICIT: On = On::theme(explicit::RULES);
 const AVOIDED: On = On::theme(avoided::RULES);
+const UNIT_TESTS: On = On::theme(unit_tests::RULES);
 /// The rules of `style`, which have a pass of their own.
 const STYLE: On = On::theme(style::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
@@ -228,6 +230,7 @@ const NEED_MORE: On = RETURNS
         "GStringAsMapKey",
         "GStringExpressionWithinString",
         "LongLiteralWithLowerCaseL",
+        "UseAssertTrueInsteadOfAssertEquals",
     ]));
 
 /// Whether the file is one CodeNarc takes for a test by its name.
@@ -431,6 +434,7 @@ struct File<'t> {
     script_names: OnceCell<HashSet<&'t str>>,
     shorter: shorter::Facts<'t>,
     avoided: avoided::Facts,
+    unit_tests: unit_tests::Facts,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -670,6 +674,11 @@ impl<'t> Cx<'t, '_> {
         &self.file.avoided
     }
 
+    /// What the rules of `unit_tests` know about the file.
+    pub fn unit_tests(&self) -> &unit_tests::Facts {
+        &self.file.unit_tests
+    }
+
     /// Every node of the kinds the walk looks at, in order.
     pub fn all(&self) -> impl Iterator<Item = Node<'t>> + '_ {
         self.nodes.iter().copied()
@@ -889,6 +898,12 @@ impl<'t> Cx<'t, '_> {
                     && import_name(*n, self.src).0.starts_with("org.junit.")
             })
         })
+    }
+
+    /// The name of the class that a script is, which is the file's.
+    pub fn file_stem(&self) -> &str {
+        let stem = self.path.file_stem();
+        stem.and_then(|s| s.to_str()).unwrap_or("")
     }
 
     pub fn in_test_file(&self) -> bool {
@@ -1260,7 +1275,7 @@ pub(super) fn check<'t>(
 ) {
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
     let (simplify, explicit) = (on.any(SIMPLIFY), on.any(EXPLICIT));
-    let avoid = on.any(AVOIDED);
+    let (avoid, tests) = (on.any(AVOIDED), on.any(UNIT_TESTS));
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1308,6 +1323,9 @@ pub(super) fn check<'t>(
         }
         if avoid {
             avoided::node(&cx, kind, n, v);
+        }
+        if tests {
+            unit_tests::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {

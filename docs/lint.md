@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 338 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 358 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -261,6 +261,9 @@ These rules have options of their own:
 | PrivateFieldCouldBeFinal | `ignoreFieldNames` | | fields to leave alone |
 | PrivateFieldCouldBeFinal | `ignoreJpaEntities` | `false` | leave classes marked `@Entity` or `@MappedSuperclass` alone |
 | StaticMethodsBeforeInstanceMethods | `ignoreMethodNames` | | methods to leave alone |
+| SpockIgnoreRestUsed | `specificationClassNames` | | classes to look at whatever they extend, with or without the package |
+| SpockIgnoreRestUsed | `specificationSuperclassNames` | `*Specification` | the classes that those to look at extend, as the file writes them |
+| UseAssertTrueInsteadOfAssertEquals | `checkAssertStatements` | `false` | also report `assert x == true` and `assert x == false` |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -821,8 +824,40 @@ Where they differ from CodeNarc on purpose:
 | Rule | Default | Flags |
 |---|---|---|
 | JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
+| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class |
+| CoupledTestCase | off | a method called on another class named `...Test`, or a `new` one, in a test class |
+| JUnitAssertAlwaysFails | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it always fails for, in a test class |
+| JUnitAssertAlwaysSucceeds | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it never fails for, in a test class |
+| JUnitAssertEqualsConstantActualValue | off | JUnit's `assertEquals` with a constant as the actual value, in a file named `...Test.groovy`, `...Tests.groovy`, `...TestCase.groovy` or `...Spec.groovy` that imports it from JUnit 4 or 5 |
+| JUnitFailWithoutMessage | off | `fail()` or `Assert.fail()` without a message, in a test class |
+| JUnitPublicField | off | a field marked `public` in a test class; not one with `@Rule` or `@ClassRule` |
+| JUnitSetUpCallsSuper | off | a `setUp()` without `super.setUp()` in it, in a test class that extends another; not one marked `@Before`, `@BeforeEach`, `@BeforeClass` or `@BeforeAll` |
+| JUnitStyleAssertions | off | `assertTrue`, `assertFalse`, `assertNull`, `assertNotNull` or `assertEquals`, called on nothing, `this` or `Assert`, in a test class |
+| JUnitTearDownCallsSuper | off | a `tearDown()` without `super.tearDown()` in it, in a test class that extends another; not one marked `@After`, `@AfterEach`, `@AfterClass` or `@AfterAll` |
+| JUnitUnnecessarySetUp | off | a `setUp()` that only calls `super.setUp()`, in a test class; not one marked `@Before` or the like |
+| JUnitUnnecessaryTearDown | off | a `tearDown()` that only calls `super.tearDown()`, in a test class; not one marked `@After` or the like |
+| JUnitUnnecessaryThrowsException | off | a `throws` on a public `void` method without parameters that is named `test...`, `setUp` or `tearDown`, or marked `@Test`, `@Before`, `@After`, `@BeforeClass`, `@AfterClass` or `@Ignore`, in a test class |
+| SpockIgnoreRestUsed | off | a method marked `@IgnoreRest` in a class whose parent the option `specificationSuperclassNames` names (`*Specification`), or that `specificationClassNames` names |
+| UseAssertEqualsInsteadOfAssertTrue | off | `assertTrue(a == b)` or `assertFalse(a != b)`, in a test class |
+| UseAssertFalseInsteadOfNegation | off | `assertTrue(!a)`, in a test class |
+| UseAssertNullInsteadOfAssertEquals | off | `assertEquals` with `null` as one of its two values, in a test class |
+| UseAssertSameInsteadOfAssertTrue | off | `assertTrue(a.is(b))` or `assertFalse(a.is(b))`, in a test class |
+| UseAssertTrueInsteadOfAssertEquals | off | `assertEquals` with `true` or `false` as one of its two values, in a test class; with the option `checkAssertStatements`, also `assert a == true` |
+| UseAssertTrueInsteadOfNegation | off | `assertFalse(!a)`, in a test class |
 
-JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
+A test class is one named `...Test`, `...Tests`, `...TestCase` or `...Spec`, or one that `applyToClassNames` lists. A script counts as a class with the name of its file. The code of an anonymous class counts for neither.
+
+None of these has a fix. Another assertion takes other types (`assertTrue(!list)` works, `assertFalse(list)` has no such method), may not be imported, and fails in another way. A `throws`, a field or a `setUp()` can matter to a class in another file. SpockIgnoreRestUsed is also in the `spock` preset.
+
+Where these differ from CodeNarc on purpose:
+
+- JUnitLostTest leaves a class that extends another alone, which may be a JUnit 3 `TestCase` (CodeNarc reports it), and one with an annotation, such as `@Ignore`.
+- An assertion can have its message last, as in JUnit 5: `assertTrue(a, 'why')`. CodeNarc always takes the first argument for the message, and so reports `'why'` as a value that is always true. groovyfmt goes by the static import of the method, or else by where the text is.
+- A method that the file declares, such as its own `assertEquals` or `fail`, is no assertion of JUnit.
+- JUnitSetUpCallsSuper and JUnitTearDownCallsSuper find the call anywhere in the method, as in `finally { super.tearDown() }`. They leave a class alone that extends nothing, where `super.setUp()` doesn't exist.
+- CoupledTestCase takes only a name that starts with a capital for a class: not `Data.someTest.run()`, nor a class named `Test`.
+- JUnitPublicField leaves the constants of an enum alone.
+- JUnitAssertEqualsConstantActualValue needs compiled classes in CodeNarc. groovyfmt goes by the imports: `assertEquals` imported from `org.junit.Assert` or `org.junit.jupiter.api.Assertions`, or called on one of these. It doesn't see a method that the class inherits. Of three arguments of JUnit 4's method, the actual value is the second or the third; where a literal doesn't show which, both have to be constants. It also looks at calls inside other calls, such as `list.each { assertEquals(it, 1) }`, which CodeNarc passes over.
 
 ### Layout
 
@@ -1216,7 +1251,7 @@ A severity the configuration sets is carried over: npm-groovy-lint's `error`, `w
 The report after the table lists, of the rules the configuration enables:
 
 - the rules groovyfmt has no equivalent for yet
-- the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time.
+- the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others). They are out of scope for a tool that reads one file at a time. JUnitAssertEqualsConstantActualValue is carried over, as the imports of a file tell groovyfmt [enough](#junit-tests).
 - the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Eighteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterNotOperator, SpaceAfterOpeningBrace, SpaceAfterSemicolon, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundMapEntryColon, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. `indent` is set from Indentation's `spacesPerIndentLevel`, if that is a whole number from 1 to 16. `normalize_spacing` is suggested as a comment above `[lint]`, since it changes how files are formatted. SpaceAroundMapEntryColon asks for `key:value` unless it is configured, and the formatter writes `key: value`, as most configurations of the rule ask; where the source doesn't, the list says so. CodeNarc's other formatting rules count as having no equivalent.
 - the properties of the rules carried over that groovyfmt can't take, with why: it has no such option, the value is code (a variable of a Groovy ruleset) or the regular expression uses something it [doesn't support](#options)
 - whatever it couldn't interpret: custom rules, statements in a Groovy ruleset other than the forms above (a ruleset is code, and isn't run), rules CodeNarc doesn't know (renamed or removed ones), and referenced rulesets it can't or won't read

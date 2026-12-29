@@ -274,7 +274,7 @@ fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// Whether a method is public, as one without a modifier is.
-fn is_public(cx: &Cx, m: Node) -> bool {
+pub(super) fn is_public(cx: &Cx, m: Node) -> bool {
     !has_modifier(m, "private")
         && !has_modifier(m, "protected")
         && !annotations(cx.src, m).contains(&"PackageScope")

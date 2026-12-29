@@ -120,6 +120,7 @@ const PARTS: &[&[Rule]] = &[
     explicit::RULES,
     avoided::RULES,
     style::RULES,
+    unit_tests::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -195,6 +196,7 @@ mod spock;
 mod style;
 mod suppress;
 mod themes;
+mod unit_tests;
 mod unnecessary;
 mod unused;
 
