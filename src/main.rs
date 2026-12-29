@@ -12,7 +12,7 @@ use groovyfmt::output::{
 use groovyfmt::printable;
 use groovyfmt::report;
 use groovyfmt::syntax;
-use groovyfmt::walk::{Configs, WALK_FAILED, WALK_VERBOSE, collect, par_map};
+use groovyfmt::walk::{Configs, LINTS, WALK_FAILED, WALK_VERBOSE, collect, par_map};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -544,6 +544,8 @@ fn main() {
                 a.verbose && !matches!(a.mode, Mode::Errors | Mode::Tree),
                 Ordering::Relaxed,
             );
+            let lints = matches!(a.mode, Mode::Lint | Mode::LintStats);
+            LINTS.store(lints, Ordering::Relaxed);
             let (mut files, links, cfgs) = collect(&a.paths, &mut res, write);
             if let Some(rev) = &a.changed_since {
                 let changed = git_changed(rev);
@@ -604,7 +606,6 @@ fn main() {
             {
                 eprintln!("groovyfmt: {l}");
             }
-            let lints = matches!(a.mode, Mode::Lint | Mode::LintStats);
             if lints || matches!(a.mode, Mode::Write | Mode::Check) {
                 notices(files.iter().map(|f| &*cfgs[f]), lints);
             }

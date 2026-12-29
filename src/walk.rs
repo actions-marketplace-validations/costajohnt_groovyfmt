@@ -4,6 +4,7 @@
 use crate::codenarc::NPM_NAMES;
 use crate::config::{self, Config, Resolver};
 use crate::display_path;
+use crate::fileio::NEXTFLOW;
 use crate::output::{die, shown};
 use std::collections::HashMap;
 use std::fs::FileType;
@@ -16,6 +17,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub static WALK_FAILED: AtomicBool = AtomicBool::new(false);
 /// `-v`: report each directory a walk skips.
 pub static WALK_VERBOSE: AtomicBool = AtomicBool::new(false);
+
+/// The run lints, so `*.nf` files count where npm-groovy-lint would lint them (`nextflow`).
+pub static LINTS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `p` is a Nextflow file under a configuration for npm-groovy-lint, which lints
+/// those. They are Groovy to a linter, but never formatted.
+fn nextflow(p: &Path, cfg: &Config) -> bool {
+    p.extension().is_some_and(|e| e == "nf")
+        && LINTS.load(Ordering::Relaxed)
+        && cfg.file.as_deref().is_some_and(crate::codenarc::for_npm)
+}
 
 /// The config governing each file to process.
 pub type Configs = HashMap<PathBuf, Arc<Config>>;
@@ -51,7 +63,10 @@ fn walk(
         }
         why.is_none()
     } else {
-        kind.is_file() && (top || crate::is_walked_file(p))
+        let walked = |cfg: &Result<Arc<Config>, String>| {
+            crate::is_walked_file(p) || cfg.as_ref().is_ok_and(|c| nextflow(p, c))
+        };
+        kind.is_file() && below.is_none_or(|(_, cfg)| walked(cfg))
     };
     if !wanted {
         return;
@@ -182,12 +197,17 @@ pub fn collect(
     let (paths, cfgs): (Vec<PathBuf>, Vec<_>) = files.into_iter().unzip();
     let ids = par_map(&paths, |f| Ok(identity(f)));
     let (mut files, mut by_file) = (Vec::new(), Configs::new());
+    let mut nf = std::collections::HashSet::new();
     for ((f, cfg), id) in paths.into_iter().zip(cfgs).zip(ids) {
         if seen.insert(id.unwrap_or_else(|_| Identity::Path(f.clone()))) {
+            if nextflow(&f, &cfg) {
+                nf.insert(f.clone());
+            }
             by_file.insert(f.clone(), cfg);
             files.push(f);
         }
     }
+    let _ = NEXTFLOW.set(nf); // set once, as a run collects its files once
     (files, links, by_file)
 }
 

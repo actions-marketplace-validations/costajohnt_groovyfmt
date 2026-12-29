@@ -4383,6 +4383,48 @@ const NPM: &str = r#"{ // as npm-groovy-lint has it
   }
 }"#;
 
+/// npm-groovy-lint lints `*.nf`, so `--lint` does where its configuration is in use.
+#[test]
+fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
+    let d = Dir::new("npm-nf");
+    let src = "def x = 1;\n";
+    for f in ["main.nf", "sub/a.nf", "own/b.nf", "A.groovy"] {
+        d.write(f, src);
+    }
+    let npm = "{\"rules\": {\"UnnecessarySemicolon\": \"error\"}}";
+    d.write(".groovylintrc.json", npm);
+    d.write(
+        "own/.groovyfmt.toml",
+        "[lint]\nUnnecessarySemicolon = true\n",
+    );
+    let found = |args: &[&str]| {
+        let out = stdout(&run(&d.0, args, None));
+        let files = out.lines().filter_map(|l| l.split(':').next());
+        files.map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(found(&["--lint"]), ["A.groovy", "main.nf", "sub/a.nf"]);
+    // named, it is linted too; under another configuration it is no Groovy file, as before
+    assert_eq!(found(&["--lint", "main.nf"]), ["main.nf"]);
+    assert_eq!(found(&["--lint", "own/b.nf"]), [""; 0]);
+    assert_eq!(
+        found(&["--lint", "--config", "own/.groovyfmt.toml"]),
+        ["A.groovy"]
+    );
+    // never formatted
+    assert_eq!(found(&["--check"]), [""; 0]);
+    d.write("main.nf", "f( 1 )\n  g()\n");
+    let o = run(&d.0, &["."], None);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(d.read("main.nf"), "f( 1 )\n  g()\n");
+    // Nextflow's typed syntax isn't Groovy
+    d.write(
+        "main.nf",
+        "process p {\n  input:\n  names: List<String> = ['a']\n}\n",
+    );
+    let o = run(&d.0, &["--lint", "--output-format", "json"], None);
+    assert!(stdout(&o).contains("ParseError"), "{}", stdout(&o));
+}
+
 /// `--lint` says once that it leaves the rules on layout to the formatter.
 #[test]
 fn lint_names_the_layout_rules_it_leaves_out() {
