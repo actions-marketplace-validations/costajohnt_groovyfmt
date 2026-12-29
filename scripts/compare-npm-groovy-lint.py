@@ -513,7 +513,7 @@ def layout(ps):
         theirs, _, _ = load(p)
         flagged = {}
         for f in {f for f in theirs if any(r in FORMATTER for r, l, m in theirs[f])}:
-            r = subprocess.run([*gf_args(p), '--force', '--check', '--diff', '--', f], cwd=d, capture_output=True, text=True, errors='replace')
+            r = subprocess.run([*gf_args(p), '--check', '--diff', '--', f], cwd=d, capture_output=True, text=True, errors='replace')
             at, lines = 0, set()
             for s in r.stdout.split('\n'):
                 h = re.match(r'@@ -(\d+)', s)
@@ -528,7 +528,7 @@ def layout(ps):
             files[code] += 1
             for r, l, m in theirs[f]:
                 if r in FORMATTER:
-                    n[r]['the line is in the diff' if l in lines else 'the file is flagged' if code == 1 else 'not flagged' if code == 0 else 'not read'] += 1
+                    n[r]['the line is in the diff' if l in lines else 'the file is flagged' if code == 1 else 'not formatted at all' if f.endswith('.nf') else 'not flagged'] += 1
     print('files by exit status:', dict(files))
     for r, c in sorted(n.items(), key=lambda x: -sum(x[1].values())):
         print(f'{sum(c.values()):6} {r}: ' + ', '.join(f'{v} {k}' for k, v in c.most_common()))
