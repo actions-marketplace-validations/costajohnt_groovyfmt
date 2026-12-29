@@ -99,19 +99,42 @@ pub(super) const LEAVES: &[&str] = &[
     "gstring_dollar_interpolation",
 ];
 
+/// Where a name appears, and whether that can be a local variable of that name.
+pub(super) struct Place {
+    at: usize,
+    local: bool,
+}
+
+/// Whether the name at `src[from..to]` can't be a local variable: it is what comes after a
+/// `.` (`x.name`, `x?.name`, `x.&name`, `x.@name`) or `::`, or the key of a map entry or named
+/// argument (`[name: 1]`, `f(name: 1)`). Read from the text, as a tree node's parent takes a walk
+/// from the root. In doubt it can be: after `f name: 1` the text is that of `case name:`.
+fn is_member_or_key(src: &str, from: usize, to: usize) -> bool {
+    // on the same line: the line above can be a comment that ends with a full stop
+    let before = src[..from].trim_end_matches([' ', '\t']);
+    let member = before.strip_suffix(['&', '@']).unwrap_or(before);
+    if member.ends_with('.') && !member.ends_with("..") || before.ends_with("::") {
+        return true;
+    }
+    let after = src[to..].trim_start();
+    after.starts_with(':')
+        && !after.starts_with("::")
+        && before.trim_end().ends_with(['[', '(', ','])
+}
+
 /// Byte offsets of each `wanted` name wherever it appears as a word outside comments, in
 /// order. A filter on (length, first byte) keeps most words from being hashed at all.
 pub(super) fn index(
     src: &str,
     leaves: &[Node],
     wanted: Vec<String>,
-) -> HashMap<String, Vec<usize>> {
+) -> HashMap<String, Vec<Place>> {
     let mut maybe = [0u64; 256];
     for w in wanted.iter().filter(|w| !w.is_empty()) {
         maybe[usize::from(w.as_bytes()[0])] |= 1 << w.len().min(63);
     }
     let might = |w: &str| maybe[usize::from(w.as_bytes()[0])] & (1 << w.len().min(63)) != 0;
-    let mut idx: HashMap<String, Vec<usize>> =
+    let mut idx: HashMap<String, Vec<Place>> =
         wanted.into_iter().map(|w| (w, Vec::new())).collect();
     for n in leaves {
         // the source is already valid UTF-8, so slice it instead of re-checking each name
@@ -127,7 +150,10 @@ pub(super) fn index(
             if might(t)
                 && let Some(ps) = idx.get_mut(t)
             {
-                ps.push(n.start_byte());
+                ps.push(Place {
+                    at: n.start_byte(),
+                    local: !is_member_or_key(src, n.start_byte(), n.end_byte()),
+                });
             }
             if !t.contains('$') {
                 continue;
@@ -140,7 +166,10 @@ pub(super) fn index(
             if might(w)
                 && let Some(ps) = idx.get_mut(w)
             {
-                ps.push(n.start_byte() + (w.as_ptr() as usize - t.as_ptr() as usize));
+                ps.push(Place {
+                    at: n.start_byte() + (w.as_ptr() as usize - t.as_ptr() as usize),
+                    local: true,
+                });
             }
         }
     }
@@ -149,15 +178,24 @@ pub(super) fn index(
 
 /// Occurrences of `name` in `range`, other than at `except`.
 pub(super) fn uses(
-    idx: &HashMap<String, Vec<usize>>,
+    idx: &HashMap<String, Vec<Place>>,
     name: &str,
     range: std::ops::Range<usize>,
     except: usize,
 ) -> usize {
-    idx.get(name).map_or(0, |ps| {
-        let lo = ps.partition_point(|&p| p < range.start);
-        let hi = ps.partition_point(|&p| p < range.end);
-        ps[lo..hi].iter().filter(|&&p| p != except).count()
+    let ps = within(idx, name, range);
+    ps.iter().filter(|p| p.at != except).count()
+}
+
+fn within<'a>(
+    idx: &'a HashMap<String, Vec<Place>>,
+    name: &str,
+    range: std::ops::Range<usize>,
+) -> &'a [Place] {
+    idx.get(name).map_or(&[], |ps| {
+        let lo = ps.partition_point(|p| p.at < range.start);
+        let hi = ps.partition_point(|p| p.at < range.end);
+        &ps[lo..hi]
     })
 }
 
@@ -564,7 +602,8 @@ pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'
         .collect()
 }
 
-/// UnusedVariable: a local whose name never appears after it in its scope (the enclosing
+/// UnusedVariable: a local whose name never appears after its declaration, its own value
+/// included, in its scope (the enclosing
 /// block, closure or switch, which ends at `end`). `_`, `ignore` and `ignored` are exempt, as
 /// is Spock's `E e = thrown()`; so are tuple declarations
 /// (`def (a, b) = f()`), where an unused part is usually deliberate, and a script's
@@ -574,7 +613,7 @@ pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'
 /// would change what is returned.
 fn local(
     src: &str,
-    idx: &HashMap<String, Vec<usize>>,
+    idx: &HashMap<String, Vec<Place>>,
     d: Node,
     end: usize,
     returned: bool,
@@ -595,7 +634,12 @@ fn local(
         {
             continue;
         }
-        if uses(idx, name, n.end_byte()..end, usize::MAX) == 0
+        // the variable isn't there yet in its own value: `def x = env.x` reads another `x`
+        let after = n
+            .parent()
+            .and_then(|p| p.child_by_field_name("value"))
+            .map_or(n.end_byte(), |v| v.end_byte());
+        if !within(idx, name, after..end).iter().any(|p| p.local)
             && !spock_thrown(src, n)
             && !options.names("UnusedVariable", "ignoreVariableNames", name)
         {
@@ -645,6 +689,84 @@ mod tests {
             .filter(|v| v.rule == rule)
             .map(|v| v.line)
             .collect()
+    }
+
+    /// The name of a property, method or key isn't the variable.
+    #[test]
+    fn members_and_keys_are_no_uses() {
+        for other in [
+            "a.name",
+            "a?.name",
+            "a*.name",
+            "a.@name",
+            "a.&name",
+            "A::name",
+            "a.name()",
+            "a.name = 1",
+            "a.b\n    .name(1)",
+            "[name: 1]",
+            "[a: 1, name : 2]",
+            "g(name: 1)",
+            "g(1,\n    name: 2)",
+            "this.name",
+            "binding.name",
+            "a.name.b",
+        ] {
+            let src = format!("def f() {{\n  def name = h()\n  {other}\n  g()\n}}\n");
+            assert_eq!(rules(&src, "UnusedVariable"), vec![2], "{other}");
+        }
+        for own in [
+            "g name",
+            "name.a",
+            "a.b(name)",
+            "[(name): 1]",
+            "[a: name]",
+            "g(a: name)",
+            "0..name",
+            "0..<name",
+            "a ? name : 1",
+            "a ? 1 : name",
+            "a ?: name",
+            "[a ? name : 1]",
+            "(name)",
+            "name()",
+            "name::a",
+            "\"$name\"",
+            "\"${name}\"",
+            "'a.name'",
+            "'name: '",
+            "a.with { name = 1 }",
+            "name: while (a) { }",
+            "// A comment.\n  name == 1",
+            "/* b. */\n  name.c()",
+            "switch (a) {\n    case name: b()\n  }",
+            "assert a : name",
+            "a[name]",
+            "a.\"$name\"",
+            "for (x in name) { }",
+            "g(*name)",
+            "g(*: name)",
+            "[*: name]",
+            "a + name",
+            "a = -name",
+            "!name",
+        ] {
+            let src = format!("def f() {{\n  def name = h()\n  {own}\n  g()\n}}\n");
+            assert_eq!(rules(&src, "UnusedVariable"), vec![] as Vec<usize>, "{own}");
+        }
+        // for a private member they are uses
+        let src = "class A {\n  private int name\n  def f(a) { a.name }\n}\n";
+        assert_eq!(rules(src, "UnusedPrivateField"), vec![] as Vec<usize>);
+    }
+
+    /// A variable isn't there yet in its own value, so the name there is something else.
+    #[test]
+    fn a_name_in_the_own_value_is_no_use() {
+        let src = "def f() {\n  def a = vars.get('a', env.a)\n  def b = b\n  def c = { c() }, d = c\n  def e = 1, g = e\n  String h =\n    env.h\n  g(d)\n}\n";
+        assert_eq!(rules(src, "UnusedVariable"), vec![2, 3, 6]);
+        // used after it
+        let src = "def f() {\n  def a = env.a\n  a++\n  for (def i = i; i < 3; i++) { }\n  def b = b; g(b)\n}\n";
+        assert_eq!(rules(src, "UnusedVariable"), vec![] as Vec<usize>);
     }
 
     #[test]
