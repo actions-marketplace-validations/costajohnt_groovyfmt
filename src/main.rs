@@ -1473,11 +1473,11 @@ fn errors(files: &[PathBuf]) -> i32 {
     let rows = par_map(files, |p| {
         let Ok(src) = read(p)? else { return Ok(None) };
         let tree = groovyfmt::parse(&src);
-        let Some(e) = groovyfmt::first_error(&tree) else {
+        let Some((e, parent)) = groovyfmt::first_error(&tree) else {
             return Ok(None);
         };
         let line = src.lines().nth(e.start_position().row).unwrap_or("").trim();
-        let parent = e.parent().map_or("-", |p| p.kind());
+        let parent = parent.map_or("-", |p| p.kind());
         let kind = if e.is_missing() {
             format!("MISSING {}", e.kind())
         } else {

@@ -264,14 +264,15 @@ These rules have options of their own:
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
-Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which.
+Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`), `\Z`, a `{` after `\R` (`\R{2}`), white space between `(` and `?`, a `\Q\E` with nothing in it and flags other than `i`, `m`, `s` and `x`. Each is an error that says which.
 
-They match what Java's do, but for four things:
+They match what Java's do, but for five things:
 
 - `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
 - `^` and `$` with `(?m)` know the line breaks `\n`, `\r` and `\r\n`. Java also has U+0085, U+2028 and U+2029. In a file with one of those, IllegalRegex and RequiredRegex look up to there for such a pattern, and report that they went no further.
 - A `^` with `(?m)` that comes after a line break in the pattern (`a\n^`) also matches at the end of a file.
 - `\R` in a group that is repeated, as in `(a|\R){2}`, or before a `\n` can take the two characters of one `\r\n` for two line breaks.
+- `\b` counts only ASCII letters and digits and `_` as part of a word, as Java does from 19 on. Up to 18 Java also counts letters such as `é`.
 
 ## Rules
 
