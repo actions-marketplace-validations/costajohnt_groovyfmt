@@ -934,14 +934,14 @@ mod tests {
             ("size", "x = ", "a.size() < 0 && ", "", "b ? 1 : 2\n", 4_000),
             // JenkinsEnvBooleanComparison
             ("env", "", "if (env.A == true) { a() }\n", "", "", 64_000),
-            // SpockUnassertedCondition, which recurses: a debug build's stack ends below 1,600
+            // SpockUnassertedCondition
             (
                 "spock",
                 "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
                 "if (a) { b == 1\n",
                 "}\n",
                 "} }\n",
-                800,
+                1_600,
             ),
         ] {
             let run = |n: usize| {
@@ -989,6 +989,95 @@ mod tests {
             std::hint::black_box(lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("equals", run, 1_000, 32_000, 4, 8);
+    }
+
+    /// The deepest nesting that is linted fits the stack, here the 2 MiB of a test's thread, as
+    /// of a worker's: of all kinds of nodes that a rule follows down.
+    #[test]
+    fn the_deepest_nesting_fits_the_stack() {
+        let spec = "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n";
+        let equals = "class A { boolean equals(Object o) { return ";
+        let env = "pipeline { agent any\nenvironment { A = ";
+        for (name, head, unit, middle, close, tail) in [
+            // SpockUnassertedCondition: the code, then a condition
+            ("A.groovy", spec, "if (a) {\n", "b == 1\n", "}\n", "} }\n"),
+            ("A.groovy", spec, "a.each {\n", "b == 1\n", "}\n", "} }\n"),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nwith(a) {\n",
+                "if (a) {\n",
+                "b == 1\n",
+                "}\n",
+                "} } }\n",
+            ),
+            ("A.groovy", spec, "a.b && ", "a.b\n", "", "} }\n"),
+            ("A.groovy", spec, "if (a) { ", "a == 1", " }", "\n} }\n"),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nif (a) { b == 1",
+                " && b == 1",
+                "",
+                "",
+                " } } }\n",
+            ),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nif (a) {\n",
+                "!(",
+                "b == 1",
+                ")",
+                "\n} } }\n",
+            ),
+            // EqualsOverloaded, EqualsAndHashCode: `this.is(o) || ...`
+            ("A.groovy", equals, "false || ", "false", "", " } }\n"),
+            ("A.groovy", equals, "(", "false", ")", " } }\n"),
+            // JenkinsEnvironmentEntry
+            ("Jenkinsfile", env, "'a' + ", "'a'", "", "\n} }\n"),
+            ("Jenkinsfile", env, "(", "'a'", ")", "\n} }\n"),
+            // paths: `is_path`, `plain_subject`
+            ("A.groovy", "x = a", ".b", "", "", " == 1\n"),
+            ("A.groovy", "x = a", ".b", " != 1 || a.b != 2", "", "\n"),
+            // plain nesting
+            ("A.groovy", "", "a {\n", "b()\n", "}\n", ""),
+            ("A.groovy", "x = ", "[", "1", "]", "\n"),
+            ("A.groovy", "x = ", "a ? 1 : ", "1", "", "\n"),
+            (
+                "A.groovy",
+                "",
+                "try { a() } finally {\n",
+                "return 1\n",
+                "}\n",
+                "",
+            ),
+            ("A.groovy", "", "class A {\n", "", "}\n", ""),
+            ("build.gradle", "", "tasks.x {\n", "b 1\n", "}\n", ""),
+            (
+                "Jenkinsfile",
+                "pipeline { agent any\nstages {",
+                "stage('a') { stages {\n",
+                "",
+                "} }\n",
+                "} }\n",
+            ),
+        ] {
+            let code = |n: usize| {
+                let (open, close) = (unit.repeat(n), close.repeat(n));
+                format!("{head}{open}{middle}{close}{tail}")
+            };
+            let depth = |n: usize| {
+                let mut deepest = 0;
+                crate::preorder_depth(crate::parse(&code(n)).root_node(), |_, d| {
+                    deepest = deepest.max(d);
+                    true
+                });
+                deepest
+            };
+            let each = (depth(60) - depth(20)) / 40;
+            assert!(each > 0, "{unit}");
+            let n = 60 + (MAX_DEPTH - depth(60)) / each;
+            assert!(depth(n) + each > MAX_DEPTH, "{unit}");
+            lint_file(Path::new(name), &code(n)).unwrap_or_else(|e| panic!("{unit}: {e}"));
+        }
     }
 
     #[test]
