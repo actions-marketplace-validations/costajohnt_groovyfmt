@@ -6,9 +6,10 @@
 //! What was run on Groovy 2.4, 3, 4 and 5 to know that is in the tests.
 
 use super::ast::{is_comment, is_path, operator};
+use super::general::{import_has, import_name, import_property_names};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
-    Cx, arguments, block_statements, called, closure_parameters, name_of, type_name,
+    Cx, arguments, block_statements, called, closure_parameters, name_of, named_types, type_name,
 };
 use super::{Edit, Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
@@ -269,6 +270,10 @@ pub(super) struct Facts<'t> {
     /// The end of the last closure that sets up a Spock mock, in bytes.
     mock_end: Cell<usize>,
     chains: RefCell<HashSet<usize>>,
+    /// The names that static imports and assignments give a value.
+    set: OnceCell<HashSet<String>>,
+    /// The packages of the file's imports.
+    packages: OnceCell<HashSet<String>>,
 }
 
 impl<'t> Facts<'t> {
@@ -402,9 +407,81 @@ impl<'t> Facts<'t> {
         })
     }
 
-    /// Whether the file declares a variable, field, parameter or enum constant `name`.
+    /// Whether the file gives a value the name `name`: a variable, field, parameter or enum
+    /// constant, a static import, a getter `getName()`, or what an assignment sets.
     fn has_value(&self, cx: &Cx<'t, '_>, name: &str) -> bool {
+        let set = self.set.get_or_init(|| {
+            let mut set = HashSet::new();
+            crate::preorder(cx.root(), |n| {
+                match n.kind() {
+                    "import_declaration" if import_has(n, "static") => {
+                        set.insert(import_name(n, cx.src).1.to_string());
+                        set.extend(import_property_names(n, cx.src));
+                    }
+                    "assignment_expression" => {
+                        let left = n
+                            .child_by_field_name("left")
+                            .filter(|l| l.kind() == "identifier");
+                        set.extend(left.map(|l| text(l, cx.src).to_string()));
+                    }
+                    "multi_assignment_expression" => {
+                        let names = n.named_children(&mut n.walk()).collect::<Vec<_>>();
+                        let names = names.iter().filter(|x| x.kind() == "identifier");
+                        set.extend(names.map(|x| text(*x, cx.src).to_string()));
+                    }
+                    _ => {}
+                }
+                true
+            });
+            set
+        });
+        let mut letters = name.chars();
+        let property: String = letters
+            .next()
+            .into_iter()
+            .flat_map(char::to_uppercase)
+            .chain(letters)
+            .collect();
         self.declarations(cx).contains_key(name)
+            || set.contains(name)
+            || cx.has_method(&format!("get{property}"))
+            || cx.has_method(&format!("is{property}"))
+    }
+
+    /// Whether the file declares a class `name` that isn't an exception by its parent's name.
+    fn other_parent(&self, cx: &Cx<'t, '_>, name: &str) -> bool {
+        self.classes(cx).contains(name)
+            && cx
+                .all()
+                .filter(|n| super::themes::is_type(n.kind()) && name_of(cx.src, *n) == name)
+                .any(|n| {
+                    let parents = named_types(cx.src, n, "superclass");
+                    let known = |p: &String| {
+                        ["Exception", "Error", "Throwable"]
+                            .iter()
+                            .any(|e| p.ends_with(e))
+                    };
+                    !parents.iter().all(known)
+                        || (parents.is_empty()
+                            && !named_types(cx.src, n, "super_interfaces").is_empty())
+                })
+    }
+
+    /// The packages the file imports a class from.
+    fn packages(&self, cx: &Cx<'t, '_>) -> &HashSet<String> {
+        self.packages.get_or_init(|| {
+            cx.all()
+                .filter(|n| n.kind() == "import_declaration" && !import_has(*n, "static"))
+                .filter_map(|n| {
+                    let full = import_name(n, cx.src).0;
+                    if import_has(n, ".*") {
+                        Some(full)
+                    } else {
+                        full.rsplit_once('.').map(|(p, _)| p.to_string())
+                    }
+                })
+                .collect()
+        })
     }
 }
 
@@ -545,6 +622,8 @@ fn number(class: &str, t: &str) -> Option<String> {
         Some((w, p)) => (w, Some(p)),
         None => (digits, None),
     };
+    let zero = !digits.contains(|c| matches!(c, '1'..='9'));
+    let in_range = |x: f64| x.is_finite() && (zero || x != 0.0);
     let plain = |d: &str| !d.is_empty() && d.len() <= 100 && d.bytes().all(|b| b.is_ascii_digit());
     if !plain(whole) || (whole.len() > 1 && whole.starts_with('0')) || !part.is_none_or(plain) {
         return None;
@@ -555,13 +634,10 @@ fn number(class: &str, t: &str) -> Option<String> {
         ("BigInteger", None) => Some(format!("{t}G")),
         ("BigDecimal", Some(_)) => Some(t.to_string()),
         // before Groovy 4 `-0d` is 0.0
-        ("Double" | "Float", _)
-            if t.starts_with('-') && !digits.contains(|c| matches!(c, '1'..='9')) =>
-        {
-            None
-        }
-        ("Double", _) => Some(format!("{t}d")),
-        ("Float", _) => Some(format!("{t}f")),
+        ("Double" | "Float", _) if zero && t.starts_with('-') => None,
+        // `new Float('1' + '0' * 40)` is Infinity, and `1000...f` doesn't compile
+        ("Double", _) => in_range(t.parse::<f64>().ok()?).then(|| format!("{t}d")),
+        ("Float", _) => in_range(t.parse::<f32>().ok()?.into()).then(|| format!("{t}f")),
         _ => None,
     }
 }
@@ -905,6 +981,7 @@ fn getter(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>
                 // of an exception of the project the field would come first in its own class
                 || (t.ends_with("Exception") || t.ends_with("Error"))
                     && OF_THROWABLE.contains(&name)
+                    && !facts.other_parent(cx, t)
                     && !t.contains('|')
                     && !facts.is_static(cx)
         })
@@ -1024,6 +1101,11 @@ fn dot_class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     });
 }
 
+/// What the names of packages start with.
+const PACKAGE_STARTS: &[&str] = &[
+    "com", "dev", "edu", "gov", "groovy", "groovyx", "io", "jakarta", "java", "javax", "net", "org",
+];
+
 /// Whether the path `x`, which ends in `name`, is a class as far as the file shows, not an enum
 /// constant, field or property.
 fn is_class(cx: &Cx, x: Node, name: &str) -> bool {
@@ -1035,9 +1117,10 @@ fn is_class(cx: &Cx, x: Node, name: &str) -> bool {
         return true;
     };
     let before: Vec<&str> = text(before, cx.src).split('.').map(str::trim).collect();
-    // `java.util.Date`, though `config.Main` can be a property, or `Outer.Inner`
-    (before.len() > 1
-        && before.iter().all(|p| p.starts_with(char::is_lowercase))
+    // `java.util.Date`, though `config.app.Main` can be a property, or `Outer.Inner`
+    (before.iter().all(|p| p.starts_with(char::is_lowercase))
+        && (facts.packages(cx).contains(&before.join("."))
+            || (before.len() > 1 && PACKAGE_STARTS.contains(&before[0])))
         && !facts.has_value(cx, before[0]))
         || [before[before.len() - 1], name]
             .iter()
@@ -1193,6 +1276,15 @@ fn safe_navigation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether the class `t` is surely one of the JDK: a common one of `java.lang`, or imported from
+/// `java` or `javax`.
+fn is_of_jdk(cx: &Cx, t: &str) -> bool {
+    let full = cx.imported_as(t).unwrap_or(t);
+    full.starts_with("java.")
+        || full.starts_with("javax.")
+        || JAVA_LANG.iter().any(|c| cx.is_jdk(t, "java.lang", c))
+}
+
 /// UnnecessaryCast.
 fn cast(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let part = |f| n.child_by_field_name(f);
@@ -1237,11 +1329,22 @@ fn cast(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         && cx.src[..n.start_byte()]
             .ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$');
     // compiled statically, `[1]` is a List<Integer> and `1` an int, and a method is picked by that
+    let made = x
+        .child_by_field_name("type")
+        .filter(|_| x.kind() == "object_creation_expression");
     let same_type = !cx.shorter().is_static(cx)
         || matches!(to.as_str(), "int" | "long" | "String")
-        || x.child_by_field_name("type")
-            .is_some_and(|made| made.kind() != "generic_type");
+        || made.is_some_and(|made| made.kind() != "generic_type");
+    // `f([1] as List)` can call another `f` than `f([1])`, whose argument is an ArrayList, and
+    // `new Foo() as Foo` calls an `asType` of Foo
+    let same_call = match x.kind() {
+        "list_literal" | "map_literal" => !cx
+            .parent(n)
+            .is_some_and(|p| matches!(p.kind(), "argument_list" | "binary_expression")),
+        _ => made.is_none() || before || is_of_jdk(cx, &to),
+    };
     let sure = same_type
+        && same_call
         && t.kind() != "generic_type"
         && !(before && is_receiver(cx, n))
         && (is_whole(cx, n)
@@ -1294,7 +1397,7 @@ fn last_element(cx: &Cx, n: Node, x: Node, i: Node, v: &mut Vec<Violation>) {
         let name = text(x, src);
         let t = cx.shorter().type_of(cx, name);
         // `xs` is read once then, not twice
-        cx.is_local(name)
+        cx.is_local(x, name)
             && t.is_some_and(|t| {
                 ["List", "ArrayList", "LinkedList"]
                     .iter()
@@ -1843,7 +1946,7 @@ mod tests {
                 ("x = (int) 5\n", "x = 5\n"),
                 ("x = 5L as long\n", "x = 5L\n"),
                 ("x = (String) 'a'\n", "x = 'a'\n"),
-                ("f([] as List, [:] as Map)\n", "f([], [:])\n"),
+                ("x = [[] as List, [:] as Map]\n", "x = [[], [:]]\n"),
                 (
                     "def f() { return(String)'a' }\n",
                     "def f() { return 'a' }\n",
@@ -1885,8 +1988,8 @@ mod tests {
             rule,
             &[
                 (
-                    "f(A.class, b: a.b.C.class)\nx = [A.class]\n@F(A.class) class B { }\n",
-                    "f(A, b: a.b.C)\nx = [A]\n@F(A) class B { }\n",
+                    "f(A.class, b: org.b.C.class)\nx = [A.class]\n@F(A.class) class B { }\n",
+                    "f(A, b: org.b.C)\nx = [A]\n@F(A) class B { }\n",
                 ),
                 ("assert x == A.class\n", "assert x == A\n"),
                 ("import a.DAO\nf(DAO.class)\n", "import a.DAO\nf(DAO)\n"),
@@ -2388,5 +2491,86 @@ mod tests {
                 "class A {\n  List xs\n  List getXs() { n++; xs }\n  def f() { g { xs[xs.size() - 1] } }\n}\n",
             ],
         );
+    }
+
+    #[test]
+    fn values_with_the_name_of_a_class() {
+        reports_only(
+            "UnnecessaryDotClass",
+            &[
+                "class A {\n  def getConfig() { c }\n  def f() { g(config.app.Main.class) }\n}\n",
+                "config = [app: [Main: 'text']]\ng(config.app.Main.class)\n",
+                "Conf = 'text'\ng(Conf.class)\n",
+                "import static java.math.RoundingMode.UP as Up\ng(Up.class)\n",
+                "class P { static getOther() { 1 } }\nclass Q extends P { def f() { g(Other.class) } }\n",
+            ],
+        );
+        fixes(
+            "UnnecessaryDotClass",
+            &[
+                (
+                    "import acme.tools.Saw\ng(acme.tools.Hammer.class, Saw.class)\n",
+                    "import acme.tools.Saw\ng(acme.tools.Hammer, Saw)\n",
+                ),
+                ("g(org.acme.Main.class)\n", "g(org.acme.Main)\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn casts_that_pick_a_method() {
+        reports_only(
+            "UnnecessaryCast",
+            &[
+                "o((List) [1])\n",
+                "o([1] as List)\n",
+                "o((Map) [a: 1])\n",
+                "x = y << ([1] as List)\n",
+                // Foo may have an `asType`
+                "x = new Foo() as Foo\n",
+            ],
+        );
+        fixes(
+            "UnnecessaryCast",
+            &[
+                ("x = (Foo) new Foo()\n", "x = new Foo()\n"),
+                (
+                    "x = new StringBuilder() as StringBuilder\n",
+                    "x = new StringBuilder()\n",
+                ),
+                ("x = (List) [1]\n", "x = [1]\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn numbers_out_of_range() {
+        for (class, t) in [
+            ("Float", "99999999999999999999999999999999999999999999"),
+            (
+                "Float",
+                "0.00000000000000000000000000000000000000000000000001",
+            ),
+        ] {
+            assert_eq!(number(class, t), None, "{class} {t}");
+        }
+        assert_eq!(number("Float", "0.0").as_deref(), Some("0.0f"));
+        assert_eq!(
+            number("Double", "99999999999999999999999999999999999999999999").as_deref(),
+            Some("99999999999999999999999999999999999999999999d")
+        );
+    }
+
+    #[test]
+    fn an_error_that_is_a_map() {
+        let src = |parent: &str| {
+            format!("class ParseError {parent} {{ }}\ndef f(ParseError e) {{ e.getMessage() }}\n")
+        };
+        reports_only(
+            "UnnecessaryGetter",
+            &[&src("extends HashMap"), &src("implements Map")],
+        );
+        let want = src("extends IOException").replace("getMessage()", "message");
+        fixes("UnnecessaryGetter", &[(&src("extends IOException"), &want)]);
     }
 }
