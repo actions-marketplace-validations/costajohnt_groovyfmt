@@ -979,6 +979,33 @@ mod tests {
         }
     }
 
+    /// #399: a line that starts with a sign is a statement, but not in parentheses or brackets
+    /// or after an operator.
+    #[test]
+    fn a_line_that_starts_with_a_sign_is_a_statement() {
+        for (src, kinds) in [
+            ("a || b\n-5 || 0", "binary_expression binary_expression"),
+            ("a = b\n+ 'c'", "assignment_expression unary_expression"),
+            ("foo a\n- b", "command_chain unary_expression"),
+            ("a\n++b", "identifier unary_update_expression"),
+            ("a\n\n// c\n--b", "identifier unary_update_expression"),
+            ("a = (b\n- c)", "assignment_expression"),
+            ("a = [b\n- c, d\n+ e]", "assignment_expression"),
+            ("f(a\n- b)", "method_invocation"),
+            ("a = b +\n-c", "assignment_expression"),
+            ("a \\\n- b", "binary_expression"),
+            ("a\n-= b", "assignment_expression"),
+        ] {
+            assert_eq!(statement_kinds(src), kinds, "{src}");
+        }
+        let parses = |src: &str| !super::parse(src).root_node().has_error();
+        assert!(parses("f { a, b\n-> c }"));
+        // Groovy rejects this one in every version
+        assert!(parses("class A { def a = 1 }"));
+        assert!(!parses("class A {\n  def a = 1\n  - 2\n}"));
+        assert!(parses("class A {\n  def a = (1\n  - 2)\n}"));
+    }
+
     /// #345: a block comment between two statements reads as spaces would.
     #[test]
     fn a_block_comment_before_a_statement_ends_the_one_before_it() {
@@ -990,7 +1017,8 @@ mod tests {
             ("a = b\n/* c */ foo", 2),
             ("a()\n/* c */ .foo (x)", 1),
             ("a()\n/* c */ as Foo", 1),
-            ("a(b)\n/* c */ + c", 1),
+            ("a(b)\n/* c */ + c", 2),
+            ("a(b)\n/* c */ * c", 1),
         ] {
             let from = comment.find("/*").unwrap();
             let to = comment.find("*/").unwrap() + 2;

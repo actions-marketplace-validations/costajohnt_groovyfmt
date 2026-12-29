@@ -5,6 +5,7 @@
 By default, formatting changes whitespace only:
 
 - Every line is re-indented from the parse tree (blocks, closures, argument lists, list and map literals, continued expressions, Spock `when:` / `then:` blocks).
+- A line that starts with `+` or `-` stands on its own, as in Groovy, so it is not indented under the line before, unless parentheses, brackets or an operator are still open there. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before.
 - Trailing whitespace is removed, runs of blank lines collapse to one, and the file ends with one newline.
 - Lines inside multi-line strings and comments are left exactly as they are.
 - Tabs after the indent stay tabs, except on a line whose indent moves by other than a whole tab stop (8 columns, or `indent` with `use_tabs`): there a tab between two tokens becomes the spaces up to its tab stop of the line as written, so tab-aligned columns (`\t\tname:\t\t\t"x"` above `\t\tmultiple:\t\ttrue`) still line up under the new indent. These are the same tabs, turned into the same spaces, as [`normalize_spacing`](#spacing-within-lines) expands, so running it on default-formatted output gives what running it on the original does. Tabs in strings and comments, and in gaps `normalize_spacing` leaves as written (such as before a trailing comment), stay.
