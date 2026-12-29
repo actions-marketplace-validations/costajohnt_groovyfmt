@@ -293,13 +293,48 @@ pub(super) fn same_frame(tree: &Lazy, n: Node, top: Node) -> bool {
     false
 }
 
+/// The kinds of the nodes that members are declared in the body of.
+pub(super) const TYPES: [&str; 8] = [
+    "class_declaration",
+    "interface_declaration",
+    "trait_declaration",
+    "enum_declaration",
+    "record_declaration",
+    "annotation_type_declaration",
+    "object_creation_expression",
+    "enum_constant",
+];
+
+/// By the id of each member among `nodes`, which are in preorder and have all the `TYPES`, the
+/// node whose body it is declared in. tree-sitter's `parent()` walks down from the root.
+pub(super) fn types_around<'a>(nodes: &[Node<'a>]) -> HashMap<usize, Node<'a>> {
+    let mut out = HashMap::new();
+    let mut around: Vec<Node> = Vec::new();
+    for n in nodes {
+        let kind = n.kind();
+        let member = matches!(
+            kind,
+            "field_declaration" | "method_declaration" | "constructor_declaration"
+        );
+        if !member && !(TYPES.contains(&kind) && n.child_by_field_name("body").is_some()) {
+            continue;
+        }
+        while around.pop_if(|t| t.end_byte() <= n.start_byte()).is_some() {}
+        if !member {
+            around.push(*n);
+        } else if let Some(t) = around.last() {
+            out.insert(n.id(), *t);
+        }
+    }
+    out
+}
+
 /// Whether a `constructor_declaration` is really a method: the grammar reads a method with
 /// modifiers and no return type (`private static helper() { }`) as a constructor unless its
-/// name is the class's.
-pub(super) fn is_method(src: &str, n: Node) -> bool {
-    let class = n
-        .parent()
-        .and_then(|b| b.parent())
+/// name is the class's. `around`: `types_around` of the file.
+pub(super) fn is_method(src: &str, n: Node, around: &HashMap<usize, Node>) -> bool {
+    let class = around
+        .get(&n.id())
         .and_then(|c| c.child_by_field_name("name"));
     n.child_by_field_name("name")
         .is_some_and(|m| class.is_none_or(|c| text(c, src) != text(m, src)))
@@ -307,16 +342,16 @@ pub(super) fn is_method(src: &str, n: Node) -> bool {
 
 /// A variable or a chain of plain property reads, `a` or `this.a.b`: the same text means the
 /// same value.
-pub(super) fn is_path(n: Node) -> bool {
-    match n.kind() {
-        "identifier" => true,
-        "field_access" => {
-            n.child_by_field_name("object").is_some_and(is_path)
-                && n.child_by_field_name("field")
-                    .is_some_and(|f| f.kind() == "identifier")
+pub(super) fn is_path(mut n: Node) -> bool {
+    while n.kind() == "field_access" {
+        let field = n.child_by_field_name("field");
+        let object = n.child_by_field_name("object");
+        match object.filter(|_| field.is_some_and(|f| f.kind() == "identifier")) {
+            Some(o) => n = o,
+            None => return false,
         }
-        _ => false,
     }
+    n.kind() == "identifier"
 }
 
 /// Whether `n` (a declaration) has the modifier token `m`.

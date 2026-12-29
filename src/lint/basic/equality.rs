@@ -81,16 +81,19 @@ pub(super) fn identity_only(src: &str, equals: Node) -> bool {
     if !matches!(s.kind(), "return_statement" | "expression_statement") {
         return false;
     }
-    fn identity(src: &str, p: &str, e: Node) -> bool {
+    // `todo` takes the sides of a `||`, on a stack of its own: a chain of them can be deep
+    fn identity<'a>(src: &str, p: &str, e: Node<'a>, todo: &mut Vec<Node<'a>>) -> bool {
         let e = unparen(e);
         let side = |f| e.child_by_field_name(f);
         match e.kind() {
             "boolean_literal" => text(e, src) == "false",
             "binary_expression" => match e.child_by_field_name("operator").map_or("", |o| o.kind())
             {
-                "||" => [side("left"), side("right")]
-                    .iter()
-                    .all(|x| x.is_some_and(|x| identity(src, p, x))),
+                "||" => {
+                    todo.extend(side("left"));
+                    todo.extend(side("right"));
+                    true
+                }
                 "==" => {
                     let t = [side("left"), side("right")].map(|x| x.map_or("", |x| text(x, src)));
                     t == ["null", p] || t == [p, "null"]
@@ -122,7 +125,14 @@ pub(super) fn identity_only(src: &str, equals: Node) -> bool {
             _ => false,
         }
     }
-    s.named_child(0).is_some_and(|e| identity(src, p, e))
+    let mut todo: Vec<Node> = s.named_child(0).into_iter().collect();
+    let some = !todo.is_empty();
+    while let Some(e) = todo.pop() {
+        if !identity(src, p, e, &mut todo) {
+            return false;
+        }
+    }
+    some
 }
 
 /// Whether `equals` calls one of the methods its class declares abstract: equality is left
@@ -233,9 +243,9 @@ pub(super) fn method<'a>(src: &str, tree: &Lazy<'a>, m: Node<'a>, v: &mut Vec<Vi
         && m.child_by_field_name("body").is_some()
         // implements a base class's own typed hook (jjwt's `equals(Jwk)`, #212)
         && !annotations(src, m).contains(&"Override")
-        && !m
-            .parent()
-            .and_then(|b| b.parent())
+        && !tree
+            .parent(m)
+            .and_then(|b| tree.parent(b))
             .is_some_and(|c| declares_object_equals(src, tree, c))
     {
         v.push(at_name(

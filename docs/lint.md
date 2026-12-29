@@ -264,7 +264,14 @@ These rules have options of their own:
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
-Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which. `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quotes, in which TOML leaves a `\` alone. They are matched in time linear in the text, so that no pattern can hang a run. That leaves out lookahead and lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), backreferences (`\1`), possessive quantifiers and atomic groups (`a*+`, `(?>`), and groovyfmt also doesn't read `\p{...}`, a class inside a class (`[a-z&&[^b]]`), a quantifier after another (`a{2}*`) and flags other than `i`, `m`, `s` and `x`. Each is an error that says which.
+
+They match what Java's do, but for four things:
+
+- `$` without `(?m)` matches only at the very end of a text, where Java also takes the place before a last line break.
+- `^` and `$` with `(?m)` know the line breaks `\n`, `\r` and `\r\n`. Java also has U+0085, U+2028 and U+2029. In a file with one of those, IllegalRegex and RequiredRegex look up to there for such a pattern, and report that they went no further.
+- A `^` with `(?m)` that comes after a line break in the pattern (`a\n^`) also matches at the end of a file.
+- `\R` in a group that is repeated, as in `(a|\R){2}`, or before a `\n` can take the two characters of one `\r\n` for two line breaks.
 
 ## Rules
 
@@ -274,7 +281,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 |---|---|---|
 | UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
 | DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
-| UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Fixable |
+| UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Not one that is a whole body (`while (it.next());`), nor the only thing after the last label of a `switch` (`default: ;`), which doesn't compile without it on Groovy 3 and later. Fixable |
 | EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
 | EmptyElseBlock | on | an `else` with an empty block |
@@ -352,7 +359,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 |---|---|---|
 | UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
-| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
+| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), the model of a template (`modelTypes = { String title }`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
 #### What counts as a use
 
@@ -624,7 +631,9 @@ RequiredRegex = { regex = 'Copyright \d{4}', violationMessage = "no license head
 
 groovyfmt doesn't resolve names: `Mailer` and `org.example.Mailer` are different names to IllegalClassReference and IllegalSubclass, as in CodeNarc. `*.Mailer,Mailer` takes both.
 
-So that a config can't hold up a run or fill the memory, there are two limits for one file:
+So that a config can't hold up a run or fill the memory, all regular expressions of the configs a run uses may take 8 MB of memory together, once compiled. Equal ones count once. The largest in public configurations take less than 26 KB. A config that goes over that is an error, which names it and the option. A run that only formats or parses compiles none, so `--check` doesn't tell of it, nor of all that can be wrong with a regular expression.
+
+For one file there are two limits more:
 
 - The patterns and lists of names in all options together get 600 million steps, which can take several seconds: 3 for the slowest pattern measured on an idle build machine, 6 for one on a busy server. For each character it reads, a pattern takes about as many steps as it has parts: `TODO` 12, `[a-z]{200}` over 200. It reads the file once. One that can match a line break (`\s`, `[^x]`, `(?s)`) then counts for each match what it may have read past where the match starts: no further than the longest match the file has room for, or to its end where the pattern is too complex to tell.
 - All settings of these rules and of those on sizes together make at most 100,000 reports.
@@ -1084,16 +1093,18 @@ A comment can turn rules off for part of a file. Without a rule list it covers e
 
 | Comment | Covers |
 |---|---|
-| `// groovyfmt-ignore [Rule, ...]` | its own line when it follows code there; the next line when it stands alone |
+| `// groovyfmt-ignore [Rule, ...]` | its own line when there is code on it, before or after the comment; the line after the comment when there is none |
 | `// groovyfmt-ignore-start [Rule, ...]` ... `// groovyfmt-ignore-end` | every line from the start comment to the end comment (or to the end of the file) |
 
 CodeNarc's own forms work unchanged, so a project moving from CodeNarc keeps its suppressions:
 
 | Form | Covers |
 |---|---|
-| `// codenarc-disable [Rule, ...]` ... `// codenarc-enable [Rule, ...]` | from the disable comment to an enable comment for the same rules (or the end of the file); a bare `codenarc-enable` ends them all |
+| `// codenarc-disable [Rule, ...]` ... `// codenarc-enable [Rule, ...]` | each rule from the disable comment to the line before an enable comment that names it (or the end of the file); a bare `codenarc-enable` ends them all |
 | `// codenarc-disable-line [Rule, ...]` | its own line |
-| `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field or variable it annotates; on an import, the whole file. `'all'` and `'CodeNarc'` mean every rule |
+| `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field, enum constant or variable it annotates. On an import, on the package, or on a class that is all there is in the file (no other class in it or beside it, and no script), the whole file. `'all'` and `'CodeNarc'` mean every rule |
+
+As in CodeNarc, a comment can have other text before the directive: `// NOPMD codenarc-disable-line UnusedImport`.
 
 npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A rule can have its category in front (`basic.DeadCode`), and `all` means every rule, as no rule at all does:
 
@@ -1218,7 +1229,7 @@ With `-v` it also prints, on stderr, each ruleset read, each rule with whether i
 - Any other ruleset a configuration references is read only from inside the directory of the file named on the command line. It is looked up from the referencing file's directory and the directories above it, since CodeNarc reads `file:` paths from where the build runs. URLs (`http:` and the like), absolute paths and paths that lead out of that directory, symlinks included, are reported and skipped.
 - The XML reader takes CodeNarc's ruleset schema only. It refuses DTDs, entities other than XML's own and character references, and nesting deeper than 8.
 - Files over 1 MiB are refused, and rulesets may reference each other at most 8 deep. A directory, FIFO or device named as a ruleset is never opened.
-- Each file is read once however often it is referenced. An import that would follow more than 100,000 references, or read more than 256 files or 16 MiB in all, stops with an error.
+- Each file is read once however often it is referenced. An import that would follow more than 10,000 references, read more than 256 files or 16 MiB in all, or take more than 16 MiB for its references with the rules they copy, stops with an error.
 - Text from a configuration (paths, values, statements) is printed with control characters escaped and `##[` defused, so it stays inside its comment and can't pass for a CI workflow command.
 - The exit status is 0 when it printed a table, and 2 when a file can't be read or isn't a CodeNarc configuration.
 

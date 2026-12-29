@@ -11,13 +11,26 @@ use regex_lite::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
-/// A regular expression from an option, as written and compiled.
+/// A regular expression from an option. All with the same text are one, which is compiled once.
 #[derive(Clone, Debug)]
-pub struct Pattern {
+pub struct Pattern(Arc<Shared>);
+
+#[derive(Debug)]
+struct Shared {
     text: String,
+    /// What `text` says, or each part of it where it is a list (`Pattern::any`).
+    parts: Vec<Translated>,
+    list: bool,
     number: usize,
+    /// Made when it is first needed, or by `Pattern::check`.
+    made: OnceLock<Made>,
+}
+
+#[derive(Debug)]
+struct Compiled {
     /// Matches a whole name, as Groovy's `==~`.
     whole: Regex,
     /// Finds a match in a text, as Groovy's `=~`.
@@ -25,12 +38,80 @@ pub struct Pattern {
     /// The most work each character of a text can take to look for a match in: about the states
     /// of the compiled pattern, each of which can be alive at each character.
     work: usize,
-    reach: Reach,
     longest: Option<Longest>,
+    /// For a pattern with a `^` for each line, `whole` and `part` where that doesn't match: in
+    /// Java it doesn't at the end of a text, not even after a line break.
+    at_end: Option<(Regex, Regex)>,
+}
+
+/// A pattern that was compiled, or why it can't be.
+#[derive(Debug)]
+struct Made {
+    compiled: Result<Compiled, String>,
+    /// The memory it takes, and where that is counted. One that can't be compiled counts as
+    /// the largest that can, for the time it took to find out.
+    size: usize,
+    counted: Arc<AtomicUsize>,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.counted.fetch_sub(self.size, Ordering::Relaxed);
+    }
+}
+
+/// Set by a run that doesn't lint, which needs no pattern: `Pattern::check` then does nothing.
+pub static UNUSED: AtomicBool = AtomicBool::new(false);
+
+/// The most memory all compiled patterns may take together, in bytes. That is room for 300 of
+/// the largest in public configurations, and bounds the time it takes to compile them too.
+pub const MOST_MEMORY: usize = 8 << 20;
+
+/// The patterns in use on this thread, which loads all configs of a run.
+#[derive(Default)]
+struct Pool {
+    /// By whether it is a list, and the text.
+    known: HashMap<(bool, String), Weak<Shared>>,
+    size: Arc<AtomicUsize>,
+    /// While a `Hold` lives, all that were asked for.
+    held: Option<Vec<Pattern>>,
+}
+
+thread_local! {
+    static POOL: RefCell<Pool> = RefCell::default();
+}
+
+/// Whether the patterns in use take more than `MOST_MEMORY`.
+pub fn over() -> bool {
+    POOL.with_borrow(|p| p.size.load(Ordering::Relaxed) > MOST_MEMORY)
+}
+
+/// The error for a config where `over` is true.
+pub fn too_much() -> String {
+    format!(
+        "with its regular expressions, those of the configurations in use take more than {} MB of memory, the most allowed",
+        MOST_MEMORY >> 20
+    )
+}
+
+/// While it lives, patterns stay compiled that nothing else uses: a configuration that is
+/// converted has each one read twice.
+pub struct Hold(Option<Vec<Pattern>>);
+
+pub fn hold() -> Hold {
+    Hold(POOL.with_borrow_mut(|p| p.held.replace(Vec::new())))
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        // dropped after the borrow ends
+        let _held = POOL.with_borrow_mut(|p| std::mem::replace(&mut p.held, before));
+    }
 }
 
 /// How far on in a text a match can go.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub enum Reach {
     /// No further than the line it starts in.
     Line,
@@ -38,41 +119,6 @@ pub enum Reach {
     Lines,
     /// Past line breaks, and whether it matches depends on where the text ends.
     End,
-}
-
-/// The reach of `java`, a Java regular expression, as far as its characters tell: one that
-/// may match a line break is taken to.
-fn reach(java: &str) -> Reach {
-    let mut reach = Reach::Line;
-    let mut multiline = false;
-    let mut rest = java.chars();
-    while let Some(c) = rest.next() {
-        let after = rest.as_str();
-        match c {
-            '\\' => match rest.next() {
-                Some('z' | 'Z') => return Reach::End,
-                // a sign, or what is never a line break
-                Some(e) if !e.is_alphanumeric() || "bBAdwSEhV".contains(e) => {}
-                _ => reach = Reach::Lines,
-            },
-            '$' if !multiline => return Reach::End,
-            '[' if after.starts_with('^') => reach = Reach::Lines,
-            '(' if after.starts_with('?') => {
-                let flags = after[1..].split([')', ':', '<']).next().unwrap_or("");
-                if flags.contains('s') {
-                    reach = Reach::Lines;
-                }
-                // for the whole pattern, which is mostly where it stands
-                multiline |= after.len() + 1 == java.len()
-                    && flags.contains('m')
-                    && !flags.contains('-')
-                    && after[1 + flags.len()..].starts_with(')');
-            }
-            c if c < ' ' => reach = Reach::Lines,
-            _ => {}
-        }
-    }
-    reach
 }
 
 /// The most work that all patterns and names of a config may take for one file, as `work`
@@ -246,12 +292,13 @@ pub struct Counted<'o> {
 impl Counted<'_> {
     fn ask(&self, s: &str, whole: bool) -> bool {
         let p = self.pattern;
+        let number = p.0.number;
         let answer = || if whole { p.matches(s) } else { p.finds(s) };
-        ask(self.rule, p.number, whole, s, p.work(s.len()), answer).unwrap_or(true)
+        ask(self.rule, number, whole, s, p.work(s.len()), answer).unwrap_or(true)
     }
 
     pub fn text(&self) -> &str {
-        &self.pattern.text
+        self.pattern.text()
     }
 
     /// `Pattern::matches`.
@@ -267,7 +314,7 @@ impl Counted<'_> {
 
 impl PartialEq for Pattern {
     fn eq(&self, other: &Pattern) -> bool {
-        self.text == other.text
+        self.text() == other.text()
     }
 }
 
@@ -281,19 +328,40 @@ const STATE: usize = 32;
 /// The longest pattern taken: real ones have at most a few hundred bytes.
 const MAX_PATTERN: usize = 10_000;
 
-impl Pattern {
-    pub fn new(java: &str) -> Result<Pattern, String> {
-        if java.len() > MAX_PATTERN {
-            return Err(format!("longer than {MAX_PATTERN} bytes"));
+/// The patterns in a list of them.
+fn items(list: &str) -> Vec<&str> {
+    let (mut all, mut start, mut depth) = (Vec::new(), 0, 0usize);
+    let mut escaped = false;
+    for (i, c) in list.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
         }
-        let re = translate(java)?;
-        // in both, `.` leaves out `\r` too, and `(?m)$` matches before `\r\n`
+        match c {
+            '\\' => escaped = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                all.push(list[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    all.push(list[start..].trim());
+    all.retain(|p| !p.is_empty());
+    all
+}
+
+impl Compiled {
+    /// The pattern `re`, and the memory it takes.
+    fn new(re: &str, reach: Reach, at_end: Option<&str>) -> Result<(Compiled, usize), String> {
+        // in both, `(?m)$` matches before `\r\n`
         let within = |re: &str, size| RegexBuilder::new(re).crlf(true).size_limit(size).build();
         let build = |re: &str| within(re, MAX_SIZE);
         // its memory, to an eighth: the smallest limit that it builds within
         let mut limit = 8 * STATE;
         let mut part = loop {
-            match within(&re, limit) {
+            match within(re, limit) {
                 Err(e) if limit == MAX_SIZE => return Err(e.to_string()),
                 Err(_) => limit *= 2,
                 Ok(part) => break part,
@@ -301,114 +369,202 @@ impl Pattern {
         };
         let mut step = limit / 4;
         while step >= limit / 16 && step >= STATE {
-            if let Ok(re) = within(&re, limit - step) {
+            if let Ok(re) = within(re, limit - step) {
                 (part, limit) = (re, limit - step);
             }
             step /= 2;
         }
         // and the few states around it in `whole`
         let work = limit / STATE + 4;
-        // with `(?x)`, the last line can be a comment, which the `)` must not be in
-        let whole = build(&format!(r"\A(?:{re})\z"))
-            .or_else(|_| build(&format!("\\A(?:{re}\n)\\z")))
-            .map_err(|e| e.to_string())?;
-        let reach = reach(java);
-        Ok(Pattern {
-            text: java.to_string(),
-            number: number(),
+        let all = |re: &str| build(&format!(r"\A(?:{re})\z")).map_err(|e| e.to_string());
+        let whole = all(re)?;
+        let at_end = match at_end {
+            Some(re) => Some((all(re)?, build(re).map_err(|e| e.to_string())?)),
+            None => None,
+        };
+        let longest = (reach != Reach::Line).then(|| Longest::new(re)).flatten();
+        let runs = longest.as_ref().map_or(0, |l| l.work * STATE);
+        let compiled = Compiled {
             whole,
             part,
             work,
-            reach,
-            longest: (reach != Reach::Line).then(|| Longest::new(&re)).flatten(),
-        })
+            longest,
+            at_end,
+        };
+        let both = if compiled.at_end.is_some() { 4 } else { 2 };
+        Ok((compiled, both * limit + runs))
+    }
+}
+
+impl Pattern {
+    /// The pattern `java`. What can be wrong with it is an error here or in `check`.
+    pub fn new(java: &str) -> Result<Pattern, String> {
+        Pattern::shared(java, false, || Ok(vec![translate(java)?]))
+    }
+
+    /// The one with this `text` that is in use, or a new one of what `read` makes of it.
+    fn shared(
+        text: &str,
+        list: bool,
+        read: impl FnOnce() -> Result<Vec<Translated>, String>,
+    ) -> Result<Pattern, String> {
+        if text.len() > MAX_PATTERN {
+            return Err(format!("longer than {MAX_PATTERN} bytes"));
+        }
+        let key = (list, text.to_string());
+        let known = POOL.with_borrow(|p| p.known.get(&key).and_then(Weak::upgrade));
+        let pattern = match known {
+            Some(p) => Pattern(p),
+            None => {
+                let parts = read()?;
+                let p = Arc::new(Shared {
+                    text: text.to_string(),
+                    number: number(),
+                    parts,
+                    list,
+                    made: OnceLock::new(),
+                });
+                POOL.with_borrow_mut(|pool| {
+                    if pool.known.len() >= 64 && pool.known.len().is_power_of_two() {
+                        pool.known.retain(|_, p| p.strong_count() > 0);
+                    }
+                    pool.known.insert(key, Arc::downgrade(&p));
+                });
+                Pattern(p)
+            }
+        };
+        POOL.with_borrow_mut(|p| p.held.iter_mut().for_each(|h| h.push(pattern.clone())));
+        Ok(pattern)
+    }
+
+    fn made(&self) -> &Result<Compiled, String> {
+        let p = &*self.0;
+        let compile = || {
+            let end = |all: fn(&Translated) -> String| {
+                let any: Vec<_> = p.parts.iter().map(all).collect();
+                self.starts().then(|| any.join("|"))
+            };
+            if !p.list {
+                let end = end(|p| p.at_end());
+                return Compiled::new(&p.parts[0].re, self.reach(), end.as_deref());
+            }
+            // `a)|(b` is only right as a part of something else
+            for (one, part) in items(&p.text).iter().zip(&p.parts) {
+                let built = RegexBuilder::new(&part.re).size_limit(MAX_SIZE).build();
+                built.map_err(|e| format!("{}: {e}", super::quoted(one)))?;
+            }
+            let any = p.parts.iter().map(|part| format!("(?:{})", part.re));
+            let end = end(|p| format!("(?:{})", p.at_end()));
+            let any = any.collect::<Vec<_>>().join("|");
+            Compiled::new(&any, self.reach(), end.as_deref())
+        };
+        let made = p.made.get_or_init(|| {
+            let (compiled, size) = match compile() {
+                Ok((c, size)) => (Ok(c), size),
+                Err(e) => (Err(e), 2 * MAX_SIZE),
+            };
+            let counted = POOL.with_borrow(|p| p.size.clone());
+            counted.fetch_add(size, Ordering::Relaxed);
+            Made {
+                compiled,
+                size,
+                counted,
+            }
+        });
+        &made.compiled
+    }
+
+    /// Compiles it: an error is what is wrong with it, or `too_much`. A config is checked when
+    /// it is loaded, before anything is matched.
+    pub fn check(&self) -> Result<(), String> {
+        if UNUSED.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if !over() {
+            self.made().as_ref().map_err(String::clone)?;
+        }
+        if over() { Err(too_much()) } else { Ok(()) }
+    }
+
+    /// It is compiled here if it wasn't checked. One that can't be, which `check` would have
+    /// said, matches nothing.
+    fn compiled(&self) -> Option<&Compiled> {
+        let made = self.made().as_ref();
+        debug_assert!(made.is_ok(), "{} was not checked", self.text());
+        made.ok()
     }
 
     /// Any one of several, separated by commas: `check.*,verify[A-Z]{1,2}`. A comma in brackets
     /// or after a `\` belongs to the pattern it is in.
     pub fn any(list: &str) -> Result<Pattern, String> {
-        let (mut all, mut start, mut depth) = (Vec::new(), 0, 0usize);
-        let mut escaped = false;
-        for (i, c) in list.char_indices() {
-            if std::mem::take(&mut escaped) {
-                continue;
-            }
-            match c {
-                '\\' => escaped = true,
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    all.push(list[start..i].trim());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        all.push(list[start..].trim());
-        all.retain(|p| !p.is_empty());
-        if list.len() > MAX_PATTERN {
-            return Err(format!("longer than {MAX_PATTERN} bytes"));
-        }
-        // `a)|(b` is only right as a part of something else
-        for p in &all {
-            translate(p)
-                .and_then(|re| {
-                    RegexBuilder::new(&re)
-                        .size_limit(MAX_SIZE)
-                        .build()
-                        .map_err(|e| e.to_string())
-                })
-                .map_err(|e| format!("{}: {e}", super::quoted(p)))?;
-        }
-        let any: Vec<String> = all.iter().map(|p| format!("(?:{p})")).collect();
-        let text = list.to_string();
-        Ok(Pattern {
-            text,
-            ..Pattern::new(&any.join("|"))?
+        Pattern::shared(list, true, || {
+            let one = |p| translate(p).map_err(|e| format!("{}: {e}", super::quoted(p)));
+            items(list).into_iter().map(one).collect()
         })
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        &self.0.text
     }
 
     /// `matches` for an option of `rule`; `None` where that is too much work.
     pub fn ask(&self, rule: &'static str, s: &str) -> Option<bool> {
-        ask(rule, self.number, true, s, self.work(s.len()), || {
+        ask(rule, self.0.number, true, s, self.work(s.len()), || {
             self.matches(s)
         })
     }
 
     /// Whether the whole of `s` matches: Groovy's `s ==~ pattern`.
     pub fn matches(&self, s: &str) -> bool {
-        self.whole.is_match(s)
+        self.compiled().is_some_and(|c| match &c.at_end {
+            Some((whole, _)) if s.is_empty() => whole.is_match(s),
+            _ => c.whole.is_match(s),
+        })
     }
 
     /// Whether some part of `s` matches: Groovy's `s =~ pattern`.
     pub fn finds(&self, s: &str) -> bool {
-        self.part.is_match(s)
+        self.find_at(s, 0, true).is_some()
     }
 
     /// The first part of `s` from byte `from` on that matches. Finding it can take reading all
-    /// of the rest of `s`.
-    pub fn find_at(&self, s: &str, from: usize) -> Option<std::ops::Range<usize>> {
-        self.part.find_at(s, from).map(|m| m.range())
+    /// of the rest of `s`. `last` is whether the whole text ends where `s` does.
+    pub fn find_at(&self, s: &str, from: usize, last: bool) -> Option<std::ops::Range<usize>> {
+        let c = self.compiled()?;
+        let found = c.part.find_at(s, from)?;
+        match &c.at_end {
+            Some((_, part)) if last && found.start() == s.len() => part.find_at(s, s.len()),
+            _ => Some(found),
+        }
+        .map(|m| m.range())
     }
 
     /// The most work a search of `chars` characters can take (`spend`).
     pub fn work(&self, chars: usize) -> usize {
-        self.work.saturating_mul(chars.saturating_add(1))
+        let work = self.compiled().map_or(0, |c| c.work);
+        work.saturating_mul(chars.saturating_add(1))
     }
 
     pub fn reach(&self) -> Reach {
-        self.reach
+        let all = self.0.parts.iter().map(|p| p.reach);
+        all.fold(Reach::Line, |a, b| if b > a { b } else { a })
+    }
+
+    /// Whether it has a `^` for each line.
+    fn starts(&self) -> bool {
+        self.0.parts.iter().any(|p| !p.starts.is_empty())
+    }
+
+    /// Whether it has a `^` or `$` for each line, which knows only `\n`, `\r` and `\r\n` here.
+    pub fn by_lines(&self) -> bool {
+        self.0.parts.iter().any(|p| p.ends || !p.starts.is_empty())
     }
 
     /// How long a match in `src` can be at most, as far as this can tell without looking for
     /// one, and as far as `spend` allows.
     pub fn longest(&self, src: &str) -> usize {
-        self.longest
-            .as_ref()
+        self.compiled()
+            .and_then(|c| c.longest.as_ref())
             .and_then(|l| {
                 let work = l.work.saturating_mul(src.len() + 1);
                 (l.runs.is_empty() || spend(work)).then(|| l.of(src))
@@ -583,51 +739,159 @@ impl Longest {
 const HORIZONTAL: &str = r"\t\x20\x{a0}\x{1680}\x{180e}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}";
 const VERTICAL: &str = r"\n\x0b\f\r\x{85}\x{2028}\x{2029}";
 
+/// Java's line breaks that regex-lite's `(?m)` doesn't know.
+pub const MORE_BREAKS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
+
 /// What came last in a pattern that is read.
 #[derive(Clone, Copy, PartialEq)]
 enum Last {
     Quantifier,
     /// The `?` of `*?`.
     Lazy,
+    /// `(?i)`, after which nothing can be repeated.
+    Flags,
+    /// `\R`, whose `\r\n` Java doesn't take apart when it counts.
+    Break,
     Other,
 }
 
-/// `java`, a Java regular expression, as one `regex-lite` reads the same way; an error says
-/// what in it isn't supported.
-fn translate(java: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(java.len());
+/// The flags that change how a pattern is read. A group has those it starts with, and gives
+/// back at its end those that `(?s)` changed in it.
+#[derive(Clone, Copy, Default)]
+struct Flags {
+    /// `.` matches a line break.
+    s: bool,
+    /// `^` and `$` match at each line.
+    m: bool,
+    /// White space and comments stand for nothing. regex-lite is never told: they are left out.
+    x: bool,
+}
+
+/// A character class while it is read.
+#[derive(Clone, Copy)]
+struct Class {
+    /// Nothing was in it yet, so a `]` is that character.
+    empty: bool,
+    dash: Dash,
+}
+
+/// What a `-` in a character class is, by what came before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Dash {
+    /// That character: at the start, after a range and after an item such as `\w`.
+    Sign,
+    /// It makes a range, after a character.
+    Range,
+    /// The one of a range was just there, so this is where the range ends.
+    End,
+}
+
+impl Class {
+    /// The class with one more in it, which is a character or an item such as `\w`.
+    fn with(self, item: bool) -> Result<Class, String> {
+        let dash = match (self.dash, item) {
+            (Dash::End, true) => return Err("a range in a character class ends in a class".into()),
+            (Dash::Range | Dash::Sign, false) => Dash::Range,
+            _ => Dash::Sign,
+        };
+        Ok(Class { empty: false, dash })
+    }
+}
+
+/// A Java regular expression as one that regex-lite reads the same way.
+#[derive(Debug)]
+struct Translated {
+    re: String,
+    /// As far as its characters tell: one that may match a line break is taken to.
+    reach: Reach,
+    /// Where in `re` a `^` is for each line, and whether there is such a `$`.
+    starts: Vec<usize>,
+    ends: bool,
+}
+
+impl Translated {
+    /// `re` with nothing that matches in place of a `^` for each line.
+    fn at_end(&self) -> String {
+        let mut re = self.re.clone();
+        for &at in self.starts.iter().rev() {
+            re.replace_range(at..=at, r"[^\s\S]");
+        }
+        re
+    }
+}
+
+/// `s` without the white space and the comments that `(?x)` allows before the next character.
+fn skip(s: &str) -> Result<&str, String> {
+    let mut rest = s;
+    loop {
+        rest = rest.trim_start_matches(['\t', '\n', '\x0b', '\x0c', '\r', ' ']);
+        let Some(comment) = rest.strip_prefix('#') else {
+            return Ok(rest);
+        };
+        let end = |c| c == '\n' || c == '\r' || MORE_BREAKS.contains(&c);
+        let end = comment.find(end).unwrap_or(comment.len());
+        // Java quotes before it looks for comments
+        if comment[..end].contains(r"\Q") {
+            return Err(r"a `\Q` in a comment is not supported".into());
+        }
+        rest = &comment[end..];
+    }
+}
+
+/// `java`, a Java regular expression, for regex-lite; an error says what in it isn't supported.
+fn translate(java: &str) -> Result<Translated, String> {
+    let mut to = Translated {
+        re: String::with_capacity(java.len()),
+        reach: Reach::Line,
+        starts: Vec::new(),
+        ends: false,
+    };
     let mut rest = java;
-    // in a character class: whether an item such as `\w` came last, after which Java takes
-    // a `-` as it stands
-    let mut class: Option<bool> = None;
+    let mut class: Option<Class> = None;
     let mut last = Last::Other;
-    // the flag `x` is somewhere before, so white space may stand for nothing
-    let mut spaced = false;
-    while let Some(c) = rest.chars().next() {
+    let mut flags = Flags::default();
+    let mut groups = Vec::new();
+    loop {
+        if flags.x {
+            rest = skip(rest)?;
+        }
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
         let after = &rest[c.len_utf8()..];
         let before = std::mem::replace(&mut last, Last::Other);
         let mut used = c.len_utf8();
-        match (c, class) {
+        let out = &mut to.re;
+        let mut lines = false;
+        match (c, &mut class) {
             ('\\', _) => {
                 let Some(e) = after.chars().next() else {
                     return Err("it ends in a `\\` that escapes nothing".into());
                 };
                 used += e.len_utf8();
+                lines = !"bBAdwSEhVQz".contains(e) && (e.is_alphanumeric() || e < ' ');
                 let set = |inside: &str| match class {
                     Some(_) => inside.to_string(),
                     None => format!("[{inside}]"),
                 };
                 match e {
-                    'h' => out += &set(HORIZONTAL),
-                    'v' => out += &set(VERTICAL),
-                    'e' => out += r"\x1b",
-                    'H' if class.is_none() => out += &format!("[^{HORIZONTAL}]"),
-                    'V' if class.is_none() => out += &format!("[^{VERTICAL}]"),
-                    'R' if class.is_none() => out += &format!(r"(?:\r\n|[{VERTICAL}])"),
+                    'h' => *out += &set(HORIZONTAL),
+                    'v' => *out += &set(VERTICAL),
+                    'e' => *out += r"\x1b",
+                    'H' if class.is_none() => *out += &format!("[^{HORIZONTAL}]"),
+                    'V' if class.is_none() => *out += &format!("[^{VERTICAL}]"),
+                    'R' if class.is_none() => {
+                        *out += &format!(r"(?:\r\n|[{VERTICAL}])");
+                        last = Last::Break;
+                    }
                     'Q' if class.is_none() => {
                         let quoted = &after[1..];
                         let end = quoted.find(r"\E").unwrap_or(quoted.len());
-                        out += &regex_lite::escape(&quoted[..end]);
+                        if end == 0 {
+                            return Err(r"a `\Q` with nothing to quote is not supported".into());
+                        }
+                        *out += &regex_lite::escape(&quoted[..end]);
+                        lines = quoted[..end].contains(|c| c < ' ');
                         used += (end + 2).min(quoted.len());
                     }
                     '1'..='9' | 'k' => {
@@ -638,40 +902,65 @@ fn translate(java: &str) -> Result<String, String> {
                             "`\\{e}` classes are not supported; write the characters, as in `[A-Za-z]`"
                         ));
                     }
-                    'x' | 'u' if after[1..].starts_with('{') => {
-                        let end = after.find('}').ok_or("a `{` without its `}`")?;
-                        out.push('\\');
-                        out += &after[..=end];
-                        used = 2 + end;
+                    'x' | 'u' => {
+                        let digits = match (e, after[1..].strip_prefix('{')) {
+                            ('x', Some(code)) => {
+                                let end = code.find('}').ok_or("a `{` without its `}`")?;
+                                used += end + 2;
+                                &code[..end]
+                            }
+                            _ => {
+                                let n = if e == 'x' { 2 } else { 4 };
+                                used += n;
+                                after.get(1..1 + n).unwrap_or("")
+                            }
+                        };
+                        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(format!("a `\\{e}` without its hexadecimal digits"));
+                        }
+                        *out += &format!(r"\x{{{digits}}}");
                     }
-                    'a' | 'd' | 'D' | 'f' | 'n' | 'r' | 's' | 'S' | 't' | 'u' | 'w' | 'W' | 'x' => {
+                    'a' | 'd' | 'D' | 'f' | 'n' | 'r' | 's' | 'S' | 't' | 'w' | 'W' => {
                         out.push('\\');
                         out.push(e);
                     }
                     'A' | 'b' | 'B' | 'z' if class.is_none() => {
                         out.push('\\');
                         out.push(e);
+                        if e == 'z' {
+                            to.reach = Reach::End;
+                        }
                     }
                     e if e.is_ascii_alphanumeric() => {
                         return Err(format!("`\\{e}` is not supported"));
                     }
                     // `\<` is a word boundary to regex-lite
-                    e if !e.is_ascii() || matches!(e, '<' | '>') => out.push(e),
-                    e => {
+                    e if e.is_ascii_punctuation() && !matches!(e, '<' | '>') => {
                         out.push('\\');
                         out.push(e);
                     }
+                    e => out.push(e),
                 }
-                if class.is_some() {
-                    class = Some(matches!(e, 'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'h' | 'v'));
+                if let Some(class) = &mut class {
+                    *class = class.with("dDsSwWhv".contains(e))?;
+                    let next = &rest[used..];
+                    if e == 'v' && if flags.x { skip(next)? } else { next }.starts_with('-') {
+                        return Err(
+                            r"a `-` after `\v` in a character class is not supported".into()
+                        );
+                    }
                 }
             }
             ('[', None) => {
-                class = Some(false);
+                class = Some(Class {
+                    empty: true,
+                    dash: Dash::Sign,
+                });
                 out.push('[');
                 if after.starts_with('^') {
                     out.push('^');
                     used += 1;
+                    lines = true;
                 }
             }
             ('[', Some(_)) => {
@@ -680,48 +969,106 @@ fn translate(java: &str) -> Result<String, String> {
                         .into(),
                 );
             }
-            ('&', Some(_)) if after.starts_with('&') => {
-                return Err("`&&` in a character class is not supported".into());
-            }
-            (']', Some(_)) => {
+            (']', Some(Class { empty: false, .. })) => {
                 class = None;
                 out.push(']');
             }
-            ('-', Some(true)) => {
-                out += r"\-";
-                class = Some(false);
-            }
-            // regex-lite reads `~~` as an operator
-            ('~', Some(_)) => {
-                out += r"\~";
-                class = Some(false);
-            }
-            (c, Some(_)) => {
-                out.push(c);
-                class = Some(false);
+            (c, Some(class)) => {
+                let next = if flags.x { skip(after)? } else { after };
+                if c == '&' && next.starts_with('&') {
+                    return Err("`&&` in a character class is not supported".into());
+                }
+                if c == '-' && class.dash == Dash::Range && !next.starts_with(']') {
+                    out.push(c);
+                    class.dash = Dash::End;
+                } else if c == '-' && after.len() != next.len() && next.starts_with(']') {
+                    return Err("white space between `-` and `]` is not supported".into());
+                } else {
+                    // these mean something else to regex-lite in some places
+                    if matches!(c, ']' | '^' | '&' | '~' | '-') {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                    lines = c < ' ';
+                    *class = class.with(false)?;
+                }
             }
             ('(', None) if after.starts_with('?') => {
-                let flags = &after[1..];
+                let named = &after[1..];
                 if let Some(look) = ["=", "!", "<=", "<!"]
                     .iter()
-                    .find(|l| flags.starts_with(**l))
+                    .find(|l| named.starts_with(**l))
                 {
                     return Err(format!(
                         "lookahead and lookbehind (`(?{look}`) are not supported"
                     ));
                 }
-                if flags.starts_with('>') {
+                if named.starts_with('>') {
                     return Err("an atomic group (`(?>`) is not supported".into());
                 }
-                if !flags.starts_with('<') {
-                    let end = flags.find([')', ':']).unwrap_or(flags.len());
-                    if let Some(f) = flags[..end].chars().find(|f| !"imsx-".contains(*f)) {
+                if let Some(name) = named.strip_prefix('<') {
+                    let end = name.find('>').ok_or("a `(?<` without its `>`")?;
+                    let name = &name[..end];
+                    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+                        || !name.bytes().all(|b| b.is_ascii_alphanumeric())
+                    {
+                        return Err("a group's name must be letters and digits".into());
+                    }
+                    groups.push(flags);
+                    *out += &format!("(?<{name}>");
+                    used += 1 + 1 + end + 1;
+                } else {
+                    let end = named.find([')', ':']).unwrap_or(named.len());
+                    let all = &named[..end];
+                    if let Some(f) = all.chars().find(|f| !"imsx-".contains(*f)) {
                         return Err(format!("the flag `{f}` is not supported"));
                     }
-                    spaced |= flags[..end].contains('x');
+                    let (on, off) = all.split_once('-').unwrap_or((all, ""));
+                    if off.contains('-') {
+                        return Err("a second `-` in the flags of a group".into());
+                    }
+                    let own = named[end..].starts_with(':');
+                    if own {
+                        groups.push(flags);
+                    }
+                    let is = |f: char, was: bool| (was || on.contains(f)) && !off.contains(f);
+                    flags = Flags {
+                        s: is('s', flags.s),
+                        m: is('m', flags.m),
+                        x: is('x', flags.x),
+                    };
+                    let mut set = String::new();
+                    set.extend(['i', 'm', 's'].iter().filter(|f| on.contains(**f)));
+                    if off.contains(['i', 'm', 's']) {
+                        // one that is in both is off
+                        set.retain(|f| !off.contains(f));
+                        set.push('-');
+                        set.extend(['i', 'm', 's'].iter().filter(|f| off.contains(**f)));
+                    }
+                    if own {
+                        *out += &format!("(?{set}:");
+                    } else {
+                        if !named[end..].starts_with(')') {
+                            return Err("a `(?` without its `)`".into());
+                        }
+                        if !set.is_empty() {
+                            *out += &format!("(?{set})");
+                        }
+                        last = Last::Flags;
+                    }
+                    used += 1 + end + 1;
                 }
-                out += "(?";
-                used += 1;
+            }
+            ('(', None) => {
+                if flags.x && skip(after)?.starts_with('?') {
+                    return Err("white space between `(` and `?` is not supported".into());
+                }
+                groups.push(flags);
+                out.push(c);
+            }
+            (')', None) => {
+                flags = groups.pop().unwrap_or(flags);
+                out.push(c);
             }
             ('+', None) if before == Last::Quantifier => {
                 return Err("a possessive quantifier (`*+`, `++`, `?+`) is not supported".into());
@@ -730,10 +1077,13 @@ fn translate(java: &str) -> Result<String, String> {
                 out.push(c);
                 last = Last::Lazy;
             }
+            ('{', None) if before == Last::Break => {
+                return Err(r"a `{` after `\R` is not supported; write `(?:\r?\n){2}`".into());
+            }
             // regex-lite takes `a{1}{0,}` and `a{1}?*`, and repeats what is already repeated
-            ('*' | '+' | '?' | '{', None) if before != Last::Other => {
+            ('*' | '+' | '?' | '{', None) if !matches!(before, Last::Other | Last::Break) => {
                 return Err(format!(
-                    "the `{c}` after another quantifier, as in `a{{2}}*`, has nothing to repeat"
+                    "the `{c}` after another quantifier or after flags, as in `a{{2}}*`, has nothing to repeat"
                 ));
             }
             ('*' | '+' | '?', None) => {
@@ -742,20 +1092,33 @@ fn translate(java: &str) -> Result<String, String> {
             }
             ('{', None) => {
                 let end = after.find('}').ok_or("a `{` without its `}`")?;
-                out.push('{');
-                out += &after[..=end];
+                let (least, most) = after[..end].split_once(',').unwrap_or((&after[..end], ""));
+                let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+                if least.is_empty() || !digits(least) || !digits(most) {
+                    return Err("a `{` that isn't as in `{2}`, `{2,}` or `{2,3}`".into());
+                }
+                *out += &rest[..end + 2];
                 used += end + 1;
                 last = Last::Quantifier;
             }
-            (c, None) if spaced && c.is_whitespace() => {
+            ('.', None) if !flags.s => *out += r"[^\n\r\x{85}\x{2028}\x{2029}]",
+            (c, None) => {
+                match c {
+                    '^' if flags.m => to.starts.push(out.len()),
+                    '$' if flags.m => to.ends = true,
+                    '$' => to.reach = Reach::End,
+                    '.' => lines = true,
+                    c => lines = c < ' ',
+                }
                 out.push(c);
-                last = before;
             }
-            (c, None) => out.push(c),
+        }
+        if lines && to.reach == Reach::Line {
+            to.reach = Reach::Lines;
         }
         rest = &rest[used..];
     }
-    Ok(out)
+    Ok(to)
 }
 
 /// CodeNarc's comma-separated names, in which `*` matches any run of characters, `?` any
@@ -878,9 +1241,16 @@ pub mod tests {
             (r"(?:a(?s:.)b)", all),
             ("a*b*c*d*e*", all),
         ] {
-            let is = Longest::new(&translate(re).unwrap()).map_or(all, |l| l.of(&src));
+            let is = Longest::new(&translate(re).unwrap().re).map_or(all, |l| l.of(&src));
             assert_eq!(is, want, "{re}");
         }
+    }
+
+    /// The pattern `java`, compiled, whatever the others in use take.
+    fn compiled(java: &str) -> Result<Pattern, String> {
+        let p = Pattern::new(java)?;
+        p.made().as_ref().map_err(String::clone)?;
+        Ok(p)
     }
 
     /// Patterns made of small parts, the same ones each time. Those that aren't supported
@@ -940,7 +1310,7 @@ pub mod tests {
             if below(3) == 0 {
                 re += "|a";
             }
-            all.extend(Pattern::new(&re));
+            all.extend(compiled(&re));
         }
         all
     }
@@ -1073,9 +1443,89 @@ pub mod tests {
         assert!(Pattern::new("ignore|ignored").unwrap().finds("toignore"));
     }
 
+    /// What java.util.regex of Java 21 finds first, and whether the whole text matches.
+    #[test]
+    fn patterns_find_what_java_finds() {
+        for (re, text, first, whole) in [
+            // white space and comments
+            ("(?x)a # [note\n\\h b", "a\tb", Some((0, 3)), true),
+            (r"(?x)\Qa = b\E", "a = b", Some((0, 5)), true),
+            (r"(?x)\Qa = b\E", "a=b", None, false),
+            (r"(?x)\Q#\Eb", "#b", Some((0, 2)), true),
+            (r"(?x)a\ b", "a b", Some((0, 3)), true),
+            ("(?x)a\\\nb", "a\nb", Some((0, 3)), true),
+            ("(?x)a #c\rb", "ab", Some((0, 2)), true),
+            ("(?x)a\u{2003}b", "ab", None, false),
+            ("(?x)a+ ?", "aaa", Some((0, 1)), true),
+            ("(?x)a {2}", "aaaa", Some((0, 2)), false),
+            ("(?x)[a - c]", "b", Some((0, 1)), true),
+            ("(?x)[a - c]", "-", None, false),
+            ("(?x)[a#b\n]c", "bc", None, false),
+            ("(?x)[ ^a]", "^", Some((0, 1)), true),
+            ("(?x)[ ]a]", "a", Some((0, 1)), true),
+            ("(?-x)(?x: a )b", "ab", Some((0, 2)), true),
+            ("(?x-x) a", "a", None, false),
+            // line breaks
+            ("x.y", "x\u{2028}y", None, false),
+            ("x.y", "x\u{85}y", None, false),
+            ("x.y", "x\u{b}y", Some((0, 3)), true),
+            ("(?s)x.y", "x\u{2028}y", Some((0, 3)), true),
+            ("(?m)(?-m)a$", "x=a\nb = 1", None, false),
+            ("(?m)(?-m)a$", "x=a", Some((2, 3)), false),
+            ("(?m)^$", "a\n", None, false),
+            ("(?m)^$", "", None, false),
+            ("(?m)^$", "a\n\nb", Some((2, 2)), false),
+            (r"(?m)^\s*$", "a\n", None, false),
+            ("b|(?m)^|$", "", Some((0, 0)), true),
+            // classes
+            (r"[]\h]", "]", Some((0, 1)), true),
+            (r"[]\h]", " ", Some((0, 1)), true),
+            ("[^]a]", "]", None, false),
+            ("[a-z-9]", "-", Some((0, 1)), true),
+            ("[a-z-9]", "5", None, false),
+            ("[+--]", ",", Some((0, 1)), true),
+            ("[--a]", "5", Some((0, 1)), true),
+            ("[a-c-e]", "d", None, false),
+            // flags
+            ("(a(?i)b)c", "aBC", None, false),
+            ("a|(?i)b|c", "C", Some((0, 1)), true),
+            ("(?ii-)a", "A", Some((0, 1)), true),
+            ("(?)a", "a", Some((0, 1)), true),
+        ] {
+            let p = compiled(re).unwrap_or_else(|e| panic!("{re}: {e}"));
+            let found = p.find_at(text, 0, true);
+            // in characters
+            let at = |i: usize| text[..i].chars().count();
+            let found = found.map(|m| (at(m.start), at(m.end)));
+            assert_eq!(
+                (found, p.matches(text)),
+                (first, whole),
+                "{re:?} on {text:?}"
+            );
+            assert_eq!(p.finds(text), first.is_some(), "{re:?} on {text:?}");
+        }
+    }
+
     #[test]
     fn what_is_not_supported_is_an_error_that_says_so() {
         for (re, why) in [
+            ("(?x)a #\\Q c\nb", r"a `\Q` in a comment"),
+            (r"a+\Q\E+", r"a `\Q` with nothing to quote"),
+            ("(?x)( ?i)a", "white space between `(` and `?`"),
+            ("(?x)[a- ]", "white space between `-` and `]`"),
+            ("(?x)[a& &b]", "`&&` in a character class"),
+            ("(?x)a+ +", "a possessive quantifier"),
+            (r"[\v-a]", r"a `-` after `\v`"),
+            (r"[a-\h]", "a range in a character class ends in a class"),
+            (r"\R{2}", r"a `{` after `\R`"),
+            ("a{ 2 }", "a `{` that isn't as in"),
+            ("a{,2}", "a `{` that isn't as in"),
+            (r"\b{start}a", "a `{` that isn't as in"),
+            ("a(?i)*", "nothing to repeat"),
+            (r"\x4", r"a `\x` without its hexadecimal digits"),
+            (r"\u{41}", r"a `\u` without its hexadecimal digits"),
+            ("(?<n_1>a)", "a group's name"),
+            ("(?<n", "a `(?<` without its `>`"),
             (
                 r"static\s+(?!final\b)\w+",
                 "lookahead and lookbehind (`(?!`)",
@@ -1103,12 +1553,12 @@ pub mod tests {
             ("a\\", "escapes nothing"),
             ("a{2", "a `{` without its `}`"),
         ] {
-            let e = Pattern::new(re).expect_err(re);
+            let e = compiled(re).expect_err(re);
             assert!(e.contains(why), "{re}: {e}");
         }
         assert!(Pattern::new(&"a".repeat(MAX_PATTERN + 1)).is_err());
         // a pattern that would need gigabytes is refused, not built
-        assert!(Pattern::new("((a{1000}){1000}){1000}").is_err());
+        assert!(compiled("((a{1000}){1000}){1000}").is_err());
     }
 
     #[test]

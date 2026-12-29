@@ -14,7 +14,7 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::ast::{Call, Lazy, Source, call, statements, unparen};
+use super::ast::{Call, Lazy, Source, call, operator, statements, unparen};
 use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
@@ -1017,29 +1017,32 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
 }
 
 fn env_value(n: Node, src: &Source) -> bool {
-    match n.kind() {
+    let mut n = unparen(n);
+    if matches!(
+        n.kind(),
         "string_literal" | "number_literal" | "boolean_literal" | "null_literal"
-        | "method_invocation" | "command_chain" => true,
-        // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
-        "unary_expression" => true,
-        "parenthesized_expression" => n.named_child(0).is_some_and(|c| env_value(c, src)),
-        "binary_expression" => {
-            n.child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "+")
-                && n.child_by_field_name("left")
-                    .is_some_and(|l| concat_part(l, src))
-                && n.child_by_field_name("right")
-                    .is_some_and(|r| env_literal(r, src))
-        }
-        _ => false,
+            | "method_invocation" | "command_chain"
+            // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
+            | "unary_expression"
+    ) {
+        return true;
     }
-}
-
-/// The left side of a `+` in an environment value: a literal, or another `+` of them
-/// (ModelParser.envValueForStringConcat).
-fn concat_part(n: Node, src: &Source) -> bool {
-    let n = unparen(n);
-    env_literal(n, src) || (n.kind() == "binary_expression" && env_value(n, src))
+    // a `+` has a literal on the right, and on the left one or another `+` of them
+    // (ModelParser.envValueForStringConcat)
+    while n.kind() == "binary_expression" && operator(n) == "+" {
+        let right = n.child_by_field_name("right");
+        let Some(left) = n
+            .child_by_field_name("left")
+            .filter(|_| right.is_some_and(|r| env_literal(r, src)))
+        else {
+            return false;
+        };
+        n = unparen(left);
+        if env_literal(n, src) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A literal in a `+` of an environment value. Parentheses don't count (Groovy's AST has

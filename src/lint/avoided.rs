@@ -629,7 +629,9 @@ mod tests {
         assert_eq!(lines(&test(&"a".repeat(5_000)), rule), [2]);
         // no pattern: only `assert` counts
         assert_eq!(found("", "assertA"), [2]);
-        for bad in ["a.*,b(", "a)|(b", "a{2}*", "(?x)a # b,c", "a(?=b)"] {
+        // a comment ends with its pattern
+        assert_eq!(found("(?x)assertA # b,assertB", "assertB"), []);
+        for bad in ["a.*,b(", "a)|(b", "a{2}*", "a(?=b)"] {
             let cfg = format!("[lint]\n{rule} = {{ assertMethodPatterns = {bad:?} }}\n");
             let e = crate::config::Config::parse(&cfg).expect_err(bad);
             assert!(e.contains("assertMethodPatterns"), "{e}");

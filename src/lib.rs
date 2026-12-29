@@ -839,11 +839,37 @@ mod tests {
             "f(/*",
             // each operand read the rest of the line for an `else` after it (#312)
             "if (x) o.f a - ",
+            // each `#` counted its column from the start of the line, or, after a lone
+            // carriage return, from the start of the file
+            "a#",
+            "a # ",
+            "\r#include a",
+            "\rin#include a",
+            // each `/` looked for the end of a slashy string past every escaped one
+            "\\/",
         ] {
             let run = |n: usize| {
                 std::hint::black_box(super::parse(&line.repeat(n)));
             };
             crate::scaling::assert_scales_up_to(&format!("{line:?}"), run, 2_000, 256_000, 4, 8);
+        }
+        // each `@` looked past all that follow for an array dimension
+        let run = |n: usize| {
+            std::hint::black_box(super::parse(&format!("f({}", "@".repeat(n))));
+        };
+        crate::scaling::assert_scales_up_to("f(@", run, 2_000, 256_000, 4, 8);
+    }
+
+    /// The scanner looks past a closure, an argument list or an index for what follows it, up
+    /// to 4,000 steps. Nested ones make it look again at each level, so a level takes from
+    /// those steps: within them the time doesn't grow with the square of the depth either.
+    #[test]
+    fn scanner_lookahead_is_linear_in_the_nesting() {
+        for open in ["a{", "${", "a.b f(", "(a?["] {
+            let run = |n: usize| {
+                std::hint::black_box(super::parse(&open.repeat(n)));
+            };
+            crate::scaling::assert_scales_up_to(&format!("{open:?}"), run, 200, 800, 4, 8);
         }
     }
 

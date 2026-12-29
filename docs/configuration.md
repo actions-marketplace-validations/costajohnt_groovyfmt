@@ -71,7 +71,7 @@ A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other co
 - `--lint` also takes `*.nf` files, as npm-groovy-lint does. They are never formatted ([Nextflow](usage.md#nextflow)).
 - Indentation, TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline have no lint rule, as formatting covers them. Where the file turns one on, `--lint` says so in one line on stderr, once per run. Run `groovyfmt --check` next to `--lint` to have them in CI. It is stricter: it fails on any file that isn't formatted.
 - An `extends` that isn't one of npm-groovy-lint's presets, or a ruleset that can't be read, leaves out all of its rules. That line is then a warning, and with `--strict` an error.
-- A file that isn't valid JSON, or is over 1 MiB, is an error. A symlink must point inside the repository, and rulesets are read only from inside the file's directory ([limits](lint.md#limits)). Nothing is fetched.
+- A file that isn't valid JSON, or is over 1 MiB, is an error. A symlink must point inside the repository; outside git there is none, and a config that is a symlink is read wherever it points. Rulesets are read only from inside the file's directory ([limits](lint.md#limits)). Nothing is fetched.
 - It doesn't mark a project, as a `.groovyfmt.toml` does. `UnusedPrivateMethod`, `UnusedPrivateField` and the Spock rules look through the project's other files. That stays the directory with `.git` or a `.groovyfmt.toml`, the nearest one above the file. So a converted file can change the reports of these rules in a subdirectory of a repository, or outside git.
 - groovyfmt's own rules, on Gradle, Jenkins and Spock for example, keep their defaults, and any violation fails the run. To change either, convert the file to a `.groovyfmt.toml`.
 

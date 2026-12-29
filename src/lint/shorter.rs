@@ -343,7 +343,7 @@ impl<'t> Facts<'t> {
     }
 
     fn declarations(&self, cx: &Cx<'t, '_>) -> &HashMap<&'t str, Option<String>> {
-        let all = self.types.get_or_init(|| {
+        self.types.get_or_init(|| {
             let mut all: HashMap<&'t str, Option<String>> = HashMap::new();
             let mut add = |name: &'t str, t: Option<Node>, value: Option<Node>| {
                 let made = value
@@ -399,8 +399,7 @@ impl<'t> Facts<'t> {
                 true
             });
             all
-        });
-        all
+        })
     }
 
     /// Whether the file declares a variable, field, parameter or enum constant `name`.

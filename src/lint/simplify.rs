@@ -8,7 +8,7 @@ use super::ast::{is_path, operator, unparen};
 use super::options::RuleOptions;
 use super::shorter::{MOST_CODE, in_place, number_type};
 use super::themes::{Cx, arguments, block_statements, called};
-use super::unnecessary::{IMPLICIT_ELSE, is_answer, last_statement, next_statement};
+use super::unnecessary::{IMPLICIT_ELSE, is_answer, next_statement};
 use super::{Edit, Rule, Violation, at, has_interpolation};
 use crate::text;
 use tree_sitter::Node;
@@ -524,7 +524,7 @@ fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         Some(other) => (n, returned(other, false)),
         None => {
             let next = next_statement(cx, n).filter(|s| {
-                let last = cx.parent(*s).and_then(last_statement) == Some(*s);
+                let last = next_statement(cx, *s).is_none();
                 last && cx.options.bool(
                     "IfStatementCouldBeTernary",
                     "checkLastStatementImplicitElse",
@@ -819,13 +819,13 @@ mod tests {
             rule,
             &[
                 ("def a\nx = a ? a : b\n", "def a\nx = a ?: b\n"),
-                (
-                    "def a\nx = (a) ? a : b + 1\n",
-                    "def a\nx = (a) ?: b + 1\n",
-                ),
+                ("def a\nx = (a) ? a : b + 1\n", "def a\nx = (a) ?: b + 1\n"),
             ],
         );
-        reports_only(rule, &["x = a() ? a() : b\n", "def a\nx = a ? a : b ? c : d\n"]);
+        reports_only(
+            rule,
+            &["x = a() ? a() : b\n", "def a\nx = a ? a : b ? c : d\n"],
+        );
         silent(
             rule,
             &["x = a ? b : a\n", "x = a.b ? a.b : c\n", "x = !a ? a : b\n"],

@@ -343,12 +343,13 @@ pub(super) fn comparison_constant(src: &str, n: Node) -> Option<String> {
 }
 
 /// A subject that reads the same value each time: a name or a chain of property reads.
-pub(super) fn plain_subject(n: Node) -> bool {
-    match n.kind() {
-        "identifier" | "this" => true,
-        "field_access" => n.child_by_field_name("object").is_some_and(plain_subject),
-        _ => false,
+pub(super) fn plain_subject(mut n: Node) -> bool {
+    while n.kind() == "field_access"
+        && let Some(o) = n.child_by_field_name("object")
+    {
+        n = o;
     }
+    matches!(n.kind(), "identifier" | "this")
 }
 
 /// ContradictoryComparison: in a chain of `||`, two `x != a` with different constants (always
