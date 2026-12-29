@@ -492,7 +492,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if base.themes.any(themes::GENERIC) {
         generic::check(base.themes, &nodes, &mut run, &mut v);
     }
-    suppress::apply(src, &directives, &mut v);
+    suppress::apply(src, &source, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
     // Each counted on from the one before it on its line: from the line's start, a long line
@@ -971,6 +971,52 @@ mod tests {
             std::hint::black_box(lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("equals", run, 1_000, 32_000, 4, 8);
+    }
+
+    #[test]
+    fn suppressions_are_linear() {
+        for (what, unit) in [
+            // a comment for each report
+            (
+                "groovylint line",
+                "import foo.Bar // groovylint-disable-line UnusedImport\n",
+            ),
+            (
+                "codenarc line",
+                "import foo.Bar // codenarc-disable-line UnusedImport\n",
+            ),
+            ("ignore", "import foo.Bar // groovyfmt-ignore\n"),
+            // regions that are closed, that stay open, and that name another rule
+            (
+                "groups",
+                "// groovylint-disable UnusedImport\nimport foo.Bar\n// groovylint-enable UnusedImport\n",
+            ),
+            (
+                "open",
+                "import foo.Bar\n// groovylint-disable UnusedImport\n",
+            ),
+            (
+                "open for codenarc",
+                "import foo.Bar\n// codenarc-disable UnusedImport\n",
+            ),
+            (
+                "none closed",
+                "import foo.Bar\n// codenarc-disable UnusedImport\n// codenarc-enable DeadCode\n// groovylint-disable A\n// groovylint-enable B\n",
+            ),
+            // many on a line, and a region with many ends
+            ("one line", "/* groovyfmt-ignore UnusedImport */ "),
+            ("ends", "// groovyfmt-ignore-end\n// codenarc-enable\n"),
+            // the declaration of an annotation
+            (
+                "annotations",
+                "@SuppressWarnings('UnusedImport') class A { }\n",
+            ),
+        ] {
+            let run = |n: usize| {
+                std::hint::black_box(lint(&unit.repeat(n)).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 500, 32_000, 4, 8);
+        }
     }
 
     #[test]

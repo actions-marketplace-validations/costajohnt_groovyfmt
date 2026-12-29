@@ -91,6 +91,9 @@ pub struct Config {
     /// What a run says of a configuration for npm-groovy-lint: what it leaves out of `file`,
     /// or, without a `file`, that there is one it doesn't read.
     pub notice: Option<String>,
+    /// What a run that lints says of the rules on layout that `file`, a configuration for
+    /// npm-groovy-lint, turns on: the formatter covers them, so no report would tell.
+    pub layout: Option<String>,
 }
 
 impl Config {
@@ -343,6 +346,11 @@ impl Config {
             cfg.notice = im.unused().map(|left| {
                 let file = shell_word(&name);
                 format!("{level}{name}: {left}; `groovyfmt --import-codenarc {file}` lists them")
+            });
+            cfg.layout = im.layout().map(|rules| {
+                format!(
+                    "{name} turns on {rules}. --lint doesn't report layout; `groovyfmt --check` fails on files that aren't formatted"
+                )
             });
             cfg
         } else {

@@ -266,7 +266,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | Rule | Default | Flags |
 |---|---|---|
 | UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
-| DuplicateImport | on | the same import twice. Fixable |
+| DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
 | UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Fixable |
 | EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
@@ -281,13 +281,13 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | ConstantIfExpression | on | an `if` whose condition is a literal, so one branch never runs |
 | UnnecessaryGString | off | a double-quoted string with nothing to interpolate (noisy where double quotes are the house style). Fixable |
 | UnusedSuppression | off | a `groovyfmt-ignore` comment that suppresses nothing (or names no rule), or a CodeNarc or npm-groovy-lint comment or `@SuppressWarnings` naming a groovyfmt rule it doesn't suppress ([suppressing reports](#suppressing-reports)) |
-| ComparisonWithSelf | off | a variable compared with itself (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
+| ComparisonWithSelf | off | a variable compared with itself, by an operator, `equals` or `compareTo` (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
 | DoubleNegative | off | `!!x` or `!(!x)` (`!!x` is a common way to turn a value into a boolean) |
 | ForLoopShouldBeWhileLoop | off | `for (; condition;)`, a `for` loop with only a condition (a style preference) |
 | ClassNameSameAsFilename | off | a file whose only top-level code is one class, interface, enum, trait or annotation type, named other than the file less its `.groovy` (a naming convention); a file with any other top-level code is a script and isn't checked |
 | Groovy24EmptyElement | on | an empty argument, list element or map entry, `foo(a,,b)`, `[a, , b]`, `[a: 1,, b: 2]`: Groovy 2.4 (Hubitat, SmartThings) drops it, and Groovy 3 and later reject the file. It is on by default because the extra comma never does anything, so removing it is safe on every version. The formatter keeps it as written. Fixable |
 
-A block holding only a comment doesn't count as empty.
+A block holding only a comment doesn't count as empty. CodeNarc reports one for EmptyIfStatement, EmptyElseBlock, EmptyTryBlock and EmptyCatchBlock.
 
 ### Imports
 
@@ -345,7 +345,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 |---|---|---|
 | UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
-| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
+| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
 #### What counts as a use
 
@@ -353,6 +353,7 @@ A name counts as used wherever it appears outside comments, as a name or as a wo
 
 - A member reached through a computed name (`this."groupBy_${kind}"` or `"parse_$kind"()`) counts as used when its name starts with the literal part.
 - `getProperty(name)`, `invokeMethod(name, args)` or `this[name]` with a computed name count as a use of every private member, as does any mention of `metaClass`.
+- A declaration that ends a closure, or a method that returns a value, isn't reported: its value is what is returned.
 - A declaration the grammar misreads, `final ClassNode name` without a value (read as a variable named `ClassNode`), is left alone.
 
 #### Private members used from other files
@@ -679,7 +680,7 @@ Where these differ from CodeNarc on purpose:
 | UnnecessaryInstantiationToGetClass | off | `new X().getClass()` |
 | UnnecessaryIntegerInstantiation | off | `new Integer(...)` of a string or integer constant. Fixable |
 | UnnecessaryLongInstantiation | off | `new Long(...)` of a string or long constant. Fixable |
-| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it |
+| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it; a label (Spock's `when:`) starts a new row |
 | UnnecessaryPackageReference | off | a class with its package (`java.util.Date`) when Groovy imports the package by default or the file imports the class; not in a `.gradle` file, nor where another class of the same name is imported or declared. Fixable |
 | UnnecessaryParenthesesForMethodCallWithClosure | off | empty parentheses before the only argument, a closure: `xs.each() { }`. Fixable |
 | UnnecessarySafeNavigationOperator | off | `?.` after a literal, `new X()`, `this` or `super`. Fixable |
