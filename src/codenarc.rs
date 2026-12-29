@@ -1343,6 +1343,19 @@ impl Import {
         })
     }
 
+    /// The rules on layout that are on and that formatting always covers: `A, B and C`.
+    /// Those on spaces, which take a setting, are among what `unused` counts.
+    pub fn layout(&self) -> Option<String> {
+        let c = self.carry();
+        let on = c.formatter.iter().filter(|(_, how)| !spaces(how));
+        let names: Vec<&str> = on.map(|(n, _)| *n).collect();
+        let (last, others) = names.split_last()?;
+        Some(match others.join(", ") {
+            o if o.is_empty() => last.to_string(),
+            o => format!("{o} and {last}"),
+        })
+    }
+
     /// The `.groovyfmt.toml` text: formatter settings, the `[lint]` table, and the report of
     /// what isn't carried over, as comments.
     pub fn toml(&self) -> String {
