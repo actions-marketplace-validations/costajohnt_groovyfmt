@@ -872,7 +872,7 @@ Where they differ from CodeNarc on purpose:
 
 - A class of the JDK counts by its full name too (`java.util.Optional`, `java.lang.System`), and doesn't where the file imports another class of that name. NoJavaUtilDate also reports where the file imports `java.util.Date`, and looks at the arguments of calls.
 - AbstractClassWithPublicConstructor and PublicMethodsBeforeNonPublicMethods don't count a member with `@PackageScope` as public.
-- AbstractClassWithoutAbstractMethod looks at the last part of a parent's name: `extends a.AbstractJob` is left alone.
+- AbstractClassWithoutAbstractMethod looks at the last part of a parent's name: `extends a.AbstractJob` is left alone. A trait declared `abstract` isn't a class.
 - AssignCollectionSort and AssignCollectionUnique leave out a call without an object or on `this` or `super`, and one on a class (`Sorter.sort(a)`). `Boolean.FALSE` counts as `false` for both.
 - EmptyMethodInAbstractClass and MissingOverrideAnnotation leave out static methods, which can't be overridden.
 - The Jdbc rules report a name once for each place it is written, in a static import, a type argument, an array and a `catch` too.
