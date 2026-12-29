@@ -41,6 +41,7 @@
 
 ### Fixed
 
+- UnnecessarySemicolon, on by default, leaves the `;` that is all the last label of a `switch` has: `default: ;`, also with a comment or on its own line. `--fix` removed it, and Groovy 3, 4 and 5 don't compile a label right before the `}`; 2.4 does. 0.33.0 does this too.
 - A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
   A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
 - A line that starts with `+` or `-` now stands on its own, as in Groovy, so formatting moves it left: a row `-5 || 0` of a Spock table lines up with the others, and so does `++x`. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before ([#399](https://github.com/costajohnt/groovyfmt/issues/399)).

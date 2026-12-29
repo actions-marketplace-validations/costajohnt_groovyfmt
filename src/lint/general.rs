@@ -587,10 +587,12 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// Adds to `kept` the start of each `;` right in `n` that UnnecessarySemicolon leaves alone:
-/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, and one between
-/// top-level statements or class members that Groovy 3+ would join into a method declaration
-/// (`joins_declaration`). Found from the parent, in one pass over its children: from each `;`,
-/// `parent()` and the sibling calls start over, which was quadratic on a run of them (#311).
+/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, the first of a
+/// switch's last label when it has no statement (`default: ;`: Groovy 3+ takes no label right
+/// before the `}`), and one between top-level statements or class members that Groovy 3+ would
+/// join into a method declaration (`joins_declaration`). Found from the parent, in one pass over
+/// its children: from each `;`, `parent()` and the sibling calls start over, which was quadratic
+/// on a run of them (#311).
 fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
     let all = kind.contains("enum") || kind == "for_statement";
     if kind == "while_statement" {
@@ -599,6 +601,9 @@ fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
                 .filter(|b| b.kind() == ";")
                 .map(|b| b.start_byte()),
         );
+    }
+    if kind == "switch_block" {
+        kept.extend(sole_semicolon(n));
     }
     if !all && !matches!(kind, "source_file" | "class_body") {
         return;
@@ -620,6 +625,28 @@ fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
             last = Some(c);
         }
     }
+}
+
+/// The first `;` after the last label of the switch block `n`, when no statement follows that
+/// label.
+fn sole_semicolon(n: Node) -> Option<usize> {
+    let last = n
+        .named_children(&mut n.walk())
+        .filter(|c| !c.kind().contains("comment"))
+        .last()?;
+    let mut semicolon = None;
+    for c in last
+        .children(&mut last.walk())
+        .skip_while(|c| c.kind() != ":")
+    {
+        if c.is_named() && !c.kind().contains("comment") {
+            return None;
+        }
+        if c.kind() == ";" && semicolon.is_none() {
+            semicolon = Some(c.start_byte());
+        }
+    }
+    semicolon
 }
 
 /// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one in `kept_semicolons`,
