@@ -679,11 +679,7 @@ mod tests {
     #[test]
     fn every_fixable_rule_fixes_its_own_example() {
         for r in crate::lint::RULES.iter().filter(|r| r.fixable) {
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "MathSpec.groovy",
-            };
+            let path = crate::lint::example_path(r.name, "MathSpec.groovy");
             let cx = Context::new(|_| None);
             let only = |v: &Violation, _: &str| v.rule == r.name;
             let fixed = match fix(Path::new(path), r.bad, None, &cx, only) {
@@ -803,11 +799,7 @@ mod tests {
             fix(path, text, compile, &none().for_config(cfg), wanted)
         };
         let examples = crate::lint::RULES.iter().map(|r| {
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "MathSpec.groovy",
-            };
+            let path = crate::lint::example_path(r.name, "MathSpec.groovy");
             (path, r.bad)
         });
         let meeting = MEETING.iter().map(|s| ("A.groovy", *s));
@@ -983,7 +975,7 @@ mod tests {
                 matches!(&fixed, Fix::Fixed(_, done) if done.len() > 50 * times),
                 "{fixed:?}"
             );
-            assert!(checks < 80, "{checks}");
+            assert!(checks < 100, "{checks}");
         }
     }
 

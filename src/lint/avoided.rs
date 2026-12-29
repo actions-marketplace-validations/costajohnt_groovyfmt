@@ -274,7 +274,7 @@ fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// Whether a method is public, as one without a modifier is.
-fn is_public(cx: &Cx, m: Node) -> bool {
+pub(super) fn is_public(cx: &Cx, m: Node) -> bool {
     !has_modifier(m, "private")
         && !has_modifier(m, "protected")
         && !annotations(cx.src, m).contains(&"PackageScope")
@@ -405,7 +405,24 @@ fn stateless(cx: &Cx, n: Node, all: &[Node], v: &mut Vec<Violation>) {
     ]
     .iter()
     .any(|o| cx.options.is_set(RULE, o));
-    if !chosen || annotations(cx.src, n).contains(&"Immutable") {
+    if chosen {
+        let message = |name: &str| format!("The class is to have no state, and {name} isn't final");
+        state(cx, RULE, n, all, |_| false, message, v);
+    }
+}
+
+/// Reports, as `rule`, the fields among `all`, the members of the class `n`, that can change:
+/// not those that `ignored` or the options `ignoreFieldNames` and `ignoreFieldTypes` name.
+pub(super) fn state(
+    cx: &Cx,
+    rule: &'static str,
+    n: Node,
+    all: &[Node],
+    ignored: impl Fn(&str) -> bool,
+    message: impl Fn(&str) -> String,
+    v: &mut Vec<Violation>,
+) {
+    if annotations(cx.src, n).contains(&"Immutable") {
         return;
     }
     for f in all.iter().filter(|f| f.kind() == "field_declaration") {
@@ -416,19 +433,12 @@ fn stateless(cx: &Cx, n: Node, all: &[Node], v: &mut Vec<Violation>) {
             .child_by_field_name("type")
             .filter(|t| t.byte_range().len() <= 200)
             .map_or_else(|| "java.lang.Object".into(), |t| type_name(cx.src, t));
-        if marked || has_modifier(*f, "final") || cx.options.names(RULE, "ignoreFieldTypes", &t) {
+        if marked || has_modifier(*f, "final") || cx.options.names(rule, "ignoreFieldTypes", &t) {
             continue;
         }
         for (name, place) in super::unused::declarators(cx.src, *f) {
-            if !cx.options.names(RULE, "ignoreFieldNames", name) {
-                v.push(at(
-                    place,
-                    RULE,
-                    format!(
-                        "The class is to have no state, and {} isn't final",
-                        quoted(name)
-                    ),
-                ));
+            if !ignored(name) && !cx.options.names(rule, "ignoreFieldNames", name) {
+                v.push(at(place, rule, message(&quoted(name))));
             }
         }
     }

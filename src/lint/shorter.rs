@@ -315,7 +315,7 @@ impl<'t> Facts<'t> {
         })
     }
 
-    fn stars(&self, cx: &Cx<'t, '_>) -> &[&'t str] {
+    pub fn stars(&self, cx: &Cx<'t, '_>) -> &[&'t str] {
         self.stars.get_or_init(|| {
             cx.all()
                 .filter(|n| n.kind() == "import_declaration")

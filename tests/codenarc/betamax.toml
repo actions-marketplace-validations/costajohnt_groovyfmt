@@ -330,24 +330,58 @@ UnsafeImplementationAsMap = false
 UseCollectMany = true
 UseCollectNested = true
 VolatileLongOrDoubleField = true
+JavadocConsecutiveEmptyLines = false
+JavadocEmptyAuthorTag = false
+JavadocEmptyExceptionTag = false
+JavadocEmptyFirstLine = false
+JavadocEmptyLastLine = false
+JavadocEmptyParamTag = false
+JavadocEmptyReturnTag = false
+JavadocEmptySeeTag = false
+JavadocEmptySinceTag = false
+JavadocEmptyThrowsTag = false
+JavadocEmptyVersionTag = false
+JavadocMissingExceptionDescription = false
+JavadocMissingParamDescription = false
+JavadocMissingThrowsDescription = false
+GrailsDomainGormMethods = true
+GrailsDomainHasEquals = true
+GrailsDomainHasToString = true
+GrailsDomainReservedSqlKeywordName = true
+GrailsDomainStringPropertyMaxSize = true
+GrailsDomainWithServiceReference = true
+GrailsDuplicateConstraint = true
+GrailsDuplicateMapping = true
+GrailsPublicControllerMethod = true
+GrailsServletContextReference = true
+GrailsStatelessService = true
+ChainedTest = true
+CoupledTestCase = true
+JUnitAssertAlwaysFails = true
+JUnitAssertAlwaysSucceeds = true
+JUnitAssertEqualsConstantActualValue = false
+JUnitFailWithoutMessage = true
+JUnitPublicField = true
+JUnitSetUpCallsSuper = true
+JUnitStyleAssertions = true
+JUnitTearDownCallsSuper = true
+JUnitUnnecessarySetUp = true
+JUnitUnnecessaryTearDown = true
+JUnitUnnecessaryThrowsException = true
+SpockIgnoreRestUsed = false
+UseAssertEqualsInsteadOfAssertTrue = true
+UseAssertFalseInsteadOfNegation = true
+UseAssertNullInsteadOfAssertEquals = true
+UseAssertSameInsteadOfAssertTrue = true
+UseAssertTrueInsteadOfAssertEquals = true
+UseAssertTrueInsteadOfNegation = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (31):
-#   ChainedTest, CoupledTestCase, CrapMetric, GrailsDomainHasEquals,
-#   GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
-#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
-#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
-#   GrailsServletContextReference, GrailsStatelessService, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   NoScriptBindings, OneTopLevelClass, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation
+# Enabled in the source, no groovyfmt equivalent yet (3):
+#   CrapMetric, NoScriptBindings, OneTopLevelClass
 
-# Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
-#   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass
+# Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
+#   NonSerializableFieldInSerializableClass
 
 # Formatting rules groovyfmt's formatter covers (22):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one
