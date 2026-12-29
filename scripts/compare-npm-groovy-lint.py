@@ -331,13 +331,17 @@ def codenarc_rules():
     return {r.split('.')[-1] for r in j}
 
 
+def reports(p, kind):
+    """npm-groovy-lint's reports in out/PROJECT.kind.json, as file -> [(rule, line, message)]. One is counted once: it
+    follows links, so a file that a link in the project leads to is read twice."""
+    d = where(p) if kind == 'ngl' else os.path.normpath(f'{W}/run/src/{p[2]}')
+    return {os.path.relpath(f, d): list(dict.fromkeys((e['rule'], int(e['line']), e['msg'].strip()) for e in v['errors']))
+            for f, v in json.load(open(out(p, kind)))['files'].items()}
+
+
 def load(p):
     """The reports of both, as file -> [(rule, line, message)], and what each did with each file."""
-    d = where(p)
-    n = collections.defaultdict(list)
-    for f, v in json.load(open(out(p, 'ngl')))['files'].items():
-        for e in v['errors']:
-            n[os.path.relpath(f, d)].append((e['rule'], int(e['line']), e['msg'].strip()))
+    n = collections.defaultdict(list, reports(p, 'ngl'))
     g, state = collections.defaultdict(list), {}
     for kind in 'gf', 'gfx':
         s = open(out(p, kind)).read()
@@ -346,8 +350,7 @@ def load(p):
             state[k] = 'not picked' if kind == 'gfx' else 'read'
             if f['status'] in ('skipped', 'error'):
                 state[k] = f['skip_reason']
-            for e in f['diagnostics']:
-                g[k].append((e['rule'], e['line'], e['message']))
+            g[k] += dict.fromkeys((e['rule'], e['line'], e['message']) for e in f['diagnostics'])
     return n, g, state
 
 
@@ -513,10 +516,12 @@ def compare(ps):
             hit = pairs(a, b, 0)
             for (r, l, m), y in hit:
                 add(r, l, BUILD if skipped else 'same', why if skipped else '', m)
-            done = {(x[0], x[1], x[2]) for x, y in hit}
-            for x in [x for x in a if x in done]:
+            # one tool can have a message for each place in the line where the other has one for the line
+            line = {x[:2] for x, y in hit if not x[0].startswith('Duplicate')}
+            for x in [x for x in a if x[:2] in line]:
                 a.remove(x)
-                add(*x[:2], THEIRS, 'the same report twice', x[2])
+                add(*x[:2], BUILD if skipped else 'same', why if skipped else '', x[2])
+            b = [x for x in b if x[:2] not in line]
             for (r, l, m), y in pairs(a, b, 25):
                 add(r, l, LINE, 'the first line of what is meant, or of its annotations' if not r.startswith('Duplicate') else 'which of the equal literals is the duplicate', m, y[1])
             for r, l, m in a:
@@ -803,7 +808,7 @@ def fixed(ps):
                 a, b = (list(trees.values())[-1][x]['strings'] for x in (path, files[k][i][2]))
                 lost = collections.Counter(a) - collections.Counter(b)
                 made = collections.Counter(b) - collections.Counter(a)
-                if made and not list(trees.values())[-1][files[k][i][2]]['error']:
+                if made and not any(list(trees.values())[-1][x]['error'] for x in (path, files[k][i][2])):
                     n[k]['have a string that was not there'] += 1
                     strings[k][other_text(lost, made)] += 1
                     rows.append((k, '', 'another string', p, f, other_text(lost, made) + ': ' + repr((list(lost)[:3], list(made)[:3]))[:600]))
@@ -820,13 +825,11 @@ def fixed(ps):
     left, unread = {k: {} for k in ('ngl', *(f'after-{k}' for k in kinds))}, collections.Counter()
     for k in left:
         for p in ps:
-            for f, v in json.load(open(out(p, k)))['files'].items():
-                # the path is below repos/PROJECT before, and below run/src after
-                f = os.path.relpath(f, where(p) if k == 'ngl' else os.path.normpath(f'{W}/run/src/{p[2]}'))
+            for f, v in reports(p, k).items():
                 gone = (p[0], f) in lost_files['ngl1']
-                for e in v['errors']:
+                for rule, line, message in v:
                     unread[k] += gone
-                    x = left[k].setdefault(e['rule'], [0, 0])
+                    x = left[k].setdefault(rule, [0, 0])
                     x[0] += 1
                     x[1] += not gone
         print(k, sum(v[0] for v in left[k].values()), 'reports,', sum(v[0] for r, v in left[k].items() if r in FORMATTER), 'on layout,', unread[k], 'in the files that no longer parse')

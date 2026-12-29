@@ -20,7 +20,7 @@ Both read {{files}} files. npm-groovy-lint alone reads {{files only npm-groovy-l
 
 {{ours table}}
 
-Reports are matched by file, rule and line. A report within 25 lines counts as the same on another line.
+Reports are matched by file, rule and line. One with the same file, rule, line and message counts once, for both tools: npm-groovy-lint follows links, and one project has links to its own directories, whose files it reads twice. A report within 25 lines counts as the same on another line.
 
 ### Layout
 
@@ -120,7 +120,7 @@ A string over several lines, after another one with an escape code, {{changed va
 
 {{case values-in-string}}
 
-Text in strings over several lines, {{changed other spaces or line breaks}} files. Spaces at the end of a line, blank lines or the indent change. In a shell script this mostly doesn't matter, and in an expected value it can:
+Text in strings over several lines, {{changed other spaces or line breaks}} files. Spaces at the end of a line, blank lines or the indent change. In a shell script this mostly doesn't matter, and in an expected value it can. In one more file, `import` lines inside such a string were taken out.
 
 {{case text-in-string}}
 
