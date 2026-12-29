@@ -1122,6 +1122,22 @@ mod tests {
         );
     }
 
+    /// #399: a row of a table is a statement, also one that starts with a sign.
+    #[test]
+    fn a_line_that_starts_with_a_sign_is_not_a_continuation() {
+        for (src, want) in [
+            (
+                "a || b\n-5 || 0\n  +9 || 1\n3 || 1\n",
+                "a || b\n-5 || 0\n+9 || 1\n3 || 1\n",
+            ),
+            ("a = b\n    + c\n", "a = b\n+ c\n"),
+            ("a = 1\n    ++a\n", "a = 1\n++a\n"),
+            ("a = (b\n+ c)\n", "a = (b\n    + c)\n"),
+        ] {
+            assert_eq!(fmt(src), want);
+        }
+    }
+
     #[test]
     fn indent_after_labels_option() {
         let style = Style {
