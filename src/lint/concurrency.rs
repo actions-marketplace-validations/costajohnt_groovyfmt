@@ -7,7 +7,7 @@
 use super::ast::{annotations, has_modifier, params, unparen};
 use super::themes::{
     Cx, Field, OBJECT_FIELDS, arguments, block_statements, called, is_static, members, name_of,
-    named_types, type_name,
+    type_name,
 };
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -414,9 +414,9 @@ fn checked_again(cx: &Cx) -> bool {
     if matches!(f.kind(), "closure" | "lambda_expression") {
         return true;
     }
-    let locked = cx.locked()
-        || has_modifier(f, "synchronized")
-        || annotations(cx.src, f).contains(&"Synchronized");
+    let head = cx.head(f);
+    let locked =
+        cx.locked() || head.has("synchronized") || head.annotations.contains("Synchronized");
     !locked || cx.is_called(name_of(cx.src, f))
 }
 
@@ -587,11 +587,7 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let reads = matches!(params(n)[..], [p] if p
         .child_by_field_name("type")
         .is_some_and(|t| cx.is_jdk(&type_name(cx.src, t), "java.io", "ObjectInputStream")));
-    let serializable = cx.class().is_some_and(|c| {
-        named_types(cx.src, c, "super_interfaces")
-            .iter()
-            .any(|t| cx.is_jdk(t, "java.io", "Serializable"))
-    });
+    let serializable = cx.class().is_some_and(|c| cx.is_serializable(c));
     let block = n
         .child_by_field_name("body")
         .and_then(only_statement)

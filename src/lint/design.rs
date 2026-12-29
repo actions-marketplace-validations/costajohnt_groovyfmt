@@ -213,11 +213,10 @@ pub(super) fn compare_to(cx: &Cx, m: Node, v: &mut Vec<Violation>) {
         return;
     }
     // a parent the file names may be a Comparable itself, which CodeNarc doesn't allow for
-    let alone = ["superclass", "super_interfaces"]
-        .iter()
-        .all(|c| named_types(src, class, c).is_empty());
-    if alone
-        && !annotations(src, class).contains(&"Sortable")
+    let head = cx.head(class);
+    if !head.has("superclass")
+        && !head.has("super_interfaces")
+        && !head.annotations.contains("Sortable")
         && cx.first(class, "CompareToWithoutComparable")
     {
         v.push(at(
@@ -421,7 +420,7 @@ pub(super) fn method(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         ));
     }
     if super::is_empty_block(n.child_by_field_name("body"))
-        && !class.is_some_and(|c| has_modifier(c, "abstract"))
+        && !class.is_some_and(|c| cx.head(c).has("abstract"))
         && !annotations(cx.src, n)
             .iter()
             .any(|a| matches!(*a, "Override" | "Pointcut"))
@@ -532,7 +531,7 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     let in_method = cx
         .declaration()
-        .is_some_and(|m| m.kind() == "method_declaration" && !has_modifier(m, "static"));
+        .is_some_and(|m| m.kind() == "method_declaration" && !cx.head(m).has("static"));
     if in_method && cx.field(name).is_some_and(|f| f.is_static) {
         v.push(at(
             n,
