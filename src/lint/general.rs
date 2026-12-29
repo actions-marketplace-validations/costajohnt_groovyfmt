@@ -353,9 +353,9 @@ impl Used {
         if !self.may_be(word) {
             return;
         }
-        let package = self.packages.get(word);
-        if !package.is_some_and(|p| ends_full_name(src, n.start_byte(), p)) {
-            self.see(word);
+        if let Some(seen) = self.names.get_mut(word).filter(|seen| !**seen) {
+            let package = self.packages.get(word);
+            *seen = !package.is_some_and(|p| ends_full_name(src, n.start_byte(), p));
         }
     }
 
@@ -371,7 +371,7 @@ impl<'a> Extend<&'a str> for Used {
 }
 
 /// Where a `$` of `t`, a piece of a double-quoted string, starts nothing: Groovy wants a name or
-/// `{` after it. `more`: an interpolation comes after `t`.
+/// `{` after it.
 fn lone_dollar(t: &str) -> Option<usize> {
     let b = t.as_bytes();
     let mut i = 0;
@@ -396,11 +396,9 @@ fn lone_dollar(t: &str) -> Option<usize> {
 /// UnescapedDollar, once for each string. `nodes` and `about` as for `imports`.
 pub(super) fn unescaped_dollars(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Violation>) {
     let one = |after: &str| match after.as_bytes().first() {
-        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{') => false,
-        Some(_) => {
-            lone_dollar(&format!("${}", after.chars().take(2).collect::<String>())).is_some()
-        }
-        None => true,
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{' | 128..) => false,
+        Some(b'\\') => !after.starts_with("\\u"),
+        _ => true,
     };
     if !src.split('$').skip(1).any(one) {
         return;

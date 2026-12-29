@@ -20,7 +20,8 @@ use conditions::{
 };
 use equality::{equals_and_hash_code, method};
 use exceptions::{
-    dead_code, exception_not_thrown, finally, missing_new, returns_nothing, void_return,
+    dead_code, exception_not_thrown, finally, missing_new, returns_nothing, returns_value,
+    void_returns,
 };
 use numbers::{
     big_decimal, integer_get_integer, mod_one, random_cast, random_field, random_returned,
@@ -473,12 +474,13 @@ pub(super) const KINDS: &[&str] = &[
     "enum_constant",
 ];
 
-/// Ids of the fields read on every binary expression and call. By name, each lookup
+/// Ids of the fields read on every binary expression, call and method. By name, each lookup
 /// searches the grammar's list of field names.
 struct Fields {
     operator: u16,
     function: u16,
     field: u16,
+    return_type: u16,
 }
 
 fn fields(n: Node) -> &'static Fields {
@@ -490,6 +492,7 @@ fn fields(n: Node) -> &'static Fields {
             operator: id("operator"),
             function: id("function"),
             field: id("field"),
+            return_type: id("return_type"),
         }
     })
 }
@@ -509,14 +512,19 @@ pub(super) fn check<'a>(
     let mut concurrent = None;
     let around = std::cell::LazyCell::new(|| types_around(nodes));
     let pipeline = std::cell::LazyCell::new(|| super::jenkins::is_pipeline(path, tree));
-    // where the last of the methods ends that may not return a value
-    let mut void_end = 0;
+    // the methods around the node that may not return a value; `None` once looked through
+    let mut voids: Vec<(usize, Option<Node>)> = Vec::new();
     for &n in nodes {
         let kind = n.kind();
-        if n.start_byte() < void_end && kind == "return_statement" {
-            void_return(src, tree, n, &around, &pipeline, v);
-        } else if returns_nothing(src, n, kind) {
-            void_end = void_end.max(n.end_byte());
+        if kind == "return_statement" && !voids.is_empty() {
+            while voids.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
+            let method = voids.last_mut().map(|(_, m)| m);
+            if let Some(m) = method.and_then(|m| m.take_if(|_| returns_value(src, n))) {
+                void_returns(src, tree, m, &around, &pipeline, v);
+            }
+        } else if returns_nothing(src, n, kind, f.return_type) {
+            while voids.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
+            voids.push((n.end_byte(), Some(n)));
         }
         match kind {
             "return_statement" | "break_statement" | "continue_statement" => {
@@ -784,6 +792,24 @@ mod tests {
             "static void main(String[] a) { return 1 }\n",
         ] {
             assert_eq!(rules(src, rule), Vec::<usize>::new(), "{src}");
+        }
+    }
+
+    #[test]
+    fn void_methods_in_one_another() {
+        let class = "new Object() {\n void g() {\n return 2\n }\n def h() { return 3 }\n }";
+        let src = format!("void f() {{\n x.each {{ return 1 }}\n {class}\n return 4\n}}\n");
+        assert_eq!(rules(&src, "VoidMethodReturnsValue"), [5, 9]);
+        for (open, close, most) in [
+            ("void f() { return 1 }\n", "", 8_000),
+            ("void f() { x { return 1 } }\n", "", 8_000),
+            ("void f() { new A() { ", " }; return 1 }\n", 200),
+        ] {
+            let run = |n: usize| {
+                let src = format!("class B {{\n{}{}}}\n", open.repeat(n), close.repeat(n));
+                std::hint::black_box(super::super::lint(&src).unwrap());
+            };
+            crate::scaling::assert_scales_up_to(open, run, most / 32, most, 4, 8);
         }
     }
 

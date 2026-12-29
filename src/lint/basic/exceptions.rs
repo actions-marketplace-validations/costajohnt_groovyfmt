@@ -62,55 +62,53 @@ pub(super) fn dead_code(src: &str, tree: &Lazy, jump: Node, v: &mut Vec<Violatio
 }
 
 /// Whether `n` is code that Groovy compiles to a method without a value, as far as its kind and
-/// type say (`void_return` looks closer).
-pub(super) fn returns_nothing(src: &str, n: Node, kind: &str) -> bool {
+/// type say (`void_returns` looks closer).
+pub(super) fn returns_nothing(src: &str, n: Node, kind: &str, return_type: u16) -> bool {
     match kind {
         "method_declaration" => n
-            .child_by_field_name("return_type")
+            .child_by_field_id(return_type)
             .is_some_and(|t| text(t, src) == "void"),
         "constructor_declaration" | "static_initializer" => true,
         _ => false,
     }
 }
 
-/// VoidMethodReturnsValue: the value of the `return` at `n`, in a method, constructor or static
-/// initializer that has none. A `return` belongs to the closure, lambda or method right around it.
-pub(super) fn void_return(
+/// Whether the `return` at `n` has a value other than `null`.
+pub(super) fn returns_value(src: &str, n: Node) -> bool {
+    let mut c = n.walk();
+    let value = n.named_children(&mut c).find(|x| !is_comment(*x));
+    value.is_some_and(|x| text(unparen(x), src) != "null")
+}
+
+/// VoidMethodReturnsValue: each `return` with a value in `m`, a method, constructor or static
+/// initializer that has none (`returns_nothing`). One in a closure, a lambda or another class
+/// isn't the method's.
+pub(super) fn void_returns(
     src: &str,
     tree: &Lazy,
-    n: Node,
+    m: Node,
     around: &HashMap<usize, Node>,
     pipeline: &bool,
     v: &mut Vec<Violation>,
 ) {
-    let mut c = n.walk();
-    let Some(value) = n.named_children(&mut c).find(|x| !is_comment(*x)) else {
-        return;
-    };
-    if text(unparen(value), src) == "null" {
+    let mut found = Vec::new();
+    crate::preorder(m, |n| {
+        if n.kind() == "return_statement" && returns_value(src, n) {
+            found.push(n);
+        }
+        !matches!(n.kind(), "closure" | "lambda_expression" | "class_body")
+    });
+    if found.is_empty() {
         return;
     }
-    // code nested deeper is left alone, so that each `return` in it doesn't go through all of it
-    let Some(m) = tree.above(n).take(200).find(|a| {
-        matches!(
-            a.kind(),
-            "closure" | "lambda_expression" | "class_body" | "static_initializer"
-        ) || a.kind().ends_with("_declaration")
-    }) else {
-        return;
-    };
     let kind = m.kind();
     let name = m.child_by_field_name("name").map_or("", |x| text(x, src));
-    if !returns_nothing(src, m, kind)
-        || kind == "constructor_declaration" && is_method(src, m, around)
+    // a method without a type is a constructor to the grammar, and a script's `main` is no
+    // method before Groovy 5
+    if kind == "constructor_declaration" && is_method(src, m, around)
+        || name == "main" && tree.parent(m).is_some_and(|p| p.kind() == "source_file")
+        || *pipeline && !annotations(src, m).contains(&"NonCPS")
     {
-        return;
-    }
-    // a script's `main` is no method before Groovy 5
-    if name == "main" && tree.parent(m).is_some_and(|p| p.kind() == "source_file") {
-        return;
-    }
-    if !annotations(src, m).contains(&"NonCPS") && *pipeline {
         return;
     }
     let what = match kind {
@@ -118,11 +116,10 @@ pub(super) fn void_return(
         "constructor_declaration" => "A constructor".into(),
         _ => "A static initializer".into(),
     };
-    v.push(at(
-        n,
-        "VoidMethodReturnsValue",
-        format!("{what} returns a value, which Groovy doesn't compile"),
-    ));
+    v.extend(found.into_iter().map(|n| {
+        let message = format!("{what} returns a value, which Groovy doesn't compile");
+        at(n, "VoidMethodReturnsValue", message)
+    }));
 }
 
 /// ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock, AssertWithinFinallyBlock. A
