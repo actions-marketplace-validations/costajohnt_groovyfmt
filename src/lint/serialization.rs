@@ -1,10 +1,11 @@
 //! CodeNarc's `serialization` rules: the members Java serialization finds by name, which do
 //! nothing when they are declared any other way.
 
-use super::ast::{annotations, has_modifier, params};
-use super::themes::{Cx, members, name_of, named_types, type_name};
+use super::ast::{Head, has_modifier, params};
+use super::themes::{Cx, members, name_of, type_name};
 use super::unused::declarators;
 use super::{Rule, Violation, at, quoted};
+use std::cell::OnceCell;
 use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
@@ -47,12 +48,6 @@ pub(super) const RULES: &[Rule] = &[
     },
 ];
 
-fn serializable(cx: &Cx, class: Node) -> bool {
-    named_types(cx.src, class, "super_interfaces")
-        .iter()
-        .any(|t| cx.is_jdk(t, "java.io", "Serializable"))
-}
-
 /// SerializableClassMustDefineSerialVersionUID, on a class.
 pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let defined = || {
@@ -63,7 +58,7 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                     .any(|(name, _)| *name == "serialVersionUID")
         })
     };
-    if serializable(cx, n) && !defined() {
+    if cx.is_serializable(n) && !defined() {
         v.push(at(
             n.child_by_field_name("name").unwrap_or(n),
             "SerializableClassMustDefineSerialVersionUID",
@@ -78,15 +73,22 @@ pub(super) fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// and Groovy makes one without a modifier private, so unlike CodeNarc groovyfmt doesn't
 /// ask for `private`. Java reads an `int` or a `short` as well as a `long`, but not a `Long`.
 pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    // asked once for all the names of the declaration
+    let (head, of_type) = (OnceCell::new(), OnceCell::new());
+    let head = || head.get_or_init(|| Head::new(cx.src, n));
+    let of_type = || {
+        of_type.get_or_init(|| {
+            n.child_by_field_name("type")
+                .map_or_else(String::new, |t| type_name(cx.src, t))
+        })
+    };
     for (name, id) in declarators(cx.src, n) {
         if !name.to_ascii_lowercase().starts_with("serial") {
             continue;
         }
         let Some(class) = cx.class() else { return };
-        let has = |m| has_modifier(n, m);
-        let t = n
-            .child_by_field_name("type")
-            .map_or_else(String::new, |t| type_name(cx.src, t));
+        let has = |m| head().has(m);
+        let t = of_type();
         if class.kind() == "enum_declaration" {
             if matches!(name, "serialVersionUID" | "serialPersistentFields") {
                 v.push(ignored_in_enum(id, name));
@@ -94,11 +96,9 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         } else if name == "serialVersionUID" {
             // the fields of an interface are static and final; and a class without a parent
             // isn't Serializable
-            let parents = ["superclass", "super_interfaces"];
+            let of_class = cx.head(class);
             if class.kind() != "class_declaration"
-                || parents
-                    .iter()
-                    .all(|c| named_types(cx.src, class, c).is_empty())
+                || !(of_class.has("superclass") || of_class.has("super_interfaces"))
             {
                 continue;
             }
@@ -121,14 +121,14 @@ pub(super) fn field(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                     ),
                 ));
             }
-        } else if name.eq_ignore_ascii_case("serialPersistentFields") && serializable(cx, class) {
+        } else if name.eq_ignore_ascii_case("serialPersistentFields") && cx.is_serializable(class) {
             // Groovy makes the field private when nothing says otherwise, and Java looks at
             // the value, not at the type
             let right = name == "serialPersistentFields"
                 && has("static")
                 && has("final")
                 && !["public", "protected"].into_iter().any(has)
-                && !annotations(cx.src, n).contains(&"PackageScope")
+                && !head().annotations.contains("PackageScope")
                 && matches!(
                     t.as_str(),
                     "" | "def" | "Object" | "ObjectStreamField[]" | "java.io.ObjectStreamField[]"

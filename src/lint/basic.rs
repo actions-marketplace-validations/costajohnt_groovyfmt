@@ -1342,4 +1342,31 @@ mod tests {
             "Class `Y` is the only class in `X.groovy`. In such a case the file and the class should have the same name."
         );
     }
+
+    #[test]
+    fn classes_and_parameters_are_read_once() {
+        let run = |src: String| {
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        // EqualsOverloaded: the body of a class comes after its annotations, and a superclass
+        // is asked for each class that extends it
+        let equals = "boolean equals(A a) { true }\n";
+        let own = |n: usize| {
+            let marks = "@B\n".repeat(n);
+            run(format!("{marks}class A {{\n{}}}\n", equals.repeat(n)));
+        };
+        crate::scaling::assert_scales_up_to("equals of a class", own, 125, 2_000, 4, 8);
+        let above = |n: usize| {
+            let classes = format!("class B extends A {{ {equals} }}\n").repeat(n);
+            run(format!("{}class A {{ }}\n{classes}", "@B\n".repeat(n)));
+        };
+        crate::scaling::assert_scales_up_to("equals of a superclass", above, 125, 2_000, 4, 8);
+        // StringLeftShiftDiscarded: a parameter of the closure shadows a String around it
+        let shifts = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let all = "b << 'c'\n".repeat(n);
+            run(format!("x {{ {} ->\n{all}}}\n", names.join(", ")));
+        };
+        crate::scaling::assert_scales_up_to("parameters", shifts, 125, 2_000, 4, 8);
+    }
 }
