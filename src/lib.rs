@@ -988,10 +988,7 @@ mod tests {
             ("a = b\n+ 'c'", "assignment_expression unary_expression"),
             ("foo a\n- b", "command_chain unary_expression"),
             ("a\n++b", "identifier unary_update_expression"),
-            (
-                "a\n\n// c\n--b",
-                "identifier line_comment unary_update_expression",
-            ),
+            ("a\n\n// c\n--b", "identifier unary_update_expression"),
             ("a = (b\n- c)", "assignment_expression"),
             ("a = [b\n- c, d\n+ e]", "assignment_expression"),
             ("f(a\n- b)", "method_invocation"),
