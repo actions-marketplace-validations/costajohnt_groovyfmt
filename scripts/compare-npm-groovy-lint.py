@@ -358,6 +358,7 @@ EXTRA = [
     ('UnusedImport', '', THEIRS, "the import's name is only a part of another word"),
     ('AssignmentToStaticFieldFromInstanceMethod', '', THEIRS, "a script's static @Field is missed"),
     ('DuplicateNumberLiteral', '', OURS, 'numbers the configuration ignores as a JSON list ([0, 1]) are reported'),
+    ('UnusedVariable', r'=\s*\w+(\s*\{|\()', THEIRS, 'a variable whose only use is in its own value, where Groovy does not know it yet'),
     ('UnnecessarySetter', '', PURPOSE, 'a setter call in a closure is reported too'),
     ('Block(Starts|Ends)WithBlankLine', '', PURPOSE, 'a block whose header takes several lines is reported too'),
 ]
@@ -426,7 +427,7 @@ def missed(p, f, r, l, m, lines, st, broken):
             return PURPOSE, 'a variable that is only set counts as used'
         if not re.search(r'\b' + n + r'\b', after) and len(re.findall(r'\b' + n + r'\b', s)) == 1:
             return PURPOSE, 'the last statement of a closure or method, whose value is returned'
-        return OURS, 'an unused variable is missed for its name in a string, a key, a property or its own value'
+        return PURPOSE, 'an unused variable whose name is a word in a string, which can be code'
     if r == 'DuplicateImport' and '\n'.join(lines[:l - 1]).count('"""') % 2:
         return THEIRS, 'imports in a string'
     if r == 'DuplicateImport':
