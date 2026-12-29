@@ -54,7 +54,7 @@ Each file is governed by the nearest `.groovyfmt.toml` or `groovyfmt.toml` found
 
 ## npm-groovy-lint's configuration
 
-A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other config: groovyfmt reads that file, as if `--import-codenarc` had converted it. Its `rules`, severities, options and `extends` presets apply, the rulesets in `codenarcRulesets`, and the indentation. `LineLength` stays a lint rule: it doesn't make the formatter wrap lines.
+A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other config: groovyfmt reads that file, as if `--import-codenarc` had converted it. Its `rules`, severities (npm-groovy-lint's own where it names none), options and `extends` presets apply, the rulesets in `codenarcRulesets`, and the indentation. `LineLength` stays a lint rule: it doesn't make the formatter wrap lines.
 
 - A `.groovyfmt.toml` or `groovyfmt.toml` in the file's directory, or in any directory above it, always wins, even over a `.groovylintrc.json` that is nearer. An empty `.groovyfmt.toml` gives groovyfmt's defaults.
 - Without one, the nearest directory with a file that npm-groovy-lint would use counts. In one directory these names are tried in this order: `.groovylintrc.json`, `.groovylintrc.js`, `.groovylintrc.cjs`, `.groovylintrc.yml`, `.groovylintrc.yaml`, `.groovylintrc`, and `package.json` if it has a `groovylintConfig`.
@@ -68,6 +68,8 @@ A project with a `.groovylintrc.json` and no `.groovyfmt.toml` needs no other co
 
 - Only the JSON forms are read. A `.js` or `.cjs` file is code, which groovyfmt doesn't run. For one of those, or a YAML one, the defaults apply, and a warning on stderr names the file. With `--strict` it is an error. Convert it to `.groovylintrc.json`, or write a `.groovyfmt.toml`.
 - What groovyfmt can't do doesn't fail the run. After the results, `--lint` prints one line on stderr for each such file, with how many of its rules and settings aren't used: rules groovyfmt doesn't have or that need type information, and those on spaces, which only `normalize_spacing` covers. `groovyfmt --import-codenarc .groovylintrc.json` lists them all.
+- `--lint` also takes `*.nf` files, as npm-groovy-lint does. They are never formatted ([Nextflow](usage.md#nextflow)).
+- Indentation, TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline have no lint rule, as formatting covers them. Where the file turns one on, `--lint` says so in one line on stderr, once per run. Run `groovyfmt --check` next to `--lint` to have them in CI. It is stricter: it fails on any file that isn't formatted.
 - An `extends` that isn't one of npm-groovy-lint's presets, or a ruleset that can't be read, leaves out all of its rules. That line is then a warning, and with `--strict` an error.
 - A file that isn't valid JSON, or is over 1 MiB, is an error. A symlink must point inside the repository, and rulesets are read only from inside the file's directory ([limits](lint.md#limits)). Nothing is fetched.
 - It doesn't mark a project, as a `.groovyfmt.toml` does. `UnusedPrivateMethod`, `UnusedPrivateField` and the Spock rules look through the project's other files. That stays the directory with `.git` or a `.groovyfmt.toml`, the nearest one above the file. So a converted file can change the reports of these rules in a subdirectory of a repository, or outside git.

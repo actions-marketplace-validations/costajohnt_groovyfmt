@@ -7,6 +7,7 @@
 ### Added
 
 - npm-groovy-lint's configuration is read where there is no `.groovyfmt.toml`: `.groovylintrc.json`, or `groovylintConfig` in `package.json`, with its presets, rules, severities, options and rulesets, and the indentation. `--config` takes one too. One line on stderr says how much of it isn't used. The JavaScript and YAML forms aren't read; a warning says so, and `--strict` makes it an error. See [configuration](docs/configuration.md#npm-groovy-lints-configuration).
+- `--lint` takes `*.nf` files where npm-groovy-lint's configuration is in use, as that tool does. They are never formatted, and Nextflow's typed syntax isn't read yet.
 - 15 CodeNarc rules, all off by default: 11 on types and conventions (`NoDef`, `VariableTypeRequired`, `CompileStatic`, `NoWildcardImports` and others), 3 of them with a fix (`ClosureAsLastMethodParameter`, `ImplicitReturnStatement`, `MisorderedStaticImports`), and 4 on literals written more than once (`DuplicateStringLiteral` and others). They have CodeNarc's options.
 - 9 CodeNarc rules on braces, all off by default and all with a fix: `IfStatementBraces`, `ElseBlockBraces`, `ForStatementBraces` and `WhileStatementBraces` add missing braces; `BracesForClass`, `BracesForMethod`, `BracesForIfElse`, `BracesForForLoop` and `BracesForTryCatchFinally` move a brace to the line the options ask for.
 - 11 CodeNarc rules on layout, all off by default: `ClassStartsWithBlankLine`, `BlockEndsWithBlankLine`, `MissingBlankLineAfterImports`, `TrailingComma` and others. The options CodeNarc has for them work: `ClassStartsWithBlankLine = { blankLineRequired = false }`. `--fix` fixes all but `NoTabCharacter`, and never against the formatter: after either has run, the other changes nothing back.
@@ -18,25 +19,43 @@
 - These 16 rules can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
 - 15 more CodeNarc rules, on words and statements that can go: `UnnecessaryReturnKeyword`, `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryConstructor` and others. All are off by default. `--fix` fixes 12 of them, where the code does the same afterwards on Groovy 2.4 to 5.
 - 22 more CodeNarc rules, on calls, casts and literals with a shorter form: `UnnecessaryGetter`, `UnnecessarySetter`, `UnnecessaryDotClass`, `UnnecessaryCast`, `UnnecessaryToString`, `UnnecessaryIntegerInstantiation` and its siblings, and others. All are off by default. `--fix` fixes 16 of them, only where the types in the file show that the short form means the same.
+- npm-groovy-lint's comments suppress reports, and hold back `--fix`: `groovylint-disable`, `groovylint-enable`, `groovylint-disable-line` and `groovylint-disable-next-line`, with rule names or without.
+- 9 more CodeNarc rules, on code that can be written more simply: `CouldBeElvis`, `TernaryCouldBeElvis`, `InvertedIfElse`, `ConfusingTernary` and others. All are off by default. `--fix` fixes 8 of them where the result is the same on Groovy 2.4 to 5.
+- 22 more CodeNarc rules, on what Groovy has its own syntax for: `ExplicitCallToEqualsMethod`, `ExplicitCallToPlusMethod` and 13 others on methods behind an operator, and `ExplicitArrayListInstantiation` and 6 others on collections. All are off by default. `--fix` fixes 14 of them where the operator or literal does the same.
+- 8 more CodeNarc rules, on what a project may not want in its code: `Println`, `SystemOutPrint`, `SystemErrPrint`, `Instanceof`, `StatelessClass`, `CloseWithoutCloseable`, `JUnitTestMethodWithoutAssert` and `JUnitPublicNonTestMethod`. All are off by default.
+- An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
+- 13 more CodeNarc rules, on how classes, closures and conditions are set out: `NoDouble`, `JavaIoPackageAccess`, `JUnitPublicProperty`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`, `FactoryMethodName`, `ImplementationAsType`, `NestedForLoop`, `GetterMethodCouldBeProperty`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `ImplicitClosureParameter` and `CouldBeSwitchStatement`. All are off by default, and none has a fix.
 
 ### Changed
 
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
+- `--fix` takes the `toString()` off a string with `$` that is the value of a String variable or field: `String s = "a$b".toString()` (UnnecessaryToString).
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- ComparisonWithSelf reports `x.equals(x)` and `x.compareTo(x)`.
+- DuplicateImport reports an import that an annotated one already has: `import a.*` after `@Grab(...) import a.*`.
+- UnnecessaryObjectReferences counts the statement after a label (`when: a.b()`), and starts counting there.
+- UnusedVariable reports a variable whose name is only in its own value: `def x = env.x`. Until now that counted as a use.
+- UnusedVariable doesn't take the name of a property, a method of something else or a key for the variable: `a.x`, `a.x()`, `[x: 1]`, `f(x: 1)`.
+- A rule that a `.groovylintrc.json` turns on without a severity has the severity npm-groovy-lint shows for it, so `UnusedImport` is an info there. It was a warning. The exit status changes only with a `--fail-on` or `fail_on` above `info`.
 
 ### Fixed
 
+- A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
+  A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
+- A line that starts with `+` or `-` now stands on its own, as in Groovy, so formatting moves it left: a row `-5 || 0` of a Spock table lines up with the others, and so does `++x`. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before ([#399](https://github.com/costajohnt/groovyfmt/issues/399)).
 - A command call whose argument starts with a name reads as one statement: `println x`, `delete fileTree(dir) { ... }`, `foo a + b`. It read as two, or with a closure as a method `fileTree` whose type is `delete`. `String x` with no value is a declaration, `f { }.g()` calls `g` on what `f` returns, and a `/* */` at the start of a line no longer joins its statement to the one before. In 24,072 files of seven open source projects, 1,898 read differently.
   - Lint rules see these as they are. UnusedVariable also reports an unused `String x`, and UnnecessarySetter `setB c`. UnusedMethodParameter, MethodSize and ImplicitReturnStatement no longer take a call for a method, and GradleRemovedApi no longer reports a bare read of a report's `destination`.
   - `--fix` now also turns `f({ x }).g()` into `f { x }.g()` (ClosureAsLastMethodParameter) and takes the `def` out of `def String x` with no value (UnnecessaryDefInVariableDeclaration).
   - With `max_line_length`, a long line that starts with such a call or with `f { }` can break: `resultOf { a } == 'x'` after the `==`. No file's formatting changes without that option.
 - `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
-- `--fix` keeps the fixes of its 64 passes in a file that needs more. It threw them away.
+- `--fix` makes at most 16 passes over a file, one for each level of fixes nested in one another, and keeps what they fixed in a file that needs more. It made 64, and threw them away. No file of the 24,000 in the test corpus needs more than 4.
+- `--fix` no longer drops a fix because another report in the file gets one by it.
 - `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 - `DeadCode` took time that grew with the square of the nesting: each jump in nested blocks now costs the same however deep it is.
+- Linting a long `else if` chain, or comparisons in deeply nested blocks, takes linear time.
 
 ## 0.33.0 (2026-12-28)
 

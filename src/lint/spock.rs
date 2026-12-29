@@ -627,8 +627,7 @@ impl Table {
         let row = s
             .named_child(0)
             .filter(|e| s.kind() == "expression_statement" && is_or(*e, src));
-        // anything else ends the table; so does a row the grammar may have joined across
-        // lines (a line starting with `(` or `-` can read as a continuation)
+        // anything else ends the table; so does a row over several lines
         let Some(e) = row.filter(|_| s.start_position().row == s.end_position().row) else {
             self.cells = None;
             return;

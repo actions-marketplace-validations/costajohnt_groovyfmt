@@ -250,29 +250,69 @@ UnnecessarySafeNavigationOperator = true
 UnnecessarySetter = true
 UnnecessaryStringInstantiation = true
 UnnecessaryToString = true
+AddEmptyString = true
+ConfusingTernary = true
+ConsecutiveLiteralAppends = true
+ConsecutiveStringConcatenation = true
+CouldBeElvis = true
+IfStatementCouldBeTernary = true
+InvertedCondition = true
+InvertedIfElse = false
+TernaryCouldBeElvis = true
+ExplicitArrayListInstantiation = true
+ExplicitCallToAndMethod = true
+ExplicitCallToCompareToMethod = true
+ExplicitCallToDivMethod = false
+ExplicitCallToEqualsMethod = true
+ExplicitCallToGetAtMethod = true
+ExplicitCallToLeftShiftMethod = true
+ExplicitCallToMinusMethod = true
+ExplicitCallToModMethod = false
+ExplicitCallToMultiplyMethod = true
+ExplicitCallToOrMethod = true
+ExplicitCallToPlusMethod = true
+ExplicitCallToPowerMethod = true
+ExplicitCallToPutAtMethod = true
+ExplicitCallToRightShiftMethod = true
+ExplicitCallToXorMethod = true
+ExplicitHashMapInstantiation = true
+ExplicitHashSetInstantiation = false
+ExplicitLinkedHashMapInstantiation = true
+ExplicitLinkedListInstantiation = false
+ExplicitStackInstantiation = true
+ExplicitTreeSetInstantiation = true
+CloseWithoutCloseable = false
+Instanceof = false
+JUnitPublicNonTestMethod = false
+JUnitTestMethodWithoutAssert = false
+Println = false
+StatelessClass = true
+SystemErrPrint = false
+SystemOutPrint = false
+CouldBeSwitchStatement = true
+FactoryMethodName = false
+GetterMethodCouldBeProperty = false
+ImplementationAsType = false
+ImplicitClosureParameter = false
+JUnitPublicProperty = false
+JavaIoPackageAccess = false
+NestedForLoop = false
+NoDouble = true
+ParameterReassignment = true
+PrivateFieldCouldBeFinal = false
+StaticFieldsBeforeInstanceFields = true
+StaticMethodsBeforeInstanceMethods = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (56):
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ConfusingTernary,
-#   ConsecutiveLiteralAppends, ConsecutiveStringConcatenation, CouldBeElvis,
-#   CouldBeSwitchStatement, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
-#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
-#   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
-#   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
-#   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, IfStatementCouldBeTernary, InvertedCondition,
-#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
-#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
-#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
-#   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
-#   JavadocMissingParamDescription, JavadocMissingThrowsDescription, NoDouble, NoFloat,
-#   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
+# Enabled in the source, no groovyfmt equivalent yet (24):
+#   AssignCollectionSort, AssignCollectionUnique, JavadocConsecutiveEmptyLines,
+#   JavadocEmptyAuthorTag, JavadocEmptyExceptionTag, JavadocEmptyFirstLine,
+#   JavadocEmptyLastLine, JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag,
+#   JavadocEmptySinceTag, JavadocEmptyThrowsTag, JavadocEmptyVersionTag,
+#   JavadocMissingExceptionDescription, JavadocMissingParamDescription,
+#   JavadocMissingThrowsDescription, NoFloat, NoJavaUtilDate, OneTopLevelClass,
 #   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
-#   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
-#   StaticMethodsBeforeInstanceMethods, TernaryCouldBeElvis, UseCollectMany,
-#   UseCollectNested
+#   SpaceBeforeCommentDelimiter, UseCollectMany, UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

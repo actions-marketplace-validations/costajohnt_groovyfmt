@@ -6,9 +6,9 @@
 use super::ast::{Lazy, annotations, has_modifier, is_comment, operator};
 use super::options::Options;
 use super::{
-    Rule, Violation, braces, calls, concurrency, conventions, design, duplicates, exceptions,
-    generic, import_has, import_name, junit, layout, logging, naming, security, serialization,
-    shorter, sizes, unnecessary,
+    Rule, Violation, avoided, braces, calls, concurrency, conventions, design, duplicates,
+    exceptions, explicit, generic, import_has, import_name, junit, layout, logging, naming,
+    security, serialization, shorter, simplify, sizes, style, unnecessary,
 };
 use crate::text;
 use std::cell::{OnceCell, RefCell};
@@ -35,6 +35,10 @@ pub(super) const PARTS: &[&[Rule]] = &[
     conventions::RULES,
     duplicates::RULES,
     shorter::RULES,
+    simplify::RULES,
+    explicit::RULES,
+    avoided::RULES,
+    style::RULES,
 ];
 
 /// Whether `rule` is one of `PARTS`, for the tests that list all that other rules report.
@@ -187,6 +191,11 @@ pub(super) const GENERIC: On = On::theme(generic::RULES);
 const DECLARATIONS: On = On::of(&["ConfusingMultipleReturns"]);
 const UNNECESSARY: On = On::theme(unnecessary::RULES);
 const SHORTER: On = On::theme(shorter::RULES);
+const SIMPLIFY: On = On::theme(simplify::RULES);
+const EXPLICIT: On = On::theme(explicit::RULES);
+const AVOIDED: On = On::theme(avoided::RULES);
+/// The rules of `style`, which have a pass of their own.
+const STYLE: On = On::theme(style::RULES);
 const IMPORTS: On = On::of(&["ImportFromSunPackages"]);
 const OBSOLETE: On = On::of(&["HashtableIsObsolete", "VectorIsObsolete"]);
 /// The rules of `layout`, which have a pass of their own, and those of them that look at more
@@ -211,6 +220,9 @@ const NEED_MORE: On = RETURNS
     .and(DECLARATIONS)
     .and(UNNECESSARY)
     .and(SHORTER)
+    .and(SIMPLIFY)
+    .and(EXPLICIT)
+    .and(AVOIDED)
     .and(On::of(&[
         "MultipleUnaryOperators",
         "GStringAsMapKey",
@@ -234,6 +246,8 @@ pub(super) fn is_test_file(path: &Path) -> bool {
 /// doesn't run there, and those whose code is right in a test.
 #[cfg(test)]
 pub(super) const NOT_IN_TESTS: &[&str] = &[
+    "Instanceof",
+    "JavaIoPackageAccess",
     "FileCreateTempFile",
     "InsecureRandom",
     "UnusedObject",
@@ -276,6 +290,7 @@ pub(super) const KINDS: &[&str] = &[
 
 /// Those it looks at only for rules that are off by default (`On::needs_more`).
 pub(super) const MORE_KINDS: &[&str] = &[
+    "instanceof_expression",
     "annotation",
     "return_statement",
     "binary_expression",
@@ -415,6 +430,7 @@ struct File<'t> {
     /// The variables of a script's own code, that of its closures included.
     script_names: OnceCell<HashSet<&'t str>>,
     shorter: shorter::Facts<'t>,
+    avoided: avoided::Facts,
 }
 
 /// A field, with what the rules ask of it: worked out once, as one declaration can be of
@@ -649,6 +665,11 @@ impl<'t> Cx<'t, '_> {
         &self.file.shorter
     }
 
+    /// What the rules of `avoided` know about the file.
+    pub fn avoided(&self) -> &avoided::Facts {
+        &self.file.avoided
+    }
+
     /// Every node of the kinds the walk looks at, in order.
     pub fn all(&self) -> impl Iterator<Item = Node<'t>> + '_ {
         self.nodes.iter().copied()
@@ -717,6 +738,21 @@ impl<'t> Cx<'t, '_> {
             names
         });
         names.contains(name)
+    }
+
+    /// Whether `name` is a variable or parameter where the node is: of a method or closure
+    /// around it, or of the script's own code.
+    pub fn is_local(&self, name: &str) -> bool {
+        for scope in self.around.iter().rev().map(|s| s.node) {
+            let kind = scope.kind();
+            if is_function(kind) && self.declares(scope, name) {
+                return true;
+            }
+            if is_type(kind) || kind.ends_with("_declaration") {
+                return false;
+            }
+        }
+        self.classes().next().is_none() && self.sees_declaration(name)
     }
 
     /// The node around `n`. Asking builds an index of the whole tree, once per file.
@@ -1197,6 +1233,8 @@ pub(super) fn check<'t>(
     v: &mut Vec<Violation>,
 ) {
     let (unnecessary, shorter) = (on.any(UNNECESSARY), on.any(SHORTER));
+    let (simplify, explicit) = (on.any(SIMPLIFY), on.any(EXPLICIT));
+    let avoid = on.any(AVOIDED);
     let file = File::default();
     let mut around: Vec<Scope> = Vec::new();
     // the methods and closures that return something, each with its `return`s, and which of
@@ -1235,6 +1273,15 @@ pub(super) fn check<'t>(
         }
         if shorter {
             shorter::node(&cx, kind, n, v);
+        }
+        if simplify {
+            simplify::node(&cx, kind, n, v);
+        }
+        if explicit {
+            explicit::node(&cx, kind, n, v);
+        }
+        if avoid {
+            avoided::node(&cx, kind, n, v);
         }
         match kind {
             "method_invocation" | "command_chain" => {
@@ -1396,6 +1443,9 @@ pub(super) fn check<'t>(
     for (f, returned) in &functions {
         design::returns(&cx, *f, returned, v);
     }
+    if on.any(STYLE) {
+        style::file(&cx, v);
+    }
     if on.any(OBSOLETE) {
         calls::obsolete(&cx, leaves, v);
     }
@@ -1479,26 +1529,40 @@ pub(super) mod tests {
             .iter()
             .flat_map(|r| [r.bad, r.good])
             .collect();
-        let found = |src: &str, on: On, rule: &str| -> Vec<(usize, usize, String)> {
-            let with = options::with_example(rule);
+        let run = |src: &str, on: On, rule: &str| -> Vec<Violation> {
+            let with = if rule.is_empty() {
+                Options::default()
+            } else {
+                options::with_example(rule)
+            };
             let mut cx = crate::lint::Context::new(|_| None).with_options(&with);
             cx.themes = on;
-            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|v| v.rule == rule)
-                .map(|v| (v.line, v.col, v.message))
-                .collect()
+            crate::lint::lint_with(Path::new("Example.groovy"), src, &cx).unwrap_or_default()
         };
+        let of = |vs: &[Violation], rule: &str| -> Vec<(usize, usize, String)> {
+            let vs = vs.iter().filter(|v| v.rule == rule);
+            vs.map(|v| (v.line, v.col, v.message.clone())).collect()
+        };
+        let among_all: Vec<_> = sources.iter().map(|src| run(src, On::ALL, "")).collect();
         for rule in PARTS.iter().copied().flatten() {
             let alone = On::new(|r| r.name == rule.name);
-            for src in &sources {
-                assert_eq!(
-                    found(src, alone, rule.name),
-                    found(src, On::ALL, rule.name),
-                    "{} in {src}",
-                    rule.name
-                );
+            // the code that it reports, and its own example, which may need an option
+            for (src, all) in sources.iter().zip(&among_all) {
+                let own = *src == rule.bad;
+                let all = if own {
+                    of(&run(src, On::ALL, rule.name), rule.name)
+                } else {
+                    of(all, rule.name)
+                };
+                if own || !all.is_empty() {
+                    let with = if own { rule.name } else { "" };
+                    assert_eq!(
+                        of(&run(src, alone, with), rule.name),
+                        all,
+                        "{} in {src}",
+                        rule.name
+                    );
+                }
             }
         }
     }

@@ -250,44 +250,80 @@ UnnecessarySafeNavigationOperator = true
 UnnecessarySetter = false
 UnnecessaryStringInstantiation = true
 UnnecessaryToString = true
+AddEmptyString = true
+ConfusingTernary = true
+ConsecutiveLiteralAppends = true
+ConsecutiveStringConcatenation = true
+CouldBeElvis = true
+IfStatementCouldBeTernary = true
+InvertedCondition = true
+InvertedIfElse = true
+TernaryCouldBeElvis = true
+ExplicitArrayListInstantiation = true
+ExplicitCallToAndMethod = true
+ExplicitCallToCompareToMethod = true
+ExplicitCallToDivMethod = true
+ExplicitCallToEqualsMethod = true
+ExplicitCallToGetAtMethod = true
+ExplicitCallToLeftShiftMethod = true
+ExplicitCallToMinusMethod = true
+ExplicitCallToModMethod = true
+ExplicitCallToMultiplyMethod = true
+ExplicitCallToOrMethod = true
+ExplicitCallToPlusMethod = true
+ExplicitCallToPowerMethod = true
+ExplicitCallToPutAtMethod = true
+ExplicitCallToRightShiftMethod = true
+ExplicitCallToXorMethod = true
+ExplicitHashMapInstantiation = true
+ExplicitHashSetInstantiation = true
+ExplicitLinkedHashMapInstantiation = true
+ExplicitLinkedListInstantiation = true
+ExplicitStackInstantiation = true
+ExplicitTreeSetInstantiation = true
+CloseWithoutCloseable = true
+Instanceof = false
+JUnitPublicNonTestMethod = true
+JUnitTestMethodWithoutAssert = true
+Println = true
+StatelessClass = true
+SystemErrPrint = true
+SystemOutPrint = true
+CouldBeSwitchStatement = true
+FactoryMethodName = false
+GetterMethodCouldBeProperty = true
+ImplementationAsType = true
+ImplicitClosureParameter = false
+JUnitPublicProperty = true
+JavaIoPackageAccess = false
+NestedForLoop = true
+NoDouble = true
+ParameterReassignment = false
+PrivateFieldCouldBeFinal = true
+StaticFieldsBeforeInstanceFields = true
+StaticMethodsBeforeInstanceMethods = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (111):
+# Enabled in the source, no groovyfmt equivalent yet (64):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AddEmptyString, AssignCollectionSort, AssignCollectionUnique, ChainedTest,
-#   CloseWithoutCloseable, ConfusingTernary, ConsecutiveLiteralAppends,
-#   ConsecutiveStringConcatenation, ConstantsOnlyInterface, CouldBeElvis,
-#   CouldBeSwitchStatement, CoupledTestCase, DirectConnectionManagement,
-#   EmptyMethodInAbstractClass, ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToDivMethod, ExplicitCallToEqualsMethod,
-#   ExplicitCallToGetAtMethod, ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToModMethod, ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod,
-#   ExplicitCallToPlusMethod, ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod,
-#   ExplicitCallToRightShiftMethod, ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
-#   ExplicitHashSetInstantiation, ExplicitLinkedHashMapInstantiation,
-#   ExplicitLinkedListInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, FinalClassWithProtectedMember,
-#   GetterMethodCouldBeProperty, GrailsDomainHasEquals, GrailsDomainHasToString,
+#   AssignCollectionSort, AssignCollectionUnique, ChainedTest, ConstantsOnlyInterface,
+#   CoupledTestCase, DirectConnectionManagement, EmptyMethodInAbstractClass,
+#   FinalClassWithProtectedMember, GrailsDomainHasEquals, GrailsDomainHasToString,
 #   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
 #   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
 #   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
-#   IfStatementCouldBeTernary, ImplementationAsType, InvertedCondition, InvertedIfElse,
 #   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitPublicNonTestMethod, JUnitPublicProperty, JUnitSetUpCallsSuper,
-#   JUnitStyleAssertions, JUnitTearDownCallsSuper, JUnitTestMethodWithoutAssert,
+#   JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
 #   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
 #   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
 #   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
 #   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription,
-#   JdbcConnectionReference, JdbcStatementReference, NestedForLoop, NoDouble, NoFloat,
-#   NoJavaUtilDate, NonFinalSubclassOfSensitiveInterface, Println,
-#   PrivateFieldCouldBeFinal, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
-#   SpockIgnoreRestUsed, StatelessClass, StatelessSingleton,
-#   StaticFieldsBeforeInstanceFields, StaticMethodsBeforeInstanceMethods,
-#   SwallowThreadDeath, SystemErrPrint, SystemOutPrint, SystemRunFinalizersOnExit,
-#   TernaryCouldBeElvis, UseAssertEqualsInsteadOfAssertTrue,
+#   JdbcConnectionReference, JdbcStatementReference, NoFloat, NoJavaUtilDate,
+#   NonFinalSubclassOfSensitiveInterface, PublicInstanceField,
+#   PublicMethodsBeforeNonPublicMethods, SpockIgnoreRestUsed, StatelessSingleton,
+#   SwallowThreadDeath, SystemRunFinalizersOnExit, UseAssertEqualsInsteadOfAssertTrue,
 #   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
 #   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
 #   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,

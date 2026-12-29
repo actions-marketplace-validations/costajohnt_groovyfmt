@@ -587,8 +587,12 @@ pub(super) fn check<'a>(src: &str, tree: &Lazy<'a>, nodes: &[Node<'a>], v: &mut 
                     "equals" => {
                         constant_equals(src, n, v);
                         case_converted(src, n, v);
+                        super::general::equals_self(src, tree, n, v);
                     }
-                    "compareTo" => constant_equals(src, n, v),
+                    "compareTo" => {
+                        constant_equals(src, n, v);
+                        super::general::equals_self(src, tree, n, v);
+                    }
                     "split" | "replaceAll" | "replaceFirst" => regex_pattern(src, n, v),
                     "format" => string_format(src, n, v),
                     "each" | "eachWithIndex" | "forEach" => {
@@ -758,6 +762,33 @@ mod tests {
         assert_eq!(
             rules(src, "UnintendedRegexPattern"),
             vec![1, 2, 3, 4, 13, 18, 19]
+        );
+    }
+
+    #[test]
+    fn comparison_with_self_by_a_call() {
+        let src = "a = x.equals(x)\nb = x.compareTo(x)\nc = x.equals(y)\nd = f().equals(f())\ne = x.y.equals(x.y)\ng = x.is(x)\nh = x.equals(x, x)\ni = Book.where { x.equals(x) }\nj = equals(x)\n";
+        let of = |src: &str| crate::lint::themes::tests::lines(src, "ComparisonWithSelf");
+        assert_eq!(of(src), vec![1, 2]);
+    }
+
+    /// `@Grab(...) import a.B` and a later `import a.B` are the same import.
+    #[test]
+    fn an_annotated_import_twice() {
+        let of = |src: &str| crate::lint::themes::tests::lines(src, "DuplicateImport");
+        assert_eq!(
+            of("@Grab('a:b:1') import a.*\nimport static a.B.*\nimport a.*\nimport a.*\n"),
+            vec![3, 4]
+        );
+        assert_eq!(
+            of("import a.*\n@Grab('a:b:1') import a.*\n@Grab('c:d:1') import a.*\n"),
+            vec![] as Vec<usize>
+        );
+        assert_eq!(
+            of(
+                "@Grab('a:b:1') import a.*\n@Grab( 'a:b:1' ) import b.*\n@Grab('a:b:1') import a.*\n"
+            ),
+            vec![3]
         );
     }
 

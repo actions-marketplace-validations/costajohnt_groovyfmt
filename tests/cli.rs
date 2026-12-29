@@ -4383,6 +4383,108 @@ const NPM: &str = r#"{ // as npm-groovy-lint has it
   }
 }"#;
 
+/// npm-groovy-lint lints `*.nf`, so `--lint` does where its configuration is in use.
+#[test]
+fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
+    let d = Dir::new("npm-nf");
+    let src = "def x = 1;\n";
+    for f in ["main.nf", "sub/a.nf", "own/b.nf", "A.groovy"] {
+        d.write(f, src);
+    }
+    let npm = "{\"rules\": {\"UnnecessarySemicolon\": \"error\"}}";
+    d.write(".groovylintrc.json", npm);
+    d.write(
+        "own/.groovyfmt.toml",
+        "[lint]\nUnnecessarySemicolon = true\n",
+    );
+    let found = |args: &[&str]| {
+        let out = stdout(&run(&d.0, args, None));
+        let files = out.lines().filter_map(|l| l.split(':').next());
+        files.map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(found(&["--lint"]), ["A.groovy", "main.nf", "sub/a.nf"]);
+    // named, it is linted too; under another configuration it is no Groovy file, as before
+    assert_eq!(found(&["--lint", "main.nf"]), ["main.nf"]);
+    assert_eq!(found(&["--lint", "own/b.nf"]), [""; 0]);
+    assert_eq!(
+        found(&["--lint", "--config", "own/.groovyfmt.toml"]),
+        ["A.groovy"]
+    );
+    // never formatted
+    assert_eq!(found(&["--check"]), [""; 0]);
+    d.write("main.nf", "f( 1 )\n  g()\n");
+    let o = run(&d.0, &["."], None);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(d.read("main.nf"), "f( 1 )\n  g()\n");
+    // converted, they are no longer linted, and the result says so
+    let convert = |args: &[&str]| stdout(&run(&d.0, args, None));
+    let out = convert(&["--import-codenarc", ".groovylintrc.json"]);
+    assert!(
+        out.contains("# There are Nextflow files (*.nf) here."),
+        "{out}"
+    );
+    d.write(
+        "rules.xml",
+        "<ruleset><rule class='org.codenarc.rule.basic.DeadCodeRule'/></ruleset>",
+    );
+    d.write("other/.groovylintrc.json", npm);
+    for f in ["rules.xml", "other/.groovylintrc.json"] {
+        assert!(
+            !convert(&["--import-codenarc", f]).contains("Nextflow"),
+            "{f}"
+        );
+    }
+    // Nextflow's typed syntax isn't Groovy
+    d.write(
+        "main.nf",
+        "process p {\n  input:\n  names: List<String> = ['a']\n}\n",
+    );
+    let o = run(&d.0, &["--lint", "--output-format", "json"], None);
+    assert!(stdout(&o).contains("ParseError"), "{}", stdout(&o));
+}
+
+/// `--lint` says once that it leaves the rules on layout to the formatter.
+#[test]
+fn lint_names_the_layout_rules_it_leaves_out() {
+    let d = Dir::new("npm-layout");
+    let line = "groovyfmt: .groovylintrc.json turns on Indentation and TrailingWhitespace. --lint doesn't report layout; `groovyfmt --check` fails on files that aren't formatted\n";
+    let rules = |r: &str| format!("{{\"rules\": {{{r}}}}}");
+    let both = rules("\"Indentation\": \"warning\", \"formatting.TrailingWhitespace\": \"info\"");
+    d.write(".groovylintrc.json", &both);
+    d.write("sub/.groovylintrc.json", &both);
+    d.write("A.groovy", "f()\n");
+    d.write("sub/B.groovy", "f()\n");
+    let o = run(&d.0, &["--lint"], None);
+    assert_eq!(stdout(&o), "");
+    assert_eq!(stderr(&o), format!("0 violations in 2 files\n{line}"));
+    assert_eq!(o.status.code(), Some(0));
+    let o = run(&d.0, &["--lint", "--output-format", "json"], None);
+    assert!(!stdout(&o).contains("layout") && stderr(&o).ends_with(line));
+    // not where the formatter runs, for a buffer, or in the list of rules
+    for (args, input) in [
+        (&["--check"][..], None),
+        (&["--lint", "--stdin"], Some("f()\n")),
+        (&["--rules"], None),
+    ] {
+        let o = run(&d.0, args, input);
+        assert!(!stderr(&o).contains("layout"), "{args:?}: {}", stderr(&o));
+    }
+    // one that is off, or takes a setting, isn't named
+    d.write(
+        ".groovylintrc.json",
+        &rules(
+            "\"Indentation\": \"off\", \"SpaceAfterComma\": \"info\", \"UnusedImport\": \"info\"",
+        ),
+    );
+    let o = run(&d.0, &["--lint", "A.groovy"], None);
+    assert!(!stderr(&o).contains("layout"), "{}", stderr(&o));
+    // nor with a config of groovyfmt's own
+    d.write(".groovylintrc.json", &both);
+    d.write(".groovyfmt.toml", "");
+    let o = run(&d.0, &["--lint", "."], None);
+    assert!(!stderr(&o).contains("layout"), "{}", stderr(&o));
+}
+
 #[test]
 fn npm_groovy_lints_configuration_is_read() {
     let d = Dir::new("npm-config");

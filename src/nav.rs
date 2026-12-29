@@ -1045,14 +1045,13 @@ mod tests {
 
     #[test]
     fn many_uses_take_linear_time() {
-        let mut src = "def dep = 1\nfoo { dep -> dep() }\n".repeat(20_000);
-        src.push_str("dep()\n");
-        let t = std::time::Instant::now();
-        assert_eq!(
-            target(Path::new("a.groovy"), &src, src.len() - 5, |_| false),
-            None
-        );
-        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+        let run = |n: usize| {
+            let mut src = "def dep = 1\nfoo { dep -> dep() }\n".repeat(n);
+            src.push_str("dep()\n");
+            let at = src.len() - 5;
+            assert_eq!(target(Path::new("a.groovy"), &src, at, |_| false), None);
+        };
+        crate::scaling::assert_scales_up_to("uses", run, 2_000, 32_000, 4, 8);
     }
 
     /// Definition, references and hover on `src(n)`, whose last `roll` is the name asked about.

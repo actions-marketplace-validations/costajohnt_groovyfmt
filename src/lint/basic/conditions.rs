@@ -44,15 +44,20 @@ pub(super) fn constant_ternary(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// A value made only of constants: literals, `Boolean.TRUE`, and list and map literals of them.
 pub(super) fn constant_value(src: &str, n: Node) -> bool {
     let mut ok = true;
+    // the key of the entry the walk is in: `Node::parent` starts from the root of the file, so
+    // asking each name for it takes long in deeply nested code
+    let mut key = None;
     crate::preorder(unparen(n), |x| {
         ok &= match x.kind() {
-            "list_literal" | "map_literal" | "map_entry" | "parenthesized_expression" => true,
+            "map_entry" => {
+                key = x.child_by_field_name("key");
+                true
+            }
+            "list_literal" | "map_literal" | "parenthesized_expression" => true,
             "number_literal" | "boolean_literal" | "null_literal" => true,
             "string_literal" => !has_interpolation(x),
             // a map key `a:` is a string
-            "identifier" => x.parent().is_some_and(|p| {
-                p.kind() == "map_entry" && p.child_by_field_name("key") == Some(x)
-            }),
+            "identifier" => key == Some(x),
             "field_access" => matches!(text(x, src), "Boolean.TRUE" | "Boolean.FALSE"),
             _ => !x.is_named() || x.kind() == "string_fragment",
         };

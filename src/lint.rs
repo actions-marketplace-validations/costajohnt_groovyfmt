@@ -116,6 +116,10 @@ const PARTS: &[&[Rule]] = &[
     conventions::RULES,
     duplicates::RULES,
     shorter::RULES,
+    simplify::RULES,
+    explicit::RULES,
+    avoided::RULES,
+    style::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -160,6 +164,7 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
 }
 
 pub(crate) mod ast;
+mod avoided;
 mod basic;
 mod braces;
 mod calls;
@@ -169,6 +174,7 @@ mod design;
 mod duplicates;
 mod elsewhere;
 mod exceptions;
+mod explicit;
 mod general;
 mod generic;
 mod gradle;
@@ -183,8 +189,10 @@ mod pattern;
 mod security;
 mod serialization;
 mod shorter;
+mod simplify;
 mod sizes;
 mod spock;
+mod style;
 mod suppress;
 mod themes;
 mod unnecessary;
@@ -225,6 +233,9 @@ pub struct Violation {
     /// UnusedPrivateField and UnusedPrivateMethod: the type declaring the member (`None`
     /// at a script's top level), which another file must name to use it
     pub owner: Option<String>,
+    /// UnusedMethodParameter and its private form: the line the method starts on, where CodeNarc
+    /// reports it, so a comment that suppresses CodeNarc's report is there.
+    pub method_line: Option<usize>,
 }
 
 /// `--fix`'s change for one violation: the bytes `range` become `with` (empty: deleted).
@@ -252,13 +263,16 @@ pub(crate) fn is_layout(rule: &str) -> bool {
 }
 
 /// Whether the fix of another rule can change what `rule` reports, without anything being
-/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first, or
-/// whether a `return` can be added.
+/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first,
+/// whether a `return` can be added, or whether two calls are written the same.
 pub(crate) fn depends_on_the_rest(rule: &str) -> bool {
     is_measure(rule)
         || is_layout(rule)
         || duplicates::holds(rule)
-        || matches!(rule, "MisorderedStaticImports" | "ImplicitReturnStatement")
+        || matches!(
+            rule,
+            "MisorderedStaticImports" | "ImplicitReturnStatement" | "TernaryCouldBeElvis"
+        )
 }
 
 /// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
@@ -305,6 +319,7 @@ pub fn lint_opt_in(
         fix: None,
         span: 0..0,
         owner: None,
+        method_line: None,
     });
     vs.splice(0..0, cut);
     Ok(vs)
@@ -479,7 +494,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if base.themes.any(themes::GENERIC) {
         generic::check(base.themes, &nodes, &mut run, &mut v);
     }
-    suppress::apply(src, &directives, &mut v);
+    suppress::apply(src, &source, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
     // Each counted on from the one before it on its line: from the line's start, a long line
@@ -583,6 +598,7 @@ fn at(n: Node, rule: &'static str, message: String) -> Violation {
         fix: None,
         span: n.byte_range(),
         owner: None,
+        method_line: None,
     }
 }
 
@@ -949,6 +965,22 @@ mod tests {
             };
             crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
         }
+        // ComparisonOfTwoConstants, on a name in each comparison
+        for (what, unit, close) in [
+            ("else if", "if (a == 1) { b() } else ", "c()\n"),
+            ("a comparison in each block", "if (a == 1) {\n", "}\n"),
+        ] {
+            let run = |n: usize| {
+                let end = if close == "}\n" {
+                    close.repeat(n)
+                } else {
+                    close.into()
+                };
+                let src = format!("{}{end}", unit.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
         // EqualsOverloaded, which reads the superclass
         let run = |n: usize| {
             let class =
@@ -957,6 +989,52 @@ mod tests {
             std::hint::black_box(lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("equals", run, 1_000, 32_000, 4, 8);
+    }
+
+    #[test]
+    fn suppressions_are_linear() {
+        for (what, unit) in [
+            // a comment for each report
+            (
+                "groovylint line",
+                "import foo.Bar // groovylint-disable-line UnusedImport\n",
+            ),
+            (
+                "codenarc line",
+                "import foo.Bar // codenarc-disable-line UnusedImport\n",
+            ),
+            ("ignore", "import foo.Bar // groovyfmt-ignore\n"),
+            // regions that are closed, that stay open, and that name another rule
+            (
+                "groups",
+                "// groovylint-disable UnusedImport\nimport foo.Bar\n// groovylint-enable UnusedImport\n",
+            ),
+            (
+                "open",
+                "import foo.Bar\n// groovylint-disable UnusedImport\n",
+            ),
+            (
+                "open for codenarc",
+                "import foo.Bar\n// codenarc-disable UnusedImport\n",
+            ),
+            (
+                "none closed",
+                "import foo.Bar\n// codenarc-disable UnusedImport\n// codenarc-enable DeadCode\n// groovylint-disable A\n// groovylint-enable B\n",
+            ),
+            // many on a line, and a region with many ends
+            ("one line", "/* groovyfmt-ignore UnusedImport */ "),
+            ("ends", "// groovyfmt-ignore-end\n// codenarc-enable\n"),
+            // the declaration of an annotation
+            (
+                "annotations",
+                "@SuppressWarnings('UnusedImport') class A { }\n",
+            ),
+        ] {
+            let run = |n: usize| {
+                std::hint::black_box(lint(&unit.repeat(n)).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 500, 32_000, 4, 8);
+        }
     }
 
     #[test]

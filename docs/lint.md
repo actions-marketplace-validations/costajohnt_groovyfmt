@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 286 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 338 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -233,6 +233,34 @@ These rules have options of their own:
 | UnnecessaryGetter | `ignoreMethodNames` | | getters to leave alone |
 | UnnecessaryObjectReferences | `maxReferencesAllowed` | `5` | how many statements in a row may use the same variable |
 | UnnecessaryToString | `checkAssignments` | `true` | also report `String s = x.toString()` |
+| IfStatementCouldBeTernary | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
+| ExplicitCallToAndMethod | `ignoreThisReference` | `true` | leave out a call on `this` |
+| ExplicitCallToCompareToMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToDivMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToEqualsMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToGetAtMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToLeftShiftMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToMinusMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToModMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToMultiplyMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToOrMethod | `ignoreThisReference` | `true` | leave out a call on `this` |
+| ExplicitCallToPlusMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToPowerMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToPutAtMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToRightShiftMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToXorMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| Instanceof | `ignoreTypeNames` | `*Exception` | types to leave alone |
+| JUnitPublicNonTestMethod | `ignoreMethodsWithAnnotations` | `After,AfterAll,AfterClass,AfterEach,Before,BeforeAll,BeforeClass,BeforeEach,Disabled,Ignore,Override,Test,ParameterizedTest` | leave methods with one of these annotations alone |
+| JUnitTestMethodWithoutAssert | `assertMethodPatterns` | `assert.*,should.*,fail.*,verify.*,expect.*` | regular expressions for the whole names of methods that check something, separated by commas outside of brackets |
+| StatelessClass | `ignoreFieldNames` | | fields to leave alone |
+| StatelessClass | `ignoreFieldTypes` | | types of fields to leave alone |
+| FactoryMethodName | `regex` | `(build.*\|create.*)` | the names to report |
+| GetterMethodCouldBeProperty | `ignoreMethodsWithOverrideAnnotation` | `false` | leave methods with `@Override` alone |
+| ImplicitClosureParameter | `allowUsingItAsParameterName` | `false` | leave `{ it -> ... }` alone |
+| JUnitPublicProperty | `ignorePropertyNames` | | properties to leave alone |
+| PrivateFieldCouldBeFinal | `ignoreFieldNames` | | fields to leave alone |
+| PrivateFieldCouldBeFinal | `ignoreJpaEntities` | `false` | leave classes marked `@Entity` or `@MappedSuperclass` alone |
+| StaticMethodsBeforeInstanceMethods | `ignoreMethodNames` | | methods to leave alone |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -245,7 +273,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | Rule | Default | Flags |
 |---|---|---|
 | UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
-| DuplicateImport | on | the same import twice. Fixable |
+| DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
 | UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Fixable |
 | EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
@@ -259,14 +287,14 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | AssignmentInConditional | on | `if (x = 1)`, where `==` was probably meant; `while (x = next())` is a common idiom and is exempt, and so is an assignment in extra parentheses, `if ((m = re.matcher(s)))` |
 | ConstantIfExpression | on | an `if` whose condition is a literal, so one branch never runs |
 | UnnecessaryGString | off | a double-quoted string with nothing to interpolate (noisy where double quotes are the house style). Fixable |
-| UnusedSuppression | off | a `groovyfmt-ignore` comment that suppresses nothing (or names no rule), or a CodeNarc comment or `@SuppressWarnings` naming a groovyfmt rule it doesn't suppress ([suppressing reports](#suppressing-reports)) |
-| ComparisonWithSelf | off | a variable compared with itself (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
+| UnusedSuppression | off | a `groovyfmt-ignore` comment that suppresses nothing (or names no rule), or a CodeNarc or npm-groovy-lint comment or `@SuppressWarnings` naming a groovyfmt rule it doesn't suppress ([suppressing reports](#suppressing-reports)) |
+| ComparisonWithSelf | off | a variable compared with itself, by an operator, `equals` or `compareTo` (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
 | DoubleNegative | off | `!!x` or `!(!x)` (`!!x` is a common way to turn a value into a boolean) |
 | ForLoopShouldBeWhileLoop | off | `for (; condition;)`, a `for` loop with only a condition (a style preference) |
 | ClassNameSameAsFilename | off | a file whose only top-level code is one class, interface, enum, trait or annotation type, named other than the file less its `.groovy` (a naming convention); a file with any other top-level code is a script and isn't checked |
 | Groovy24EmptyElement | on | an empty argument, list element or map entry, `foo(a,,b)`, `[a, , b]`, `[a: 1,, b: 2]`: Groovy 2.4 (Hubitat, SmartThings) drops it, and Groovy 3 and later reject the file. It is on by default because the extra comma never does anything, so removing it is safe on every version. The formatter keeps it as written. Fixable |
 
-A block holding only a comment doesn't count as empty.
+A block holding only a comment doesn't count as empty. CodeNarc reports one for EmptyIfStatement, EmptyElseBlock, EmptyTryBlock and EmptyCatchBlock.
 
 ### Imports
 
@@ -324,7 +352,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 |---|---|---|
 | UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
-| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
+| UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
 #### What counts as a use
 
@@ -332,6 +360,7 @@ A name counts as used wherever it appears outside comments, as a name or as a wo
 
 - A member reached through a computed name (`this."groupBy_${kind}"` or `"parse_$kind"()`) counts as used when its name starts with the literal part.
 - `getProperty(name)`, `invokeMethod(name, args)` or `this[name]` with a computed name count as a use of every private member, as does any mention of `metaClass`.
+- A declaration that ends a closure, or a method that returns a value, isn't reported: its value is what is returned.
 - A declaration the grammar misreads, `final ClassNode name` without a value (read as a variable named `ClassNode`), is left alone.
 
 #### Private members used from other files
@@ -658,7 +687,7 @@ Where these differ from CodeNarc on purpose:
 | UnnecessaryInstantiationToGetClass | off | `new X().getClass()` |
 | UnnecessaryIntegerInstantiation | off | `new Integer(...)` of a string or integer constant. Fixable |
 | UnnecessaryLongInstantiation | off | `new Long(...)` of a string or long constant. Fixable |
-| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it |
+| UnnecessaryObjectReferences | off | more than five statements in a row that call a method of the same variable, or set a property of it; a label (Spock's `when:`) starts a new row |
 | UnnecessaryPackageReference | off | a class with its package (`java.util.Date`) when Groovy imports the package by default or the file imports the class; not in a `.gradle` file, nor where another class of the same name is imported or declared. Fixable |
 | UnnecessaryParenthesesForMethodCallWithClosure | off | empty parentheses before the only argument, a closure: `xs.each() { }`. Fixable |
 | UnnecessarySafeNavigationOperator | off | `?.` after a literal, `new X()`, `this` or `super`. Fixable |
@@ -676,6 +705,106 @@ Where these differ from CodeNarc on purpose:
 - UnnecessaryInstantiationToGetClass leaves `new X() { }.getClass()` alone, which is the anonymous class.
 - UnnecessaryObjectReferences leaves calls on a class (`Assert.f()`) alone.
 - UnnecessaryCollectCall also reports a closure with a `return`.
+
+### Simplifications
+
+| Rule | Default | Flags |
+|---|---|---|
+| AddEmptyString | off | `'' + x` |
+| ConfusingTernary | off | `x != y ? a : b` or `!x ? a : b`; not a comparison with null, `true` or `false`. Fixable |
+| ConsecutiveLiteralAppends | off | `append('a').append('b')`, two constants one after the other on a line. Fixable |
+| ConsecutiveStringConcatenation | off | `'a' + 'b'`, two constants on a line, at least one of them a string. Fixable |
+| CouldBeElvis | off | `if (!x) { x = y }` without an `else`. Fixable |
+| IfStatementCouldBeTernary | off | an `if` and its `else` that only return a constant each, a string, list or map included. Fixable |
+| InvertedCondition | off | `==` with a constant on the left. Fixable |
+| InvertedIfElse | off | `if (!x) { } else { }`; not an `if` after an `else`, nor one before an `else if`. Fixable |
+| TernaryCouldBeElvis | off | `x ? x : y`, or `f() ? f() : y`. Fixable |
+
+Where these differ from CodeNarc on purpose:
+
+- IfStatementCouldBeTernary also reports an `if` before a last statement that is a constant without the word `return`.
+- A chain of `+` or of `append` calls is one report for each run of constants, not one for each pair.
+
+### Groovy's own syntax
+
+| Rule | Default | Flags |
+|---|---|---|
+| ExplicitArrayListInstantiation | off | `new ArrayList()` without arguments. Fixable |
+| ExplicitCallToAndMethod | off | a call `x.and(y)`; not on `this`. Fixable |
+| ExplicitCallToCompareToMethod | off | a call `x.compareTo(y)` |
+| ExplicitCallToDivMethod | off | a call `x.div(y)`, not of a string, a closure or named arguments. Fixable |
+| ExplicitCallToEqualsMethod | off | a call `x.equals(y)` |
+| ExplicitCallToGetAtMethod | off | a call `x.getAt(y)`. Fixable |
+| ExplicitCallToLeftShiftMethod | off | a call `x.leftShift(y)`. Fixable |
+| ExplicitCallToMinusMethod | off | a call `x.minus(y)`. Fixable |
+| ExplicitCallToModMethod | off | a call `x.mod(y)` |
+| ExplicitCallToMultiplyMethod | off | a call `x.multiply(y)`. Fixable |
+| ExplicitCallToOrMethod | off | a call `x.or(y)`; not on `this`. Fixable |
+| ExplicitCallToPlusMethod | off | a call `x.plus(y)`. Fixable |
+| ExplicitCallToPowerMethod | off | a call `x.power(y)`. Fixable |
+| ExplicitCallToPutAtMethod | off | a call `x.putAt(y, z)`. Fixable |
+| ExplicitCallToRightShiftMethod | off | a call `x.rightShift(y)`. Fixable |
+| ExplicitCallToXorMethod | off | a call `x.xor(y)`. Fixable |
+| ExplicitHashMapInstantiation | off | `new HashMap()` without arguments |
+| ExplicitHashSetInstantiation | off | `new HashSet()` without arguments |
+| ExplicitLinkedHashMapInstantiation | off | `new LinkedHashMap()` without arguments. Fixable |
+| ExplicitLinkedListInstantiation | off | `new LinkedList()` without arguments |
+| ExplicitStackInstantiation | off | `new Stack()` without arguments |
+| ExplicitTreeSetInstantiation | off | `new TreeSet()` without arguments |
+
+Where these differ from CodeNarc on purpose:
+
+- ExplicitCallTo...Method leaves a call on a class, `Matrix.multiply(b)`, alone: a static method is no operator.
+- Explicit...Instantiation leaves a class alone that the file imports from another package.
+
+### Things to avoid
+
+| Rule | Default | Flags |
+|---|---|---|
+| CloseWithoutCloseable | off | a `void close()` that isn't private, in a class that extends and implements nothing |
+| Instanceof | off | `instanceof` with a type not named `...Exception` (option `ignoreTypeNames`); not in test files |
+| JUnitPublicNonTestMethod | off | a public method of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` that is no test, `setUp()` or `tearDown()`, isn't static, and has none of the annotations in the option `ignoreMethodsWithAnnotations`; not in a Spock spec |
+| JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test` |
+| Println | off | a call of `println`, `print` or `printf`, unless the file has a method or variable of the name |
+| StatelessClass | off | a field that isn't `final`, in the classes or files that an `applyTo...` option names; without one the rule does nothing. Not in an `@Immutable` class, nor a field marked `@Inject` or `@Value` |
+| SystemErrPrint | off | a call of `System.err.print`, `println` or `printf` |
+| SystemOutPrint | off | a call of `System.out.print`, `println` or `printf` |
+
+Where these differ from CodeNarc on purpose:
+
+- CloseWithoutCloseable leaves a class or interface alone that extends or implements anything, which may be Closeable by way of another file.
+- JUnitTestMethodWithoutAssert follows calls to other methods of the file.
+- JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
+- Println leaves a file alone that has a `println` or `print` method anywhere in it.
+
+### Style
+
+| Rule | Default | Flags |
+|---|---|---|
+| CouldBeSwitchStatement | off | three or more `if`s in a row, `else if` included, that compare the same variable or property with `==` or `instanceof` |
+| FactoryMethodName | off | a method named as the option `regex` says (`build...` or `create...`) in a class not named `...Builder`, and one named `create...` in a class that is; not one with `@Override` |
+| GetterMethodCouldBeProperty | off | a public `getX()` that only returns a number, string, boolean or `null`, a constant, or a name that starts with a capital; the option `ignoreMethodsWithOverrideAnnotation` leaves out those with `@Override` |
+| ImplementationAsType | off | a variable, field, parameter or return type declared as a collection class such as `ArrayList` or `ConcurrentHashMap`, or as `GregorianCalendar` |
+| ImplicitClosureParameter | off | each use of `it` in a closure without parameters, and, unless the option `allowUsingItAsParameterName` is on, a parameter named `it` |
+| JUnitPublicProperty | off | a property (a field without `public`, `protected`, `private` or an annotation) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec |
+| JavaIoPackageAccess | off | `new File(...)`, `new FileOutputStream(...)`, `new FileReader(...)` or `new RandomAccessFile(...)`; not in test files |
+| NestedForLoop | off | a `for` in another `for` |
+| NoDouble | off | a field, variable, parameter of a method or return type declared as `double` or `Double` |
+| ParameterReassignment | off | a parameter of a method or closure that is assigned to with `=` |
+| PrivateFieldCouldBeFinal | off | a private field without annotations that is set either where it is declared or in a constructor of its class, and nowhere else in the file; not one that `ignoreFieldNames` has, nor, with `ignoreJpaEntities`, one of a class marked `@Entity` or `@MappedSuperclass` |
+| StaticFieldsBeforeInstanceFields | off | a static field below a field of the instances |
+| StaticMethodsBeforeInstanceMethods | off | a static method below an instance method that is as visible as it (public, protected or private), unless the option `ignoreMethodNames` has it |
+
+None of these has a fix. Another file can see the change (a name, a type, the order of members that a report or a serializer lists), or the new name is for a person to choose.
+
+Where they differ from CodeNarc on purpose:
+
+- CouldBeSwitchStatement looks at `if`s that follow one another, not at one inside another, and reports a run of them once. A comparison with the value on the left (`1 == x`) doesn't count.
+- JUnitPublicProperty leaves Spock specs alone, where `def x = ...` is the usual way to set up what a feature uses. It also leaves out a property with an annotation, which the framework may need to be public, as JUnit 4 does for `@Rule`.
+- JavaIoPackageAccess leaves a class of the same name alone that the file imports from another package, and so does ImplementationAsType.
+- ParameterReassignment also looks at the parameters of a constructor.
+- PrivateFieldCouldBeFinal leaves out a static field that a constructor sets and a field that the constructor of another class sets, neither of which can be final. It also leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
+- StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
 
 ### JUnit tests
 
@@ -887,8 +1016,19 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
   - `UnnecessaryDotClass`: not before a further `.name` or `[`, nor in parentheses, where `(Foo) x` would be a cast
   - `UnnecessaryCast`: not with type arguments, nor when something is called on the value
   - `UnnecessaryPackageReference`: only for a class the file imports by name, or a common one of `java.lang`. A class of the file's own package comes before the others
-  - `UnnecessaryToString`: only on a string constant
-  - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case
+  - `UnnecessaryToString`: only on a string constant, and on a string with `$` that is the value of a String variable or field. Another value may be null, and `null.toString()` is `'null'`
+  - `UnnecessaryParenthesesForMethodCallWithClosure`: not for a name in upper case, nor for a call without a receiver over 4,000 characters long
+- the [simplifications](#simplifications) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
+  - `ConsecutiveStringConcatenation` and `ConsecutiveLiteralAppends`: only strings in the same single or double quotes, without a `\` or, in double quotes, a `$`; and `append` only on a StringBuilder or StringBuffer that the file declares or makes
+  - `ConfusingTernary`: not with another `?:` as one of the values
+  - `CouldBeElvis`: only for a local variable or parameter, not in the last statement of a block, whose value a method may return, nor with `@CompileStatic` or `@TypeChecked`
+  - `IfStatementCouldBeTernary`: only where nothing follows it in its block, and only for two strings, two numbers of the same type, two lists or two maps, or one of these and `null`
+  - `InvertedCondition`: only `null == x`, and a string compared with a variable that the file declares as a String. For others `a == b` and `b == a` can call different methods
+  - `InvertedIfElse`: only when both parts are blocks
+  - `TernaryCouldBeElvis`: only for a name, as a call may do something each time
+- the rules on [Groovy's own syntax](#groovys-own-syntax) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
+  - `new ArrayList()` becomes `[]` and `new LinkedHashMap()` becomes `[:]`, which are the same classes. The other collections have no such literal. Not as the argument of a call without parentheses, where `f []` reads an index, nor with type arguments and `@CompileStatic` or `@TypeChecked`
+  - `ExplicitCallTo...Method`: the operator calls the same method. Not with `@CompileStatic` or `@TypeChecked`, nor for `equals` and `compareTo`, which `==` and `<=>` don't always call, nor `mod`, as `%` calls another method of a BigInteger on Groovy 5, nor before another word, as in `a.plus(b) is c`. `x.getAt(y)` and `x.putAt(y, z)` only with a name or a constant as `y`, and `putAt` not as the last statement of a block, whose value a method may return
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
@@ -899,7 +1039,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 
 A Gradle fix is made only where its report fires, so the wrapper version still decides: a build pinned to a Gradle that still has `testCompile` is left alone, as is a configuration the build declares itself (`configurations { runtime }`, `create('runtime')`, `register('runtime')` and the like in that block).
 
-A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 64 passes. A file that needs more keeps the fixes of those 64, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
+A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
 
 `ImplicitReturnStatement` adds the `return` that `UnnecessaryReturnKeyword` removes. While both are on, both report but neither is fixed; the file's other fixes are made.
 
@@ -954,9 +1094,19 @@ CodeNarc's own forms work unchanged, so a project moving from CodeNarc keeps its
 | `// codenarc-disable-line [Rule, ...]` | its own line |
 | `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field or variable it annotates; on an import, the whole file. `'all'` and `'CodeNarc'` mean every rule |
 
+npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A rule can have its category in front (`basic.DeadCode`), and `all` means every rule, as no rule at all does:
+
+| Comment | Covers |
+|---|---|
+| `// groovylint-disable [Rule, ...]` ... `// groovylint-enable [Rule, ...]` | from the disable comment to an enable comment with exactly the same rules (or the end of the file) |
+| `// groovylint-disable-line [Rule, ...]` | its own line |
+| `// groovylint-disable-next-line [Rule, ...]` | the next line |
+
+CodeNarc reports an unused parameter on the line where its method starts, so a CodeNarc or npm-groovy-lint comment for that line covers all of the method's parameters.
+
 A report is suppressed by the line it starts on. Suppressed reports are left out everywhere: the text, `github`, JSON and SARIF output, the exit status, `--lint --fix` (which doesn't fix them) and the language server.
 
-The off-by-default rule `UnusedSuppression` reports a groovyfmt comment that suppresses nothing, and a CodeNarc comment or `@SuppressWarnings` naming a groovyfmt rule that it doesn't suppress. Other names, such as `unchecked` or CodeNarc-only rules, are left to their tools. It judges every rule, including ones turned off in the config.
+The off-by-default rule `UnusedSuppression` reports a groovyfmt comment that suppresses nothing, and a CodeNarc or npm-groovy-lint comment or `@SuppressWarnings` naming a groovyfmt rule that it doesn't suppress. Other names, such as `unchecked` or CodeNarc-only rules, are left to their tools. It judges every rule, including ones turned off in the config.
 
 Formatting has its own pair of comments, `// groovyfmt: off` and `// groovyfmt: on` ([formatting](formatting.md#turning-formatting-off)).
 
@@ -1042,13 +1192,13 @@ It reads these formats:
 - Ruleset XML: `<ruleset-ref>` with `<include>`, `<exclude>` and `<rule-config>`, and `<rule class="...">` with its properties.
 - Groovy rulesets: `ruleset { }` holding `ruleset('...') { }` with `exclude` and `include`, rule names, `RuleName { property = value }` and `RuleName(property: value)`.
 - `codenarc.properties`, whose `RuleName.enabled = false` lines turn rules off. Named with rulesets, it adjusts the rules they define, as in CodeNarc; alone it doesn't say which rules run, so the properties of the others are only listed.
-- npm-groovy-lint's `.groovylintrc.json`, or the `groovylintConfig` of a `package.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
+- npm-groovy-lint's `.groovylintrc.json`, or the `groovylintConfig` of a `package.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. An option whose value is a JSON list (`"ignoreNumbers": [0, 1]`) counts as the text CodeNarc wants, `"0,1"`; CodeNarc itself reads `[0` and `1]` there. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
 
 Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
 
 The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; so does groovyfmt for the rules that can have [several settings](#options). For the others it takes the last, and says so.
 
-A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule the configuration sets no severity or priority for is a warning, though CodeNarc has a default priority for each rule and npm-groovy-lint shows that (`UnusedImport` has 3, info). `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line; its default is `info` too.
+A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule that npm-groovy-lint's configuration gives no severity has the one npm-groovy-lint shows for it, CodeNarc's own priority: `UnusedImport` is an info. In a CodeNarc configuration such a rule is a warning, as in groovyfmt's defaults. groovyfmt's own rules, which CodeNarc doesn't have, are warnings too. `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line. Both tools have the same default, `info`, so any report fails the run, and `--fail-on warning` counts what `--failon warning` does.
 
 The report after the table lists, of the rules the configuration enables:
 

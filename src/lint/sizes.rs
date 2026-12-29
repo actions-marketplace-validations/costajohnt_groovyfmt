@@ -297,6 +297,7 @@ fn lines(look: &mut Look, options: &Options, v: &mut Vec<Violation>) {
             fix: None,
             span: from + over..from + line.len(),
             owner: None,
+            method_line: None,
         });
     }
 }

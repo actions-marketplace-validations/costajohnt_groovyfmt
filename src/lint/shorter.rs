@@ -12,7 +12,7 @@ use super::themes::{
 };
 use super::{Edit, Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -268,6 +268,7 @@ pub(super) struct Facts<'t> {
     by_identity: OnceCell<bool>,
     /// The end of the last closure that sets up a Spock mock, in bytes.
     mock_end: Cell<usize>,
+    chains: RefCell<HashSet<usize>>,
 }
 
 impl<'t> Facts<'t> {
@@ -318,6 +319,15 @@ impl<'t> Facts<'t> {
                 })
                 .collect()
         })
+    }
+
+    /// The binary expressions and calls that are part of a chain already looked at.
+    pub fn chained(&self, n: Node) -> bool {
+        self.chains.borrow().contains(&n.id())
+    }
+
+    pub fn chain(&self, n: Node) {
+        self.chains.borrow_mut().insert(n.id());
     }
 
     /// The type that every declaration of `name` in the file gives it.
@@ -725,9 +735,7 @@ fn call(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<Violation>) 
             let plain = !has_interpolation(x);
             if plain {
                 v.push(Violation {
-                    fix: (!cx.has_comment(x.end_byte()..n.end_byte()))
-                        .then(|| delete(x.end_byte()..n.end_byte()))
-                        .and_then(|e| in_place(cx, n, e)),
+                    fix: without_call(cx, x, n),
                     ..at(n, "UnnecessaryToString", "This is a String already".into())
                 });
             }
@@ -1243,6 +1251,15 @@ fn is_to_string(cx: &Cx, x: Node) -> bool {
         && arguments(x).is_empty()
 }
 
+/// The fix that leaves `on` of the call `n`, `on.toString()`.
+fn without_call(cx: &Cx, on: Node, n: Node) -> Option<Edit> {
+    let call = on.end_byte()..n.end_byte();
+    if cx.has_comment(call.clone()) {
+        return None;
+    }
+    in_place(cx, n, delete(call))
+}
+
 /// UnnecessaryToString on the value of a String variable or field.
 fn string_from_call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let Some(t) = n
@@ -1265,10 +1282,18 @@ fn string_from_call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     );
     for x in values.into_iter().filter(|x| is_to_string(cx, *x)) {
         // `'a'.toString()` is reported as a call
-        let on = called(cx.src, x).and_then(|(on, _)| on);
-        if on.is_some_and(|on| on.kind() != "string_literal" || has_interpolation(on)) {
-            v.push(at(x, "UnnecessaryToString", TO_STRING.into()));
+        let Some(on) = called(cx.src, x).and_then(|(on, _)| on) else {
+            continue;
+        };
+        let string = on.kind() == "string_literal";
+        if string && !has_interpolation(on) {
+            continue;
         }
+        v.push(Violation {
+            // a string is never null, as another value may be: `null.toString()` is "null"
+            fix: string.then(|| without_call(cx, on, x)).flatten(),
+            ..at(x, "UnnecessaryToString", TO_STRING.into())
+        });
     }
 }
 
@@ -1291,7 +1316,14 @@ fn references(cx: &Cx, block: Node, v: &mut Vec<Violation>) {
     let mut last = "";
     let mut count = 0;
     let mut c = block.walk();
-    for s in block.named_children(&mut c).filter(|s| !is_comment(*s)) {
+    for mut s in block.named_children(&mut c).filter(|s| !is_comment(*s)) {
+        // Spock's `when: a.b()`; a `with` can't go past the label, so the count starts there
+        while let Some(x) = s
+            .child_by_field_name("statement")
+            .filter(|_| s.kind() == "labeled_statement")
+        {
+            (s, last, count) = (x, "", 0);
+        }
         let of = match s.kind() {
             "expression_statement" => s.named_child(0),
             "command_chain" => Some(s),
@@ -1880,6 +1912,10 @@ mod tests {
         }
         assert_eq!(lines(&run("a.b()\nc.b()", 8), rule), []);
         assert_eq!(lines(&run("a.b()\n// why", 6), rule), [12]);
+        // the statement after a label counts, and those before it don't
+        let labels = format!("{0}when:\n{0}then: {0}", "a.b()\n".repeat(6));
+        assert_eq!(lines(&labels, rule), [6, 13, 19]);
+        assert_eq!(lines(&"when: a.b()\n".repeat(8), rule), []);
         let cfg = Config::parse(&format!(
             "[lint]\n{rule} = {{ maxReferencesAllowed = 2 }}\n"
         ))
@@ -1984,7 +2020,17 @@ mod tests {
     #[test]
     fn to_string() {
         let rule = "UnnecessaryToString";
-        fixes(rule, &[("x = 'a'.toString().b\n", "x = 'a'.b\n")]);
+        fixes(
+            rule,
+            &[
+                ("x = 'a'.toString().b\n", "x = 'a'.b\n"),
+                ("String a = \"$b\".toString()\n", "String a = \"$b\"\n"),
+                (
+                    "class A { private String a = \"x${b.c()}\".toString(), d }\n",
+                    "class A { private String a = \"x${b.c()}\", d }\n",
+                ),
+            ],
+        );
         reports_only(
             rule,
             &[
@@ -1992,7 +2038,7 @@ mod tests {
                 "class A { String a = b.toString() }\n",
                 "x = 'a' + b.toString()\n",
                 "x = \"a${b.toString()}\"\n",
-                "String a = \"$b\".toString()\n",
+                "String a = \"$b\"/* why */.toString()\n",
             ],
         );
         silent(
