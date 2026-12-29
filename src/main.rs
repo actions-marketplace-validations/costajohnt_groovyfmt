@@ -452,8 +452,11 @@ fn fix_rules(list: &str, to: &mut Option<(bool, Vec<&'static str>)>) {
 }
 
 fn resolver(a: &Args) -> Resolver {
-    // these only format
-    if matches!(a.mode, Mode::Write | Mode::Check | Mode::Stdin) {
+    // the others only format or parse
+    if !matches!(
+        a.mode,
+        Mode::Lint | Mode::LintStats | Mode::Rules | Mode::Explain(_) | Mode::Lsp
+    ) {
         lint::pattern::UNUSED.store(true, Ordering::Relaxed);
     }
     let fixed = match a.mode {

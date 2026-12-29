@@ -57,7 +57,7 @@ impl Drop for Made {
     }
 }
 
-/// Set by a run that only formats, which needs no pattern: `Pattern::check` then does nothing.
+/// Set by a run that doesn't lint, which needs no pattern: `Pattern::check` then does nothing.
 pub static UNUSED: AtomicBool = AtomicBool::new(false);
 
 /// The most memory all compiled patterns may take together, in bytes. That is room for 300 of
@@ -513,9 +513,12 @@ impl Pattern {
         if over() { Err(too_much()) } else { Ok(()) }
     }
 
-    fn compiled(&self) -> &Compiled {
+    /// It is compiled here if it wasn't checked. One that can't be, which `check` would have
+    /// said, matches nothing.
+    fn compiled(&self) -> Option<&Compiled> {
         let made = self.made().as_ref();
-        made.unwrap_or_else(|e| panic!("the pattern {} was not checked: {e}", self.text()))
+        debug_assert!(made.is_ok(), "{} was not checked", self.text());
+        made.ok()
     }
 
     /// Any one of several, separated by commas: `check.*,verify[A-Z]{1,2}`. A comma in brackets
@@ -543,23 +546,24 @@ impl Pattern {
 
     /// Whether the whole of `s` matches: Groovy's `s ==~ pattern`.
     pub fn matches(&self, s: &str) -> bool {
-        self.compiled().whole.is_match(s)
+        self.compiled().is_some_and(|c| c.whole.is_match(s))
     }
 
     /// Whether some part of `s` matches: Groovy's `s =~ pattern`.
     pub fn finds(&self, s: &str) -> bool {
-        self.compiled().part.is_match(s)
+        self.compiled().is_some_and(|c| c.part.is_match(s))
     }
 
     /// The first part of `s` from byte `from` on that matches. Finding it can take reading all
     /// of the rest of `s`.
     pub fn find_at(&self, s: &str, from: usize) -> Option<std::ops::Range<usize>> {
-        self.compiled().part.find_at(s, from).map(|m| m.range())
+        self.compiled()?.part.find_at(s, from).map(|m| m.range())
     }
 
     /// The most work a search of `chars` characters can take (`spend`).
     pub fn work(&self, chars: usize) -> usize {
-        self.compiled().work.saturating_mul(chars.saturating_add(1))
+        let work = self.compiled().map_or(0, |c| c.work);
+        work.saturating_mul(chars.saturating_add(1))
     }
 
     pub fn reach(&self) -> Reach {
@@ -570,8 +574,7 @@ impl Pattern {
     /// one, and as far as `spend` allows.
     pub fn longest(&self, src: &str) -> usize {
         self.compiled()
-            .longest
-            .as_ref()
+            .and_then(|c| c.longest.as_ref())
             .and_then(|l| {
                 let work = l.work.saturating_mul(src.len() + 1);
                 (l.runs.is_empty() || spend(work)).then(|| l.of(src))
