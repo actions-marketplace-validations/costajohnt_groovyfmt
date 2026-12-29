@@ -741,7 +741,8 @@ impl<'t> Cx<'t, '_> {
     }
 
     /// Whether `name` is a variable or parameter where the node is: of a method or closure
-    /// around it, or of the script's own code.
+    /// around it, or of the script's own code. Another name can be a property, whose getter may
+    /// do something each time.
     pub fn is_local(&self, name: &str) -> bool {
         for scope in self.around.iter().rev().map(|s| s.node) {
             let kind = scope.kind();
@@ -753,6 +754,31 @@ impl<'t> Cx<'t, '_> {
             }
         }
         self.classes().next().is_none() && self.sees_declaration(name)
+    }
+
+    /// Whether the value of the statement `s` is surely not what its method, closure or script
+    /// returns: another statement of the same block runs after it. Not before the `else` of a
+    /// branch without braces, nor before a `break`: the value of a `switch` is that of the
+    /// statement before the `break`.
+    pub fn is_dropped(&self, s: Node) -> bool {
+        let in_block = self.parent(s).is_some_and(|p| {
+            matches!(
+                p.kind(),
+                "block" | "closure" | "source_file" | "switch_case" | "switch_default"
+            )
+        });
+        let mut next = self.after(s).filter(|_| in_block);
+        while let Some(n) = next {
+            // a script's methods, classes and imports don't run after it
+            let runs = !is_comment(n)
+                && !is_type(n.kind())
+                && !matches!(n.kind(), "method_declaration" | "import_declaration");
+            if runs {
+                return n.kind() != "break_statement";
+            }
+            next = self.after(n);
+        }
+        false
     }
 
     /// The node around `n`. Asking builds an index of the whole tree, once per file.
@@ -870,12 +896,12 @@ impl<'t> Cx<'t, '_> {
     }
 
     /// Whether `t`, a type as written, is the JDK class `package.name`: by its full name, or
-    /// by its simple name when the file doesn't import another class of that name.
+    /// by its simple name when the file neither imports nor declares another class of that name.
     pub fn is_jdk(&self, t: &str, package: &str, name: &str) -> bool {
         if t == name {
             let other = self.imported().get(name);
-            return other
-                .is_none_or(|full| full.rsplit_once('.').is_some_and(|(p, _)| p == package));
+            return other.is_none_or(|full| full.rsplit_once('.') == Some((package, name)))
+                && !self.shorter().classes(self).contains(name);
         }
         // `t` can be a long expression, so no search in it
         t.strip_suffix(name).and_then(|p| p.strip_suffix('.')) == Some(package)
