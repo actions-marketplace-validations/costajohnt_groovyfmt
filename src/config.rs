@@ -27,6 +27,7 @@
 use crate::codenarc;
 use crate::format::Style;
 use crate::lint::options::{Options, repeats};
+use crate::lint::pattern;
 use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -334,8 +335,15 @@ impl Config {
     /// The config file at `path`: groovyfmt's own, or by its name one for npm-groovy-lint,
     /// which is as if `--import-codenarc` had converted it.
     pub fn load(path: &Path) -> Result<Config, String> {
+        Config::load_noting(path, &mut Vec::new())
+    }
+
+    /// `load`, and the other files it depends on, as they are now.
+    fn load_noting(path: &Path, others: &mut Vec<Seen>) -> Result<Config, String> {
+        let _hold = pattern::hold();
         let mut cfg = if codenarc::for_npm(path) {
-            let im = codenarc::import(&[path.to_path_buf()])?;
+            let mut im = codenarc::import(&[path.to_path_buf()])?;
+            others.extend(im.looked.drain());
             let name = shown(path);
             // the text is made from the rules' own tables, so this is not the file's fault
             let mut cfg = Config::parse(&im.toml()).map_err(|e| format!("{name}: {e}"))?;
@@ -599,6 +607,16 @@ fn wildcard<P, S>(
     p[i..].iter().all(star)
 }
 
+/// A file, and how it was when it was read: `None` where there was none.
+type Seen = (PathBuf, Option<lint::Stamp>);
+
+/// Configs that stay loaded from one `Resolver` to the next, or why they can't be, by path. Each
+/// is loaded again when it, or a file it depends on, has changed.
+#[derive(Default)]
+pub struct Kept(HashMap<PathBuf, (Vec<Seen>, Loaded)>);
+
+type Loaded = Result<Arc<Config>, String>;
+
 /// The config governing each path, found once per directory: `fixed` for every path if
 /// set, else the nearest config file at or above the path's directory, else the nearest one
 /// for npm-groovy-lint (`codenarc::NPM_NAMES`), else the defaults.
@@ -615,6 +633,7 @@ pub struct Resolver {
     found_npm: HashMap<PathBuf, Option<PathBuf>>,
     /// Each config file read, by path.
     loaded: HashMap<PathBuf, Arc<Config>>,
+    pub kept: Option<Kept>,
 }
 
 impl Resolver {
@@ -627,6 +646,7 @@ impl Resolver {
             found: HashMap::new(),
             found_npm: HashMap::new(),
             loaded: HashMap::new(),
+            kept: None,
         };
         r.fixed = fixed.map(|c| r.finish(c));
         r.defaults = r.finish(Config::default());
@@ -719,13 +739,41 @@ impl Resolver {
             return Ok(c.clone());
         }
         linked_inside(file)?;
-        let cfg = match codenarc::unread(file) {
-            Some(why) => Config::unread(file, why),
-            None => Config::load(file),
+        let same = |seen: &[Seen]| seen.iter().all(|(f, then)| lint::stamp(f) == *then);
+        let known = self.kept.as_ref().and_then(|k| k.0.get(file));
+        let cfg = match known.filter(|(seen, _)| same(seen)) {
+            Some((_, cfg)) => cfg.clone()?,
+            None => self.read(file)?,
         };
-        let cfg = self.finish(cfg?);
         self.loaded.insert(file.to_path_buf(), cfg.clone());
         Ok(cfg)
+    }
+
+    /// The config in `file`, read again.
+    fn read(&mut self, file: &Path) -> Loaded {
+        let read = || {
+            let mut seen = vec![(file.to_path_buf(), lint::stamp(file))];
+            let cfg = match codenarc::unread(file) {
+                Some(why) => Config::unread(file, why),
+                None => Config::load_noting(file, &mut seen),
+            };
+            (seen, cfg)
+        };
+        let Some(kept) = &mut self.kept else {
+            return Ok(self.finish(read().1?));
+        };
+        kept.0.remove(file);
+        let mut made = read();
+        // those of other projects may take the room for its patterns
+        if made.1.is_err() && !kept.0.is_empty() {
+            kept.0.clear();
+            made = read();
+        }
+        let cfg = made.1.map(|c| self.finish(c));
+        if let Some(kept) = &mut self.kept {
+            kept.0.insert(file.to_path_buf(), (made.0, cfg.clone()));
+        }
+        cfg
     }
 
     /// The config governing files directly in `dir`, relative to the working directory or
@@ -1201,6 +1249,92 @@ severity = "info"
             let n = Path::new(deep).ancestors().count();
             assert!(n <= 4, "{deep}: {n}");
         }
+    }
+
+    /// A config with so many settings of one rule, each with a pattern of about 250 KB made of
+    /// what `mark` gives.
+    fn heavy(settings: usize, mark: impl Fn(usize) -> usize) -> String {
+        let one = |i| format!("{{ regex = '(?:a{{90}}){{40}}{}' }}", mark(i));
+        let all: Vec<String> = (0..settings).map(one).collect();
+        format!("[lint]\nIllegalRegex = [{}]\n", all.join(", "))
+    }
+
+    #[test]
+    fn all_patterns_have_one_limit() {
+        // the same one a hundred times is compiled once
+        let same = Config::parse(&heavy(100, |_| 0)).unwrap();
+        let few = Config::parse(&heavy(10, |i| i)).unwrap();
+        let e = Config::parse(&heavy(100, |i| 100 + i)).unwrap_err();
+        assert!(e.contains("`lint.IllegalRegex.regex`: "), "{e}");
+        assert!(e.contains("more than 8 MB of memory"), "{e}");
+        // what the refused one had is free again, and so is what is dropped
+        assert!(!pattern::over());
+        drop((same, few));
+        for round in 0..5 {
+            Config::parse(&heavy(25, |i| 100 * round + i)).unwrap();
+        }
+        // several configs together
+        let held: Vec<_> = (0..5)
+            .map(|round| Config::parse(&heavy(10, |i| 100 * round + i)))
+            .collect();
+        assert!(held[0].is_ok() && held[4].is_err());
+        drop(held);
+        // those that are too large to compile count for the time that took
+        let _hold = pattern::hold();
+        for i in 0..100 {
+            let p = pattern::Pattern::new(&format!("(?:(?:a{{90}}){{90}}){{90}}{i}")).unwrap();
+            assert!(p.check().is_err());
+        }
+        assert!(pattern::over());
+    }
+
+    #[test]
+    fn configs_are_kept_until_a_file_of_theirs_changes() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        let mut kept = Kept::default();
+        let mut of = || {
+            let mut r = Resolver::new(None, None);
+            r.kept = Some(std::mem::take(&mut kept));
+            let cfg = r.of(&root.join("sub/A.groovy"));
+            kept = r.kept.unwrap();
+            cfg
+        };
+        write(".groovyfmt.toml", "indent = 2\n");
+        let first = of().unwrap();
+        assert!(Arc::ptr_eq(&first, &of().unwrap()), "read once");
+        write(".groovyfmt.toml", "indent = 16\n");
+        assert_eq!(of().unwrap().style.indent, 16, "changed");
+        write(".groovyfmt.toml", "indent = \n");
+        assert!(of().is_err() && of().is_err());
+        write(".groovyfmt.toml", "indent = 5\n");
+        assert_eq!(of().unwrap().style.indent, 5, "mended");
+        write("sub/.groovyfmt.toml", "indent = 3\n");
+        assert_eq!(of().unwrap().style.indent, 3, "a nearer one");
+        std::fs::remove_file(root.join("sub/.groovyfmt.toml")).unwrap();
+        assert_eq!(of().unwrap().style.indent, 5, "which is gone");
+        std::fs::remove_file(root.join(".groovyfmt.toml")).unwrap();
+        // one for npm-groovy-lint, with a ruleset that comes and changes
+        write(".groovylintrc.json", "{\"codenarcRulesets\": \"r.xml\"}");
+        let set = |rule: &str| {
+            let class = format!("org.codenarc.rule.x.{rule}Rule");
+            write(
+                "r.xml",
+                &format!(
+                    "<ruleset xmlns=\"http://codenarc.org/ruleset/1.0\"><rule class=\"{class}\"/></ruleset>"
+                ),
+            );
+        };
+        assert!(!of().unwrap().rule_enabled("NoDef"));
+        set("NoDef");
+        assert!(of().unwrap().rule_enabled("NoDef"), "a new ruleset");
+        set("SystemExit");
+        let cfg = of().unwrap();
+        assert!(!cfg.rule_enabled("NoDef") && cfg.rule_enabled("SystemExit"));
+        assert!(Arc::ptr_eq(&cfg, &of().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //! diagnostics run, so an edited `.groovyfmt.toml` applies from the next one.
 
 use crate::baseline::Baseline;
-use crate::config::{Config, Resolver};
+use crate::config::{Config, Kept, Resolver};
 use crate::equiv::non_whitespace;
 use crate::fix::{self, Fix};
 use crate::format::{Outcome, format};
@@ -440,6 +440,8 @@ struct Server {
     projects: lint::Projects,
     /// Each baseline file, with its `Stamp` when read: parsed again only when it changed
     baselines: RefCell<HashMap<PathBuf, (lint::Stamp, Arc<Baseline>)>>,
+    /// The configs read, each again only when it changed
+    configs: RefCell<Kept>,
     /// What the client was told of configurations for npm-groovy-lint, each once
     told: RefCell<HashSet<String>>,
     /// The client asks for a code action's edit when the user picks it (`codeAction/resolve`)
@@ -468,6 +470,7 @@ impl Server {
             utf8: false,
             docs: HashMap::new(),
             baselines: RefCell::default(),
+            configs: RefCell::default(),
             told: RefCell::default(),
             resolves: false,
         }
@@ -477,10 +480,11 @@ impl Server {
         if doc.text.len() as u64 > MAX_FILE_BYTES {
             return Setup::Off;
         }
-        // ponytail: a fresh resolver per call re-reads the configs above the file each time
-        // (a few stats and small reads), so an edited config applies without file watching
+        // a fresh resolver looks for the configs above the file each time (a few stats), and
+        // `Kept` for changes to them, so an edited or a new one applies without file watching
         let mut res = Resolver::new(self.fixed.clone(), self.indent);
-        match res.excluded(&doc.path).and_then(|ex| {
+        res.kept = Some(self.configs.take());
+        let setup = match res.excluded(&doc.path).and_then(|ex| {
             if ex {
                 Ok(None)
             } else {
@@ -490,7 +494,9 @@ impl Server {
             Ok(None) => Setup::Off,
             Ok(Some(c)) => Setup::Cfg(c),
             Err(e) => Setup::Broken(e),
-        }
+        };
+        self.configs.replace(res.kept.take().unwrap_or_default());
+        setup
     }
 
     /// The config's baseline as it is on disk now, and the document's path in it.
