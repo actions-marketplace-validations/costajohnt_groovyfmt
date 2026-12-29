@@ -356,7 +356,7 @@ pub fn from_codenarc(rule: &str, name: &str, value: &str) -> Result<toml::Value,
 pub fn joined(rule: &str, name: &str, items: &[String]) -> Option<String> {
     match find(rule, name)?.default {
         Preset::Names(_) | Preset::Modifiers => {}
-        Preset::List(_) if !items.iter().any(|i| i.contains(',')) => {}
+        Preset::List(_) | Preset::Regexes(_) if !items.iter().any(|i| i.contains(',')) => {}
         _ => return None,
     }
     Some(items.join(","))

@@ -2257,12 +2257,14 @@ mod tests {
             r#"{"rules": {"DuplicateNumberLiteral": {"ignoreNumbers": [0, 1, -1]},
                 "UnusedVariable": {"ignoreVariableNames": ["tmp*", "x"]}, "DeadCode": {"doNotApplyToClassNames": []},
                 "DuplicateStringLiteral": {"ignoreStrings": ["a, b", "c"]}, "LineLength": {"length": [120]},
-                "MethodName": {"regex": ["a", "b"]}, "UnusedImport": {"applyToFileNames": [["a"]]}}}"#,
+                "MethodName": {"regex": ["a", "b"]},
+                "JUnitTestMethodWithoutAssert": {"assertMethodPatterns": ["check.*", "is[AB]"]}, "UnusedImport": {"applyToFileNames": [["a"]]}}}"#,
         );
         let t = import(&[f]).unwrap().toml();
         for want in [
             "DuplicateNumberLiteral = { ignoreNumbers = \"0,1,-1\" }",
             "UnusedVariable = { ignoreVariableNames = \"tmp*,x\" }",
+            "JUnitTestMethodWithoutAssert = { assertMethodPatterns = \"check.*,is[AB]\" }",
             "DeadCode = { doNotApplyToClassNames = \"\" }",
             // one text holding a comma, a number, a pattern and a list in a list aren't lists
             "DuplicateStringLiteral = true",

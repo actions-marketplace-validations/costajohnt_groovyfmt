@@ -4,6 +4,7 @@
 //! An operator calls the method, so a fix is only a matter of parentheses. What was run on
 //! Groovy 2.4, 3, 4 and 5 is in the tests.
 
+use super::ast::{operator, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::shorter::is_whole;
 use super::simplify::moved;
@@ -394,10 +395,12 @@ fn is_operand(n: Node) -> bool {
     )
 }
 
-/// Whether `n` is all that is between two parentheses.
+/// Whether `n` is all that is between two parentheses, or in the `${ }` of a string.
 fn in_parentheses(src: &str, n: Node) -> bool {
-    src[..n.start_byte()].trim_end().ends_with('(')
-        && src[n.end_byte()..].trim_start().starts_with(')')
+    let before = src[..n.start_byte()].trim_end();
+    let after = src[n.end_byte()..].trim_start();
+    (before.ends_with('(') && after.starts_with(')'))
+        || (before.ends_with("${") && after.starts_with('}'))
 }
 
 /// Whether `n` follows a name or a value on its line, as in `println a.plus(b).c`, where
@@ -430,38 +433,112 @@ fn before_word(src: &str, n: Node) -> bool {
     }
 }
 
-fn call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+/// A call of one of the methods in `CALLS` that an operator can stand for.
+struct Operation<'t> {
+    on: Node<'t>,
+    name: &'t str,
+    rule: &'static str,
+    op: &'static str,
+    args: Vec<Node<'t>>,
+}
+
+fn operation<'t>(cx: &Cx<'t, '_>, n: Node<'t>) -> Option<Operation<'t>> {
     let src = cx.src;
     // most calls are none of these
-    let Some((Some(on), name)) = called(src, n) else {
-        return;
-    };
-    let Some((_, rule, op)) = CALLS.iter().find(|c| c.0 == name) else {
-        return;
-    };
+    let (on, name) = called(src, n)?;
+    let on = on?;
+    let (_, rule, op) = *CALLS.iter().find(|c| c.0 == name)?;
     let by_dot = n
         .child_by_field_name("function")
         .is_some_and(|f| f.kind() == "field_access");
     let args = arguments(n);
     let wanted = if name == "putAt" { 2 } else { 1 };
     if !by_dot || n.child_by_field_name("closure").is_some() || args.len() != wanted {
-        return;
+        return None;
     }
     let odd = |a: &Node| {
         matches!(a.kind(), "named_argument" | "map_entry") || text(*a, src).starts_with('*')
     };
     let receiver = text(on, src);
-    if args.iter().any(odd)
+    let other = args.iter().any(odd)
         || receiver == "super"
         // a static method, which is no operator
         || (on.kind() == "identifier" && receiver.starts_with(char::is_uppercase))
         || (receiver == "this" && cx.options.bool(rule, "ignoreThisReference"))
-        || (name == "div" && matches!(args[0].kind(), "string_literal" | "closure"))
+        || (name == "div" && matches!(args[0].kind(), "string_literal" | "closure"));
+    (!other).then_some(Operation {
+        on,
+        name,
+        rule,
+        op,
+        args,
+    })
+}
+
+/// Whether `a op b op c` is `(a op b) op c`.
+fn from_the_left(op: &str) -> bool {
+    op != "**"
+}
+
+/// `on op a`, where `on` can be calls of the same method: `a.plus(b).plus(c)` is `a + b + c`.
+fn operands<'t>(cx: &Cx<'t, '_>, call: &Operation<'t>) -> String {
+    let src = cx.src;
+    let op = call.op;
+    let mut on = call.on;
+    let mut args = vec![call.args[0]];
+    while from_the_left(op)
+        && let Some(o) = operation(cx, on)
+        && o.op == op
+        && o.on.kind() != "closure"
     {
-        return;
+        args.push(o.args[0]);
+        on = o.on;
     }
+    // `(a + b).plus(c)`, on one line: a line break would end the statement
+    let first = text(on, src);
+    let inner = unparen(on);
+    let bare = inner.kind() == "binary_expression"
+        && operator(inner) == op
+        && from_the_left(op)
+        && !first.contains('\n');
+    let mut all = if bare { text(inner, src) } else { first }.to_string();
+    for a in args.iter().rev() {
+        let t = text(*a, src);
+        all += &if is_operand(*a) {
+            format!(" {op} {t}")
+        } else {
+            format!(" {op} ({t})")
+        };
+    }
+    all
+}
+
+/// Whether `n` is on the left of the same operator: `n + c`.
+fn is_left_of(cx: &Cx, n: Node, op: &str) -> bool {
+    from_the_left(op)
+        && cx.parent(n).is_some_and(|p| {
+            p.kind() == "binary_expression"
+                && operator(p) == op
+                && p.child_by_field_name("left") == Some(n)
+        })
+}
+
+fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
+    let src = cx.src;
+    let Some(call) = operation(cx, n) else { return };
+    let Operation {
+        on,
+        name,
+        rule,
+        op,
+        ref args,
+    } = call;
+    let receiver = text(on, src);
     // elsewhere the operation goes in parentheses
-    let bare = cx.statement(n).is_some() || is_whole(cx, n) || in_parentheses(src, n);
+    let bare = cx.statement(n).is_some()
+        || is_whole(cx, n)
+        || in_parentheses(src, n)
+        || is_left_of(cx, n, op);
     let sure = !cx.shorter().is_static(cx)
         && !before_word(src, n)
         && match name {
@@ -498,17 +575,8 @@ fn call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
                     text(args[1], src)
                 ),
                 _ => {
-                    let a = text(args[0], src);
-                    let a = if is_operand(args[0]) {
-                        a.to_string()
-                    } else {
-                        format!("({a})")
-                    };
-                    if bare {
-                        format!("{receiver} {op} {a}")
-                    } else {
-                        format!("({receiver} {op} {a})")
-                    }
+                    let whole = operands(cx, &call);
+                    if bare { whole } else { format!("({whole})") }
                 }
             })
         })
@@ -724,11 +792,39 @@ mod tests {
 
     #[test]
     fn calls_in_calls() {
-        // one round for each
+        // one round for a chain, and one for each call in an argument
         let rule = "ExplicitCallToPlusMethod";
+        for (before, after) in [
+            ("a.plus(b).plus(c.plus(d))", "a + b + (c + d)"),
+            ("a.plus(b).plus(c)", "a + b + c"),
+            ("a.plus(b).plus(c).d", "(a + b + c).d"),
+            ("a.plus(b) + c", "a + b + c"),
+            ("c + a.plus(b)", "c + (a + b)"),
+            ("a.plus(b) - c", "(a + b) - c"),
+            ("(a + b).plus(c)", "a + b + c"),
+            ("(a - b).plus(c)", "(a - b) + c"),
+            ("(a\n + b).plus(c)", "(a\n + b) + c"),
+            ("a\n  .plus(b)\n  .plus(c)", "a + b + c"),
+            ("a.plus(b).minus(c).plus(d)", "(a + b).minus(c) + d"),
+            (
+                "\"${a.plus(b)} ${ a.plus(b).c }\"",
+                "\"${a + b} ${ (a + b).c }\"",
+            ),
+        ] {
+            assert_eq!(
+                fixed(&format!("x = {before}\n"), rule),
+                (format!("x = {after}\n"), vec![])
+            );
+        }
+        let shift = "ExplicitCallToLeftShiftMethod";
+        fixes(shift, &[("a.leftShift(b).leftShift(c)\n", "a << b << c\n")]);
+        // `**` groups from the right in some versions of Groovy
+        let power = "ExplicitCallToPowerMethod";
+        fixes(power, &[("x = a.power(b) ** c\n", "x = (a ** b) ** c\n")]);
+        let long = format!("x = a{}\n", ".plus(b)".repeat(100));
         assert_eq!(
-            fixed("x = a.plus(b).plus(c.plus(d))\n", rule),
-            ("x = (a + b) + (c + d)\n".to_string(), vec![])
+            fixed(&long, rule).0,
+            format!("x = a{}\n", " + b".repeat(100))
         );
     }
 
