@@ -505,15 +505,18 @@ pub(super) fn unused_parameters(
     for p in all {
         let name = text(p.name, src);
         if uses(&idx, name, p.method.byte_range(), p.name.start_byte()) == 0 {
-            v.push(at(
-                p.name,
-                parameter_rule(p.method),
-                format!(
-                    "{} never uses its parameter {name}; remove it, or use it",
-                    quoted(name_of(src, p.method)),
-                    name = quoted(name)
-                ),
-            ));
+            v.push(Violation {
+                method_line: Some(p.method.start_position().row + 1),
+                ..at(
+                    p.name,
+                    parameter_rule(p.method),
+                    format!(
+                        "{} never uses its parameter {name}; remove it, or use it",
+                        quoted(name_of(src, p.method)),
+                        name = quoted(name)
+                    ),
+                )
+            });
         }
     }
 }

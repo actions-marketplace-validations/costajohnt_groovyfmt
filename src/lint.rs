@@ -227,6 +227,9 @@ pub struct Violation {
     /// UnusedPrivateField and UnusedPrivateMethod: the type declaring the member (`None`
     /// at a script's top level), which another file must name to use it
     pub owner: Option<String>,
+    /// UnusedMethodParameter and its private form: the line the method starts on, where CodeNarc
+    /// reports it, so a comment that suppresses CodeNarc's report is there.
+    pub method_line: Option<usize>,
 }
 
 /// `--fix`'s change for one violation: the bytes `range` become `with` (empty: deleted).
@@ -310,6 +313,7 @@ pub fn lint_opt_in(
         fix: None,
         span: 0..0,
         owner: None,
+        method_line: None,
     });
     vs.splice(0..0, cut);
     Ok(vs)
@@ -588,6 +592,7 @@ fn at(n: Node, rule: &'static str, message: String) -> Violation {
         fix: None,
         span: n.byte_range(),
         owner: None,
+        method_line: None,
     }
 }
 
