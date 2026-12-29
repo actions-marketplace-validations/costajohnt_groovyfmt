@@ -1,7 +1,8 @@
 //! Rules on comparisons and conditions: constant, contradictory, repeated or misread ones.
 
 use super::super::ast::{
-    Lazy, call_args, called_method, is_path, operator, parent_past_parens, plain_quoted, unparen,
+    Lazy, call_args, called_method, in_parens, is_path, operator, parent_past_parens, plain_quoted,
+    unparen,
 };
 use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use crate::text;
@@ -148,7 +149,7 @@ pub(super) fn dereferenced(n: Node) -> Option<Node> {
         n = match n.kind() {
             "unary_expression" => n.child_by_field_name("operand")?,
             "binary_expression" => n.child_by_field_name("left")?,
-            "parenthesized_expression" => n.named_child(0)?,
+            "parenthesized_expression" => in_parens(n)?,
             "method_invocation" => {
                 let f = n.child_by_field_name("function")?;
                 if f.kind() != "field_access" {

@@ -956,6 +956,8 @@ mod tests {
         // the bodies of nested `finally` blocks, and the classes around the members of one
         for (what, unit, close) in [
             ("finally", "try { a() } finally {\n", "return 1\n}\n"),
+            // SpockUnassertedCondition, on the call around each closure
+            ("nested closures in expect", "x.each {\n", "a.b == 1\n}\n"),
             (
                 "nested classes",
                 "class A { private int b\nprivate c() { }\nprivate static d() { }\n",
@@ -963,7 +965,15 @@ mod tests {
             ),
         ] {
             let run = |n: usize| {
-                let src = format!("{}{}", unit.repeat(n), close.repeat(n));
+                let (head, tail) = if what.ends_with("expect") {
+                    (
+                        "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
+                        "} }\n",
+                    )
+                } else {
+                    ("", "")
+                };
+                let src = format!("{head}{}{}{tail}", unit.repeat(n), close.repeat(n));
                 std::hint::black_box(lint(&src).expect("parses"));
             };
             crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
