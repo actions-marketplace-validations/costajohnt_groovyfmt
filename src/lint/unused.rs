@@ -969,7 +969,7 @@ mod tests {
         // each class by itself, and a script's method anywhere in it
         for (src, lines) in [
             (
-                "class A {\n  private A minus(A o) { this }\n  class B {\n    private B minus(B o) { this }\n  }\n  def f(A a) { a - a }\n}\n",
+                "class A {\n  private A minus(A o) { this }\n  class B {\n    private B plus(B o) { this }\n  }\n  def f(A a) { a - a + a }\n}\n",
                 vec![4],
             ),
             (
