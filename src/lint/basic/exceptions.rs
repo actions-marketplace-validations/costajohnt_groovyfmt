@@ -107,7 +107,7 @@ pub(super) fn void_returns(
     // method before Groovy 5
     if kind == "constructor_declaration" && is_method(src, m, around)
         || name == "main" && tree.parent(m).is_some_and(|p| p.kind() == "source_file")
-        || *pipeline && !annotations(src, m).contains(&"NonCPS")
+        || !annotations(src, m).contains(&"NonCPS") && *pipeline
     {
         return;
     }

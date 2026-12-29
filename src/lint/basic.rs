@@ -813,6 +813,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn void_method_of_a_shared_library() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-library-{}", std::process::id()));
+        let src = "class A {\n void f() { return 1 }\n @NonCPS\n void g() { return 1 }\n}\n";
+        for d in [
+            "lib/src/org/x",
+            "lib/vars",
+            "text/src",
+            "text/vars",
+            "app/src",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("lib/vars/deploy.groovy"), "").unwrap();
+        std::fs::write(root.join("text/vars/deploy.txt"), "").unwrap();
+        // the file itself needn't be on disk, as with stdin
+        let found = [
+            "lib/src/org/x/A.groovy",
+            "lib/test/../src/A.groovy",
+            "lib/test/A.groovy",
+            "text/src/A.groovy",
+            "app/src/A.groovy",
+        ]
+        .map(|path| {
+            let found = super::super::lint_file(&root.join(path), src).unwrap();
+            let lines = found.iter().filter(|v| v.rule == "VoidMethodReturnsValue");
+            (path, lines.map(|v| v.line).collect::<Vec<_>>())
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+        let want = [vec![4], vec![4], vec![2, 4], vec![2, 4], vec![2, 4]];
+        assert_eq!(found.clone().map(|(_, lines)| lines), want, "{found:?}");
+    }
+
     /// Jenkins rewrites the methods of a pipeline (workflow-cps's `CpsTransformer`): the body
     /// becomes a `throw`, and what it returned the value of the call.
     #[test]

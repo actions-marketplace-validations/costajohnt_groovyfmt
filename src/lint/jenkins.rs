@@ -322,8 +322,9 @@ fn step_pipelines(src: &Source, n: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
-/// Whether Jenkins surely runs the file as a pipeline, by its name or by what is at its top level:
-/// `pipeline { }`, `node { }`, `library` or `@Library`. A class of a shared library doesn't show it.
+/// Whether Jenkins runs the file as a pipeline, by its name, by what is at its top level
+/// (`pipeline { }`, `node { }`, `library` or `@Library`), or as a class of a shared library. The
+/// last looks on disk.
 pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy());
     let root = src.root();
@@ -336,6 +337,21 @@ pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
                 || !n.kind().ends_with("_declaration") && matches!(first, Some("node" | "library"))
                 || t.starts_with("@Library")
         })
+        || library_class(path)
+}
+
+/// A class of a shared library: under a `src` directory with a `vars` beside it that has a step.
+fn library_class(path: &Path) -> bool {
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let path = crate::config::normalize(&path);
+    let mut sources = path.ancestors().skip(1).filter(|d| d.ends_with("src"));
+    sources.any(|src| {
+        let steps = std::fs::read_dir(src.with_file_name("vars"));
+        let mut steps = steps.into_iter().flatten().flatten();
+        steps.any(|e| library_step(&e.path()))
+    })
 }
 
 /// A shared library's global step, `vars/<name>.groovy`, whose `call` method Jenkins runs
