@@ -115,7 +115,7 @@ samples: Channel<Sample> { path 'fastq' }
 def isEven(n: Integer) -> Boolean { n % 2 == 0 }
 ```
 
-A file with it is skipped with a `ParseError`. npm-groovy-lint can't read most such files either, but it can some: of 661 `.nf` files in public repositories, 13 don't parse here, and npm-groovy-lint has a parse error for 9 of those and none for 4. There is no setting that leaves out single files next to a `.groovylintrc.json`. Name the directories to lint, or convert the configuration to a `.groovyfmt.toml`, with which no `.nf` file is searched for.
+A file with it is skipped with a `ParseError`. npm-groovy-lint can't read most such files either, but it can some: of 661 `.nf` files in public repositories, 13 don't parse here, and npm-groovy-lint has a parse error for 9 of those and none for 4. There is no setting that leaves out single files next to a `.groovylintrc.json`. Name the directories to lint, or convert the configuration to a `.groovyfmt.toml`, with which no `.nf` file is searched for. `--import-codenarc` says so in its result when there are any.
 
 ## Changing less
 

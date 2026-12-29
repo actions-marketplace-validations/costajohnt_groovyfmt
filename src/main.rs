@@ -1,4 +1,5 @@
 use groovyfmt::baseline::{self, Baseline};
+use groovyfmt::codenarc;
 use groovyfmt::config::{self, Config, Resolver};
 use groovyfmt::fileio::{FORCE, read, read_as, write_atomic, write_new};
 use groovyfmt::fix::{self, Fix};
@@ -12,7 +13,7 @@ use groovyfmt::output::{
 use groovyfmt::printable;
 use groovyfmt::report;
 use groovyfmt::syntax;
-use groovyfmt::walk::{Configs, LINTS, WALK_FAILED, WALK_VERBOSE, collect, par_map};
+use groovyfmt::walk::{Configs, LINTS, WALK_FAILED, WALK_VERBOSE, collect, has_nextflow, par_map};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -694,13 +695,21 @@ fn explain(name: &str, cfg: &Config) -> i32 {
 
 /// `--import-codenarc`: the config on stdout, with `-v` each rule's source on stderr.
 fn import_codenarc(a: &Args) -> i32 {
-    let im = groovyfmt::codenarc::import(&a.paths).unwrap_or_else(|e| die(e));
+    let im = codenarc::import(&a.paths).unwrap_or_else(|e| die(e));
     // text from the files (values, statements in notes) can't carry terminal controls
     let shown = |s: String| s.lines().map(|l| printable(l) + "\n").collect::<String>();
     if a.verbose {
         eprint!("{}", shown(im.details()));
     }
     print_raw(&shown(im.toml()));
+    let npm = a.paths.iter().filter(|p| codenarc::for_npm(p));
+    let mut dirs = npm.map(|p| match p.parent() {
+        Some(d) if d != Path::new("") => d,
+        _ => Path::new("."),
+    });
+    if dirs.any(has_nextflow) {
+        say("#\n# There are Nextflow files (*.nf) here. npm-groovy-lint lints them, and so does groovyfmt --lint as\n# long as it reads npm-groovy-lint's configuration. With a .groovyfmt.toml it doesn't look for them.");
+    }
     0
 }
 

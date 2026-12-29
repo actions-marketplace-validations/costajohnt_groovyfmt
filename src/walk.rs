@@ -29,6 +29,17 @@ fn nextflow(p: &Path, cfg: &Config) -> bool {
         && cfg.file.as_deref().is_some_and(crate::codenarc::for_npm)
 }
 
+/// Whether there is a Nextflow file in `dir`, where a run would look.
+pub fn has_nextflow(dir: &Path) -> bool {
+    entries(dir).unwrap_or_default().iter().any(|(p, kind)| {
+        if kind.is_dir() {
+            crate::skipped_dir(p).is_none() && has_nextflow(p)
+        } else {
+            kind.is_file() && p.extension().is_some_and(|e| e == "nf")
+        }
+    })
+}
+
 /// The config governing each file to process.
 pub type Configs = HashMap<PathBuf, Arc<Config>>;
 
