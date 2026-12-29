@@ -289,24 +289,35 @@ Println = true
 StatelessClass = true
 SystemErrPrint = true
 SystemOutPrint = true
+CouldBeSwitchStatement = false
+FactoryMethodName = false
+GetterMethodCouldBeProperty = true
+ImplementationAsType = true
+ImplicitClosureParameter = false
+JUnitPublicProperty = true
+JavaIoPackageAccess = false
+NestedForLoop = true
+NoDouble = false
+ParameterReassignment = true
+PrivateFieldCouldBeFinal = true
+StaticFieldsBeforeInstanceFields = true
+StaticMethodsBeforeInstanceMethods = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (44):
+# Enabled in the source, no groovyfmt equivalent yet (37):
 #   AbstractClassWithPublicConstructor, AssignCollectionSort, AssignCollectionUnique,
 #   ChainedTest, ConstantsOnlyInterface, CoupledTestCase, FinalClassWithProtectedMember,
-#   GetterMethodCouldBeProperty, ImplementationAsType, JUnitAssertAlwaysFails,
-#   JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage, JUnitPublicField,
-#   JUnitPublicProperty, JUnitSetUpCallsSuper, JUnitStyleAssertions,
-#   JUnitTearDownCallsSuper, JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown,
-#   JUnitUnnecessaryThrowsException, NestedForLoop, NoJavaUtilDate, NoScriptBindings,
-#   NonFinalSubclassOfSensitiveInterface, OneTopLevelClass, OptionalCollectionReturnType,
-#   OptionalField, OptionalMethodParameter, ParameterReassignment,
-#   PrivateFieldCouldBeFinal, PublicMethodsBeforeNonPublicMethods, StatelessSingleton,
-#   StaticFieldsBeforeInstanceFields, SwallowThreadDeath, SystemRunFinalizersOnExit,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VolatileLongOrDoubleField
+#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
+#   JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
+#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
+#   NoJavaUtilDate, NoScriptBindings, NonFinalSubclassOfSensitiveInterface,
+#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
+#   OptionalMethodParameter, PublicMethodsBeforeNonPublicMethods, StatelessSingleton,
+#   SwallowThreadDeath, SystemRunFinalizersOnExit, UseAssertEqualsInsteadOfAssertTrue,
+#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
+#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
+#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
+#   VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

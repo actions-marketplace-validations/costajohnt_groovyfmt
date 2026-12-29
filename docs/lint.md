@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 325 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 338 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -254,6 +254,13 @@ These rules have options of their own:
 | JUnitTestMethodWithoutAssert | `assertMethodPatterns` | `assert.*,should.*,fail.*,verify.*,expect.*` | regular expressions for the whole names of methods that check something, separated by commas outside of brackets |
 | StatelessClass | `ignoreFieldNames` | | fields to leave alone |
 | StatelessClass | `ignoreFieldTypes` | | types of fields to leave alone |
+| FactoryMethodName | `regex` | `(build.*\|create.*)` | the names to report |
+| GetterMethodCouldBeProperty | `ignoreMethodsWithOverrideAnnotation` | `false` | leave methods with `@Override` alone |
+| ImplicitClosureParameter | `allowUsingItAsParameterName` | `false` | leave `{ it -> ... }` alone |
+| JUnitPublicProperty | `ignorePropertyNames` | | properties to leave alone |
+| PrivateFieldCouldBeFinal | `ignoreFieldNames` | | fields to leave alone |
+| PrivateFieldCouldBeFinal | `ignoreJpaEntities` | `false` | leave classes marked `@Entity` or `@MappedSuperclass` alone |
+| StaticMethodsBeforeInstanceMethods | `ignoreMethodNames` | | methods to leave alone |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -769,6 +776,35 @@ Where these differ from CodeNarc on purpose:
 - JUnitTestMethodWithoutAssert follows calls to other methods of the file.
 - JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
 - Println leaves a file alone that has a `println` or `print` method anywhere in it.
+
+### Style
+
+| Rule | Default | Flags |
+|---|---|---|
+| CouldBeSwitchStatement | off | three or more `if`s in a row, `else if` included, that compare the same variable or property with `==` or `instanceof` |
+| FactoryMethodName | off | a method named as the option `regex` says (`build...` or `create...`) in a class not named `...Builder`, and one named `create...` in a class that is; not one with `@Override` |
+| GetterMethodCouldBeProperty | off | a public `getX()` that only returns a number, string, boolean or `null`, a constant, or a name that starts with a capital; the option `ignoreMethodsWithOverrideAnnotation` leaves out those with `@Override` |
+| ImplementationAsType | off | a variable, field, parameter or return type declared as a collection class such as `ArrayList` or `ConcurrentHashMap`, or as `GregorianCalendar` |
+| ImplicitClosureParameter | off | each use of `it` in a closure without parameters, and, unless the option `allowUsingItAsParameterName` is on, a parameter named `it` |
+| JUnitPublicProperty | off | a property (a field without `public`, `protected`, `private` or an annotation) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec`, unless the option `ignorePropertyNames` has it; not in a Spock spec |
+| JavaIoPackageAccess | off | `new File(...)`, `new FileOutputStream(...)`, `new FileReader(...)` or `new RandomAccessFile(...)`; not in test files |
+| NestedForLoop | off | a `for` in another `for` |
+| NoDouble | off | a field, variable, parameter of a method or return type declared as `double` or `Double` |
+| ParameterReassignment | off | a parameter of a method or closure that is assigned to with `=` |
+| PrivateFieldCouldBeFinal | off | a private field without annotations that is set either where it is declared or in a constructor of its class, and nowhere else in the file; not one that `ignoreFieldNames` has, nor, with `ignoreJpaEntities`, one of a class marked `@Entity` or `@MappedSuperclass` |
+| StaticFieldsBeforeInstanceFields | off | a static field below a field of the instances |
+| StaticMethodsBeforeInstanceMethods | off | a static method below an instance method that is as visible as it (public, protected or private), unless the option `ignoreMethodNames` has it |
+
+None of these has a fix. Another file can see the change (a name, a type, the order of members that a report or a serializer lists), or the new name is for a person to choose.
+
+Where they differ from CodeNarc on purpose:
+
+- CouldBeSwitchStatement looks at `if`s that follow one another, not at one inside another, and reports a run of them once. A comparison with the value on the left (`1 == x`) doesn't count.
+- JUnitPublicProperty leaves Spock specs alone, where `def x = ...` is the usual way to set up what a feature uses. It also leaves out a property with an annotation, which the framework may need to be public, as JUnit 4 does for `@Rule`.
+- JavaIoPackageAccess leaves a class of the same name alone that the file imports from another package, and so does ImplementationAsType.
+- ParameterReassignment also looks at the parameters of a constructor.
+- PrivateFieldCouldBeFinal leaves out a static field that a constructor sets and a field that the constructor of another class sets, neither of which can be final. It also leaves out a field that a constructor sets again after the declaration, one that is set on another object (`copy.x = 1`) or by name (`new A(x: 1)`), a `volatile` one, and one with an annotation other than `@SuppressWarnings`, as many are for a framework that sets the field.
+- StaticMethodsBeforeInstanceMethods compares the methods of one class, not those of all classes in the file. Methods with `@PackageScope` are a group of their own; CodeNarc counts them as public.
 
 ### JUnit tests
 
