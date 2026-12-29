@@ -2062,7 +2062,7 @@ mod tests {
         for r in crate::lint::RULES {
             let ours = ["Jenkins", "Gradle", "Spock"]
                 .iter()
-                .any(|p| r.name.starts_with(p))
+                .any(|p| r.name.starts_with(p) && r.name != "SpockIgnoreRestUsed")
                 || matches!(
                     r.name,
                     "UnusedSuppression"
@@ -2555,7 +2555,7 @@ mod tests {
             &t,
             "IllegalClassMember = { allowedFieldModifiers = \"static final, private\", applyToClassNames = \"A\" }",
         );
-        assert!(!t.contains("ways"), "{t}");
+        assert!(!t.contains(" ways"), "{t}");
 
         let t = toml(
             "c.xml",

@@ -845,7 +845,7 @@ Where they differ from CodeNarc on purpose:
 | UseAssertTrueInsteadOfAssertEquals | off | `assertEquals` with `true` or `false` as one of its two values, in a test class; with the option `checkAssertStatements`, also `assert a == true` |
 | UseAssertTrueInsteadOfNegation | off | `assertFalse(!a)`, in a test class |
 
-A test class is one named `...Test`, `...Tests`, `...TestCase` or `...Spec`, or one that `applyToClassNames` lists. A script counts as a class with the name of its file. The code of an anonymous class counts for neither.
+A test class is one named `...Test`, `...Tests`, `...TestCase` or `...Spec`, or one that `applyToClassNames` lists. The code of a script or of an anonymous class is in no test class, also when the file is named `...Test.groovy`.
 
 None of these has a fix. Another assertion takes other types (`assertTrue(!list)` works, `assertFalse(list)` has no such method), may not be imported, and fails in another way. A `throws`, a field or a `setUp()` can matter to a class in another file. SpockIgnoreRestUsed is also in the `spock` preset.
 
@@ -857,7 +857,8 @@ Where these differ from CodeNarc on purpose:
 - JUnitSetUpCallsSuper and JUnitTearDownCallsSuper find the call anywhere in the method, as in `finally { super.tearDown() }`. They leave a class alone that extends nothing, where `super.setUp()` doesn't exist.
 - CoupledTestCase takes only a name that starts with a capital for a class: not `Data.someTest.run()`, nor a class named `Test`.
 - JUnitPublicField leaves the constants of an enum alone.
-- JUnitAssertEqualsConstantActualValue needs compiled classes in CodeNarc. groovyfmt goes by the imports: `assertEquals` imported from `org.junit.Assert` or `org.junit.jupiter.api.Assertions`, or called on one of these. It doesn't see a method that the class inherits. Of three arguments of JUnit 4's method, the actual value is the second or the third; where a literal doesn't show which, both have to be constants. It also looks at calls inside other calls, such as `list.each { assertEquals(it, 1) }`, which CodeNarc passes over.
+- Annotations count with their package too: `@org.junit.Test` is `@Test`.
+- JUnitAssertEqualsConstantActualValue needs compiled classes in CodeNarc. groovyfmt goes by the imports: `assertEquals` imported from `org.junit.Assert` or `org.junit.jupiter.api.Assertions`, or called on one of these. It doesn't see a method that the class inherits. Of three arguments of JUnit 4's method, the actual value is the second or the third; where a literal doesn't show which, both have to be constants. JUnit 5's method always has it second, also when a message follows, which CodeNarc takes for the value. It also looks at calls inside other calls, such as `list.each { assertEquals(it, 1) }`, which CodeNarc passes over.
 
 ### Layout
 

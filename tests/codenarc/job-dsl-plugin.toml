@@ -302,22 +302,35 @@ ParameterReassignment = true
 PrivateFieldCouldBeFinal = true
 StaticFieldsBeforeInstanceFields = true
 StaticMethodsBeforeInstanceMethods = false
+ChainedTest = true
+CoupledTestCase = true
+JUnitAssertAlwaysFails = true
+JUnitAssertAlwaysSucceeds = true
+JUnitAssertEqualsConstantActualValue = false
+JUnitFailWithoutMessage = true
+JUnitPublicField = true
+JUnitSetUpCallsSuper = true
+JUnitStyleAssertions = true
+JUnitTearDownCallsSuper = true
+JUnitUnnecessarySetUp = true
+JUnitUnnecessaryTearDown = true
+JUnitUnnecessaryThrowsException = true
+SpockIgnoreRestUsed = false
+UseAssertEqualsInsteadOfAssertTrue = true
+UseAssertFalseInsteadOfNegation = true
+UseAssertNullInsteadOfAssertEquals = true
+UseAssertSameInsteadOfAssertTrue = true
+UseAssertTrueInsteadOfAssertEquals = true
+UseAssertTrueInsteadOfNegation = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (37):
+# Enabled in the source, no groovyfmt equivalent yet (19):
 #   AbstractClassWithPublicConstructor, AssignCollectionSort, AssignCollectionUnique,
-#   ChainedTest, ConstantsOnlyInterface, CoupledTestCase, FinalClassWithProtectedMember,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   NoJavaUtilDate, NoScriptBindings, NonFinalSubclassOfSensitiveInterface,
-#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, PublicMethodsBeforeNonPublicMethods, StatelessSingleton,
-#   SwallowThreadDeath, SystemRunFinalizersOnExit, UseAssertEqualsInsteadOfAssertTrue,
-#   UseAssertFalseInsteadOfNegation, UseAssertNullInsteadOfAssertEquals,
-#   UseAssertSameInsteadOfAssertTrue, UseAssertTrueInsteadOfAssertEquals,
-#   UseAssertTrueInsteadOfNegation, UseCollectMany, UseCollectNested,
-#   VolatileLongOrDoubleField
+#   ConstantsOnlyInterface, FinalClassWithProtectedMember, NoJavaUtilDate,
+#   NoScriptBindings, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
+#   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter,
+#   PublicMethodsBeforeNonPublicMethods, StatelessSingleton, SwallowThreadDeath,
+#   SystemRunFinalizersOnExit, UseCollectMany, UseCollectNested, VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

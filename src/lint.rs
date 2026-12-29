@@ -1396,6 +1396,10 @@ mod tests {
             ("build.gradle", gradle),
             ("build.gradle", "apply plugin: 'maven'\n"),
             ("S.groovy", spock),
+            (
+                "ATest.groovy",
+                "import static org.junit.Assert.*\nassertEquals(a, 2)\n",
+            ),
         ] {
             emitted.extend(
                 lint_file(Path::new(name), src)

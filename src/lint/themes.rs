@@ -1046,12 +1046,6 @@ impl<'t> Cx<'t, '_> {
         })
     }
 
-    /// The name of the class that a script is, which is the file's.
-    pub fn file_stem(&self) -> &str {
-        let stem = self.path.file_stem();
-        stem.and_then(|s| s.to_str()).unwrap_or("")
-    }
-
     pub fn in_test_file(&self) -> bool {
         is_test_file(self.path)
     }

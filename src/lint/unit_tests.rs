@@ -11,7 +11,7 @@ use super::ast::{annotations, has_modifier, operator, params, unparen};
 use super::avoided::is_public;
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, arguments, block_statements, called, is_type, members, name_of};
-use super::themes::{named_types, type_name};
+use super::themes::{LONGEST_NAME, named_types, type_name};
 use super::{Rule, Violation, at, has_interpolation, import_has, import_name, quoted};
 use crate::text;
 use std::cell::OnceCell;
@@ -239,6 +239,8 @@ pub(super) struct Facts {
     methods: OnceCell<HashMap<String, bool>>,
     classes: OnceCell<HashMap<String, bool>>,
     package: OnceCell<String>,
+    /// Where each class starts and ends, by its name and in order.
+    places: OnceCell<HashMap<String, Vec<(usize, usize)>>>,
 }
 
 const JUNIT_4: &str = "org.junit.Assert";
@@ -267,12 +269,11 @@ fn looks_at(cx: &Cx, rule: &'static str, is_test: bool) -> bool {
     is_test || cx.options.is_set(rule, "applyToClassNames")
 }
 
-/// Whether the node is in a class with the name of a test, or in the code of such a script.
+/// Whether the node is in a class with the name of a test. A script is none, whatever its file
+/// is called.
 fn in_test(cx: &Cx) -> bool {
-    match cx.classes().next() {
-        Some(c) => is_type(c.kind()) && is_test_name(name_of(cx.src, c)),
-        None => cx.in_test_file(),
-    }
+    let class = cx.classes().next();
+    class.is_some_and(|c| is_type(c.kind()) && is_test_name(name_of(cx.src, c)))
 }
 
 fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
@@ -380,7 +381,7 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
         return;
     }
     let wants_true = name == "assertTrue";
-    if is_negated(src, value) {
+    if value.kind() == "unary_expression" && operator(value) == "!" {
         let (rule, better) = if wants_true {
             ("UseAssertFalseInsteadOfNegation", "assertFalse")
         } else {
@@ -570,14 +571,35 @@ fn coupled(cx: &Cx, n: Node, on: Node, v: &mut Vec<Violation>) {
     let Some(name) = other_test(cx, on) else {
         return;
     };
-    let own = cx.classes().any(|c| name_of(cx.src, c) == name) || cx.file_stem() == name;
-    if !own && looks_at(cx, RULE, in_test(cx)) {
+    if !is_around(cx, name, n) && looks_at(cx, RULE, in_test(cx)) {
         v.push(at(
             n,
             RULE,
             format!("This calls a method of another test, {}", quoted(name)),
         ));
     }
+}
+
+/// Whether a class called `name` is around `n`. Classes can be nested as deep as the file is
+/// long, so this doesn't go through those around each call. Two of one name can't be in each
+/// other, so only the last to start before `n` can be the one.
+fn is_around(cx: &Cx, name: &str, n: Node) -> bool {
+    let all = cx.unit_tests().places.get_or_init(|| {
+        let mut all: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        for c in cx.all().filter(|c| is_type(c.kind())) {
+            let name = name_of(cx.src, c);
+            if name.ends_with("Test") {
+                let place = (c.start_byte(), c.end_byte());
+                all.entry(name.to_string()).or_default().push(place);
+            }
+        }
+        all
+    });
+    let at = n.start_byte();
+    all.get(name).is_some_and(|places| {
+        let next = places.partition_point(|p| p.0 <= at);
+        next > 0 && places[next - 1].1 > at
+    })
 }
 
 fn new(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
@@ -628,22 +650,6 @@ fn boolean(src: &str, n: Node) -> Option<bool> {
         "false" | "Boolean.FALSE" => Some(false),
         _ => None,
     }
-}
-
-/// `!a`, `a !in b` or `a !instanceof B`.
-fn is_negated(src: &str, n: Node) -> bool {
-    let sides = match n.kind() {
-        "unary_expression" => return operator(n) == "!",
-        "instanceof_expression" => ["value", "type"],
-        "membership_expression" => ["element", "collection"],
-        _ => return false,
-    };
-    let [Some(a), Some(b)] = sides.map(|s| n.child_by_field_name(s)) else {
-        return false;
-    };
-    src[a.end_byte()..b.start_byte()]
-        .trim_start()
-        .starts_with('!')
 }
 
 #[derive(PartialEq)]
@@ -793,7 +799,7 @@ fn is_specification(cx: &Cx, n: Node) -> bool {
     if !cx.options.is_set(RULE, "specificationClassNames") {
         return false;
     }
-    let name = quoted(name_of(cx.src, n));
+    let name = name_of(cx.src, n);
     let package = cx.unit_tests().package.get_or_init(|| {
         let root = cx.root();
         let mut c = root.walk();
@@ -801,9 +807,10 @@ fn is_specification(cx: &Cx, n: Node) -> bool {
             .named_children(&mut c)
             .find(|k| k.kind() == "package_declaration");
         let name = package.and_then(|p| p.child_by_field_name("name"));
-        name.map_or_else(String::new, |p| {
-            quoted(text(p, cx.src)).split_whitespace().collect()
-        })
+        // each class asks for its full name, so a package longer than any real one is left out
+        name.map(|p| text(p, cx.src))
+            .filter(|p| p.len() <= LONGEST_NAME)
+            .map_or_else(String::new, |p| p.split_whitespace().collect())
     });
     [name.to_string(), format!("{package}.{name}")]
         .iter()
@@ -939,10 +946,9 @@ mod tests {
         assert_eq!(lines(&inner("ATest", "B"), rule), []);
         assert_eq!(lines(&inner("A", "BTest"), rule), [1]);
         silent(rule, &["new Object() { def g() { fail() } }"]);
-        // a script has the name of its file
+        // a script is no test class
         let script = "fail()\ndef f() { fail() }\n";
-        assert_eq!(lines_in("ATest.groovy", script, rule), [1, 2]);
-        assert_eq!(lines_in("A.groovy", script, rule), []);
+        assert_eq!(lines_in("ATest.groovy", script, rule), []);
         assert_eq!(lines_in("ATest.groovy", &class("A"), rule), []);
         // or the config says which
         let to = "{ applyToClassNames = '*Check' }";
@@ -1019,7 +1025,6 @@ mod tests {
         let nested =
             "class ATest {\n  static class BTest {\n    def f() { ATest.a(); BTest.a() }\n  }\n}\n";
         assert_eq!(lines(nested, rule), []);
-        assert_eq!(lines_in("ATest.groovy", "ATest.a()\n", rule), []);
     }
 
     #[test]
@@ -1146,8 +1151,6 @@ mod tests {
                 (same, "assertTrue", "a.is(b)"),
                 (same, "assertFalse", "a().is(b)"),
                 (no, "assertTrue", "!a"),
-                (no, "assertTrue", "a !instanceof B"),
-                (no, "assertTrue", "a !in b"),
                 (yes, "assertFalse", "!a"),
                 (yes, "assertFalse", "!(a == b)"),
             ] {
@@ -1174,7 +1177,7 @@ mod tests {
         silent(same, &["assertTrue(a.is(b, c))", "assertTrue(a.is(b).c)"]);
         silent(
             no,
-            &["assertFalse(!a)", "assertTrue(-a)", "assertTrue(a in b)"],
+            &["assertFalse(!a)", "assertTrue(-a)", "assertTrue(a !in b)"],
         );
         silent(yes, &["assertTrue(!a)", "assertFalse(a)"]);
     }
@@ -1476,5 +1479,67 @@ mod tests {
             check(format!("class ATest extends B {{\n{anonymous}}}\n"));
         };
         crate::scaling::assert_scales_up_to("setUp in setUp", bodies, 25, 200, 4, 8);
+    }
+
+    /// Of a class, everything there can be many of at once: what is worked out for each of one
+    /// may not read all of another.
+    #[test]
+    fn many_of_two_things_are_linear() {
+        let scales = |what: &str, src: &dyn Fn(usize) -> String| {
+            let run = |n: usize| {
+                std::hint::black_box(walk(&src(n)));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 500, 8_000, 4, 8);
+        };
+        let set_up = "void setUp() throws A { b() }\n";
+        scales("annotations and methods", &|n| {
+            let marks = "@A\n".repeat(n);
+            let methods = set_up.repeat(n);
+            format!("class ATest extends B {{\n{marks}void setUp() throws A {{ }}\n{methods}}}\n")
+        });
+        scales("exceptions and methods", &|n| {
+            let all = "A, ".repeat(n);
+            let methods = set_up.repeat(n);
+            format!("class ATest extends B {{\nvoid testA() throws {all}B {{ }}\n{methods}}}\n")
+        });
+        scales("interfaces, type parameters and methods", &|n| {
+            let all = "A, ".repeat(n);
+            let methods = set_up.repeat(n);
+            format!("class ATest<{all}B> extends C<{all}B> implements {all}B {{\n{methods}}}\n")
+        });
+        scales("fields and methods", &|n| {
+            let names = "a, ".repeat(n);
+            let fields = "@Rule public int a = 1\n".repeat(n);
+            let methods = set_up.repeat(n);
+            format!("class ATest extends B {{\npublic int {names}b\n{fields}{methods}}}\n")
+        });
+        scales("statements of setUp and methods", &|n| {
+            let statements = "a(); super.setUp(); ".repeat(n);
+            let methods = set_up.repeat(n);
+            format!("class ATest extends B {{\nvoid setUp() {{ {statements} }}\n{methods}}}\n")
+        });
+        scales("classes and calls", &|n| {
+            let classes = "class ATest extends B { def f() { ATest.a(); BTest.b() } }\n";
+            classes.repeat(n)
+        });
+        scales("arguments and assertions", &|n| {
+            let all = "a, ".repeat(n);
+            let calls = "assertEquals(true, a, 'b')\n".repeat(n);
+            format!("class ATest {{ def f() {{\nassertEquals({all}b)\n{calls}}} }}\n")
+        });
+        // each call in as many classes as there are calls
+        let deep = |n: usize| {
+            let open = "class ATest { def f() { BTest.a() }\n".repeat(n);
+            std::hint::black_box(walk(&format!("{open}{}\n", "}".repeat(n))));
+        };
+        crate::scaling::assert_scales_up_to("calls in classes", deep, 100, 1_600, 4, 8);
+        // a package as long as there are classes, which each have it in their full name
+        let package = |n: usize| {
+            let classes = "class ASpec { @IgnoreRest def b() { } }\n".repeat(n);
+            let src = format!("package {}a\n{classes}", "a.".repeat(n));
+            let to = "{ specificationClassNames = 'b.*' }";
+            std::hint::black_box(with("A.groovy", &src, "SpockIgnoreRestUsed", to));
+        };
+        crate::scaling::assert_scales_up_to("a package and classes", package, 500, 8_000, 4, 8);
     }
 }

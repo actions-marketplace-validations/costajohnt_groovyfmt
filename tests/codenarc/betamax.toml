@@ -302,28 +302,42 @@ ParameterReassignment = true
 PrivateFieldCouldBeFinal = true
 StaticFieldsBeforeInstanceFields = true
 StaticMethodsBeforeInstanceMethods = true
+ChainedTest = true
+CoupledTestCase = true
+JUnitAssertAlwaysFails = true
+JUnitAssertAlwaysSucceeds = true
+JUnitAssertEqualsConstantActualValue = false
+JUnitFailWithoutMessage = true
+JUnitPublicField = true
+JUnitSetUpCallsSuper = true
+JUnitStyleAssertions = true
+JUnitTearDownCallsSuper = true
+JUnitUnnecessarySetUp = true
+JUnitUnnecessaryTearDown = true
+JUnitUnnecessaryThrowsException = true
+SpockIgnoreRestUsed = false
+UseAssertEqualsInsteadOfAssertTrue = true
+UseAssertFalseInsteadOfNegation = true
+UseAssertNullInsteadOfAssertEquals = true
+UseAssertSameInsteadOfAssertTrue = true
+UseAssertTrueInsteadOfAssertEquals = true
+UseAssertTrueInsteadOfNegation = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (56):
+# Enabled in the source, no groovyfmt equivalent yet (38):
 #   AbstractClassWithPublicConstructor, AbstractClassWithoutAbstractMethod,
-#   AssignCollectionSort, AssignCollectionUnique, ChainedTest, ConstantsOnlyInterface,
-#   CoupledTestCase, CrapMetric, DirectConnectionManagement, EmptyMethodInAbstractClass,
-#   FinalClassWithProtectedMember, GrailsDomainHasEquals, GrailsDomainHasToString,
-#   GrailsDomainReservedSqlKeywordName, GrailsDomainStringPropertyMaxSize,
-#   GrailsDomainWithServiceReference, GrailsDuplicateConstraint, GrailsDuplicateMapping,
-#   GrailsPublicControllerMethod, GrailsServletContextReference, GrailsStatelessService,
-#   JUnitAssertAlwaysFails, JUnitAssertAlwaysSucceeds, JUnitFailWithoutMessage,
-#   JUnitPublicField, JUnitSetUpCallsSuper, JUnitStyleAssertions, JUnitTearDownCallsSuper,
-#   JUnitUnnecessarySetUp, JUnitUnnecessaryTearDown, JUnitUnnecessaryThrowsException,
-#   JdbcConnectionReference, JdbcResultSetReference, JdbcStatementReference, NoFloat,
-#   NoJavaUtilDate, NoScriptBindings, NonFinalSubclassOfSensitiveInterface,
-#   OneTopLevelClass, OptionalCollectionReturnType, OptionalField,
-#   OptionalMethodParameter, PublicInstanceField, PublicMethodsBeforeNonPublicMethods,
-#   StatelessSingleton, SwallowThreadDeath, SystemRunFinalizersOnExit,
-#   UseAssertEqualsInsteadOfAssertTrue, UseAssertFalseInsteadOfNegation,
-#   UseAssertNullInsteadOfAssertEquals, UseAssertSameInsteadOfAssertTrue,
-#   UseAssertTrueInsteadOfAssertEquals, UseAssertTrueInsteadOfNegation, UseCollectMany,
-#   UseCollectNested, VolatileLongOrDoubleField
+#   AssignCollectionSort, AssignCollectionUnique, ConstantsOnlyInterface, CrapMetric,
+#   DirectConnectionManagement, EmptyMethodInAbstractClass, FinalClassWithProtectedMember,
+#   GrailsDomainHasEquals, GrailsDomainHasToString, GrailsDomainReservedSqlKeywordName,
+#   GrailsDomainStringPropertyMaxSize, GrailsDomainWithServiceReference,
+#   GrailsDuplicateConstraint, GrailsDuplicateMapping, GrailsPublicControllerMethod,
+#   GrailsServletContextReference, GrailsStatelessService, JdbcConnectionReference,
+#   JdbcResultSetReference, JdbcStatementReference, NoFloat, NoJavaUtilDate,
+#   NoScriptBindings, NonFinalSubclassOfSensitiveInterface, OneTopLevelClass,
+#   OptionalCollectionReturnType, OptionalField, OptionalMethodParameter,
+#   PublicInstanceField, PublicMethodsBeforeNonPublicMethods, StatelessSingleton,
+#   SwallowThreadDeath, SystemRunFinalizersOnExit, UseCollectMany, UseCollectNested,
+#   VolatileLongOrDoubleField
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (2):
 #   GrailsDomainGormMethods, NonSerializableFieldInSerializableClass
