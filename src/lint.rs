@@ -1414,7 +1414,7 @@ mod tests {
         for (name, src) in [
             ("A.groovy", more),
             ("B.groovy", "// groovyfmt-ignore DeadCode\nprintln 1\n"),
-            ("C.groovy", "class D {\n}\n"),
+            ("C.groovy", "class D {\n void f() { return 1 }\n}\n"),
             ("Jenkinsfile", jenkins),
             (
                 "Jenkinsfile",
