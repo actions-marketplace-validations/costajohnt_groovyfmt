@@ -970,7 +970,10 @@ mod tests {
         }
         // each private method named as an operator looked for it in the whole class
         let run = |n: usize| {
-            let src = format!("class A {{\n{}}}\n", "private A minus(T1 a) { a }\n".repeat(n));
+            let src = format!(
+                "class A {{\n{}}}\n",
+                "private A minus(T1 a) { a }\n".repeat(n)
+            );
             std::hint::black_box(lint(&src).expect("parses"));
         };
         crate::scaling::assert_scales_up_to("operators", run, 1_000, 64_000, 4, 8);

@@ -505,7 +505,9 @@ fn assignment<'t>(
             let on = left.child_by_field_name("object")?;
             let key = left.child_by_field_name("index")?;
             if text(on, src) == "this" && key.kind() == "string_literal" {
-                assigned.set.insert(text(key, src).trim_matches(['\'', '"']));
+                assigned
+                    .set
+                    .insert(text(key, src).trim_matches(['\'', '"']));
             }
             return None;
         }

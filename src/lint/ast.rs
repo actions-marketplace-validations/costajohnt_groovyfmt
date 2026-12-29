@@ -319,10 +319,7 @@ pub(super) fn types_around<'a>(nodes: &[Node<'a>]) -> HashMap<usize, Node<'a>> {
         if !member && !(TYPES.contains(&kind) && n.child_by_field_name("body").is_some()) {
             continue;
         }
-        while around
-            .pop_if(|t| t.end_byte() <= n.start_byte())
-            .is_some()
-        {}
+        while around.pop_if(|t| t.end_byte() <= n.start_byte()).is_some() {}
         if !member {
             around.push(*n);
         } else if let Some(t) = around.last() {

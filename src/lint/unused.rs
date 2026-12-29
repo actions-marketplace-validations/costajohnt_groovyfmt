@@ -548,15 +548,12 @@ pub(super) fn check(
                     continue;
                 };
                 let name = text(n, src);
-                if !has_modifier(d, "private")
-                    || CALLED_BY_NAME.contains(&name)
-                    || {
-                        // a script's method can be called from all of it
-                        let class = around.get(&d.id());
-                        let body = class.and_then(|c| c.child_by_field_name("body"));
-                        operator_used(name, body.unwrap_or_else(|| tree.root()), &operators)
-                    }
-                {
+                if !has_modifier(d, "private") || CALLED_BY_NAME.contains(&name) || {
+                    // a script's method can be called from all of it
+                    let class = around.get(&d.id());
+                    let body = class.and_then(|c| c.child_by_field_name("body"));
+                    operator_used(name, body.unwrap_or_else(|| tree.root()), &operators)
+                } {
                     continue;
                 }
                 // `getFoo()` / `isFoo()` / `setFoo(x)` are also called as the property `foo`
@@ -980,9 +977,18 @@ mod tests {
                 vec![5],
             ),
             // nor its type parameters
-            ("class A<T> {\n  private int compareTo(A o) { 1 }\n}\n", vec![2]),
-            ("private minus(o) { }\nclass A { def f() { a - b } }\n", vec![]),
-            ("private minus(o) { }\nclass A { def f() { a + b } }\n", vec![1]),
+            (
+                "class A<T> {\n  private int compareTo(A o) { 1 }\n}\n",
+                vec![2],
+            ),
+            (
+                "private minus(o) { }\nclass A { def f() { a - b } }\n",
+                vec![],
+            ),
+            (
+                "private minus(o) { }\nclass A { def f() { a + b } }\n",
+                vec![1],
+            ),
         ] {
             assert_eq!(rules(src, "UnusedPrivateMethod"), lines, "{src}");
         }
