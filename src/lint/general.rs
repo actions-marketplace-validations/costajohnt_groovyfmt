@@ -420,19 +420,23 @@ pub(super) fn unescaped_dollars(src: &str, nodes: &[Node], about: &[Kind], v: &m
             1
         };
         let mut from = n.start_byte() + quotes;
-        let mut found = None;
         let mut c = n.walk();
+        // the pieces between the interpolations
+        let mut pieces = Vec::new();
         for part in n.named_children(&mut c) {
             if part.kind().ends_with("_interpolation") {
-                found = found.or_else(|| Some(from + lone_dollar(&src[from..part.start_byte()])?));
+                pieces.push(from..part.start_byte());
                 from = part.end_byte();
             }
         }
-        // the grammar leaves some interpolations as text, with strings of their own in them
-        let rest = &src[from..(n.end_byte() - quotes).max(from)];
-        if !rest.contains("${") {
-            found = found.or_else(|| Some(from + lone_dollar(rest)?));
+        pieces.push(from..(n.end_byte() - quotes).max(from));
+        // the grammar leaves some interpolations as text (`"""` holding `"${'$'}"`), and what
+        // comes after can be code
+        if pieces.iter().any(|p| src[p.clone()].contains("${")) {
+            continue;
         }
+        let mut found = pieces.into_iter();
+        let found = found.find_map(|p| Some(p.start + lone_dollar(&src[p])?));
         let Some(start) = found else { continue };
         let before = &src[n.start_byte()..start];
         let line = n.start_position().row + 1 + before.matches('\n').count();

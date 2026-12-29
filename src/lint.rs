@@ -833,6 +833,9 @@ mod tests {
             ("/$(a)$/", false),
             ("$/$(a)/$", false),
             ("a // $(b)", false),
+            // the grammar reads `"${` in `"""` as text
+            (r#""""f("${'$'}b/${'$'}c")""""#, false),
+            (r#""""{"v":"${a("${b}", '$1')}"}""""#, false),
         ] {
             let found_in = |src: &str| {
                 let vs = lint(src).unwrap();
