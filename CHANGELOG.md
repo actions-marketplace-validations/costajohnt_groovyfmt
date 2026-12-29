@@ -33,6 +33,8 @@
 
 ### Fixed
 
+- A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
+  A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
 - A command call whose argument starts with a name reads as one statement: `println x`, `delete fileTree(dir) { ... }`, `foo a + b`. It read as two, or with a closure as a method `fileTree` whose type is `delete`. `String x` with no value is a declaration, `f { }.g()` calls `g` on what `f` returns, and a `/* */` at the start of a line no longer joins its statement to the one before. In 24,072 files of seven open source projects, 1,898 read differently.
   - Lint rules see these as they are. UnusedVariable also reports an unused `String x`, and UnnecessarySetter `setB c`. UnusedMethodParameter, MethodSize and ImplicitReturnStatement no longer take a call for a method, and GradleRemovedApi no longer reports a bare read of a report's `destination`.
   - `--fix` now also turns `f({ x }).g()` into `f { x }.g()` (ClosureAsLastMethodParameter) and takes the `def` out of `def String x` with no value (UnnecessaryDefInVariableDeclaration).
