@@ -259,25 +259,48 @@ IfStatementCouldBeTernary = true
 InvertedCondition = true
 InvertedIfElse = false
 TernaryCouldBeElvis = true
+ExplicitArrayListInstantiation = true
+ExplicitCallToAndMethod = true
+ExplicitCallToCompareToMethod = true
+ExplicitCallToDivMethod = false
+ExplicitCallToEqualsMethod = true
+ExplicitCallToGetAtMethod = true
+ExplicitCallToLeftShiftMethod = true
+ExplicitCallToMinusMethod = true
+ExplicitCallToModMethod = false
+ExplicitCallToMultiplyMethod = true
+ExplicitCallToOrMethod = true
+ExplicitCallToPlusMethod = true
+ExplicitCallToPowerMethod = true
+ExplicitCallToPutAtMethod = true
+ExplicitCallToRightShiftMethod = true
+ExplicitCallToXorMethod = true
+ExplicitHashMapInstantiation = true
+ExplicitHashSetInstantiation = false
+ExplicitLinkedHashMapInstantiation = true
+ExplicitLinkedListInstantiation = false
+ExplicitStackInstantiation = true
+ExplicitTreeSetInstantiation = true
+CloseWithoutCloseable = false
+Instanceof = false
+JUnitPublicNonTestMethod = false
+JUnitTestMethodWithoutAssert = false
+Println = false
+StatelessClass = true
+SystemErrPrint = false
+SystemOutPrint = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (48):
+# Enabled in the source, no groovyfmt equivalent yet (29):
 #   AssignCollectionSort, AssignCollectionUnique, CouldBeSwitchStatement,
-#   ExplicitArrayListInstantiation, ExplicitCallToAndMethod,
-#   ExplicitCallToCompareToMethod, ExplicitCallToEqualsMethod, ExplicitCallToGetAtMethod,
-#   ExplicitCallToLeftShiftMethod, ExplicitCallToMinusMethod,
-#   ExplicitCallToMultiplyMethod, ExplicitCallToOrMethod, ExplicitCallToPlusMethod,
-#   ExplicitCallToPowerMethod, ExplicitCallToPutAtMethod, ExplicitCallToRightShiftMethod,
-#   ExplicitCallToXorMethod, ExplicitHashMapInstantiation,
-#   ExplicitLinkedHashMapInstantiation, ExplicitStackInstantiation,
-#   ExplicitTreeSetInstantiation, JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag,
-#   JavadocEmptyExceptionTag, JavadocEmptyFirstLine, JavadocEmptyLastLine,
-#   JavadocEmptyParamTag, JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
+#   JavadocConsecutiveEmptyLines, JavadocEmptyAuthorTag, JavadocEmptyExceptionTag,
+#   JavadocEmptyFirstLine, JavadocEmptyLastLine, JavadocEmptyParamTag,
+#   JavadocEmptyReturnTag, JavadocEmptySeeTag, JavadocEmptySinceTag,
 #   JavadocEmptyThrowsTag, JavadocEmptyVersionTag, JavadocMissingExceptionDescription,
 #   JavadocMissingParamDescription, JavadocMissingThrowsDescription, NoDouble, NoFloat,
 #   NoJavaUtilDate, OneTopLevelClass, ParameterReassignment,
 #   PublicMethodsBeforeNonPublicMethods, SpaceAfterCommentDelimiter,
-#   SpaceBeforeCommentDelimiter, StatelessClass, StaticFieldsBeforeInstanceFields,
+#   SpaceBeforeCommentDelimiter, StaticFieldsBeforeInstanceFields,
 #   StaticMethodsBeforeInstanceMethods, UseCollectMany, UseCollectNested
 
 # Formatting rules groovyfmt's formatter covers (20):

@@ -117,6 +117,8 @@ const PARTS: &[&[Rule]] = &[
     duplicates::RULES,
     shorter::RULES,
     simplify::RULES,
+    explicit::RULES,
+    avoided::RULES,
 ];
 
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
@@ -161,6 +163,7 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
 }
 
 pub(crate) mod ast;
+mod avoided;
 mod basic;
 mod braces;
 mod calls;
@@ -170,6 +173,7 @@ mod design;
 mod duplicates;
 mod elsewhere;
 mod exceptions;
+mod explicit;
 mod general;
 mod generic;
 mod gradle;

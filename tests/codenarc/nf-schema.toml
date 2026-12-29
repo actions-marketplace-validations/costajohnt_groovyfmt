@@ -256,6 +256,36 @@ IfStatementCouldBeTernary = false
 InvertedCondition = false
 InvertedIfElse = false
 TernaryCouldBeElvis = false
+ExplicitArrayListInstantiation = false
+ExplicitCallToAndMethod = false
+ExplicitCallToCompareToMethod = false
+ExplicitCallToDivMethod = false
+ExplicitCallToEqualsMethod = false
+ExplicitCallToGetAtMethod = false
+ExplicitCallToLeftShiftMethod = false
+ExplicitCallToMinusMethod = false
+ExplicitCallToModMethod = false
+ExplicitCallToMultiplyMethod = false
+ExplicitCallToOrMethod = false
+ExplicitCallToPlusMethod = false
+ExplicitCallToPowerMethod = false
+ExplicitCallToPutAtMethod = false
+ExplicitCallToRightShiftMethod = false
+ExplicitCallToXorMethod = false
+ExplicitHashMapInstantiation = false
+ExplicitHashSetInstantiation = false
+ExplicitLinkedHashMapInstantiation = false
+ExplicitLinkedListInstantiation = false
+ExplicitStackInstantiation = false
+ExplicitTreeSetInstantiation = false
+CloseWithoutCloseable = false
+Instanceof = false
+JUnitPublicNonTestMethod = false
+JUnitTestMethodWithoutAssert = false
+Println = false
+StatelessClass = false
+SystemErrPrint = false
+SystemOutPrint = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
 # Enabled in the source, no groovyfmt equivalent yet (5):

@@ -8,8 +8,8 @@
 use super::pattern::{self, Counted, Names, Pattern};
 use super::themes::{LONGEST_NAME, TypeNames, is_type, name_of};
 use super::{
-    Rule, Violation, braces, conventions, design, duplicates, general, generic, layout, naming,
-    shorter, simplify, sizes, unnecessary, unused,
+    Rule, Violation, avoided, braces, conventions, design, duplicates, explicit, general, generic,
+    layout, naming, shorter, simplify, sizes, unnecessary, unused,
 };
 use crate::text;
 use std::collections::{BTreeMap, HashMap};
@@ -40,6 +40,8 @@ pub enum Preset {
     /// Names separated by commas, with wildcards.
     Names(&'static str),
     Regex(&'static str),
+    /// Regular expressions separated by commas, any of which can match (`Pattern::any`).
+    Regexes(&'static str),
     Text(&'static str),
     /// A text that no report quotes, of any length; the rule splits it and counts that.
     List(&'static str),
@@ -73,6 +75,8 @@ const PARTS: &[&[RuleOptions]] = &[
     duplicates::OPTIONS,
     shorter::OPTIONS,
     simplify::OPTIONS,
+    explicit::OPTIONS,
+    avoided::OPTIONS,
 ];
 
 /// The rules that a config can set up several times over, each with its own limits, files or
@@ -92,6 +96,7 @@ pub fn repeats(rule: &str) -> bool {
 const EXAMPLES: &[(&str, &str)] = &[
     ("AbstractClassName", "{ regex = 'Abstract.*' }"),
     ("InterfaceName", "{ regex = 'I[A-Z].*' }"),
+    ("StatelessClass", "{ applyToClassNames = \"*Service\" }"),
     (
         "PackageNameMatchesFilePath",
         "{ groupId = \"org.example\" }",
@@ -231,6 +236,7 @@ impl Preset {
             Preset::Flag
                 | Preset::Names("")
                 | Preset::Regex("")
+                | Preset::Regexes("")
                 | Preset::Text("")
                 | Preset::List("")
                 | Preset::Modifiers
@@ -242,9 +248,11 @@ impl Preset {
             Preset::Int(n) => toml::Value::Integer(n),
             Preset::Bool(b) => toml::Value::Boolean(b),
             Preset::Flag => toml::Value::Boolean(false),
-            Preset::Names(t) | Preset::Regex(t) | Preset::Text(t) | Preset::List(t) => {
-                toml::Value::String(t.into())
-            }
+            Preset::Names(t)
+            | Preset::Regex(t)
+            | Preset::Regexes(t)
+            | Preset::Text(t)
+            | Preset::List(t) => toml::Value::String(t.into()),
             Preset::Modifiers => toml::Value::String(String::new()),
         })
         .ok()
@@ -267,6 +275,12 @@ impl Preset {
             }
             (Preset::Regex(_), _) => {
                 return Err(" must be a string that holds a regular expression".into());
+            }
+            (Preset::Regexes(_), String(t)) => {
+                Value::Regex(Box::new(Pattern::any(t).map_err(|e| format!(": {e}"))?))
+            }
+            (Preset::Regexes(_), _) => {
+                return Err(" must be a string of regular expressions separated by commas".into());
             }
             // every report has its own copy of a message
             (Preset::Text(_), String(t)) if t.chars().count() > LONGEST_TEXT => {
@@ -342,7 +356,7 @@ pub fn from_codenarc(rule: &str, name: &str, value: &str) -> Result<toml::Value,
 pub fn joined(rule: &str, name: &str, items: &[String]) -> Option<String> {
     match find(rule, name)?.default {
         Preset::Names(_) | Preset::Modifiers => {}
-        Preset::List(_) if !items.iter().any(|i| i.contains(',')) => {}
+        Preset::List(_) | Preset::Regexes(_) if !items.iter().any(|i| i.contains(',')) => {}
         _ => return None,
     }
     Some(items.join(","))
@@ -908,6 +922,7 @@ pub(super) mod tests {
             (Preset::Int(1), Integer(-1)),
             (Preset::Int(1), String("1".into())),
             (Preset::Bool(true), Integer(1)),
+            (Preset::Regexes(""), Boolean(true)),
             (Preset::Text(""), Boolean(true)),
             (Preset::Text(""), String("é".repeat(301))),
         ] {

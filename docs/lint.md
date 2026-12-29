@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 295 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 325 rules, 85 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -234,6 +234,26 @@ These rules have options of their own:
 | UnnecessaryObjectReferences | `maxReferencesAllowed` | `5` | how many statements in a row may use the same variable |
 | UnnecessaryToString | `checkAssignments` | `true` | also report `String s = x.toString()` |
 | IfStatementCouldBeTernary | `checkLastStatementImplicitElse` | `true` | also report an `if` without `else` whose other answer is the statement after it, the last of the block |
+| ExplicitCallToAndMethod | `ignoreThisReference` | `true` | leave out a call on `this` |
+| ExplicitCallToCompareToMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToDivMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToEqualsMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToGetAtMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToLeftShiftMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToMinusMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToModMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToMultiplyMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToOrMethod | `ignoreThisReference` | `true` | leave out a call on `this` |
+| ExplicitCallToPlusMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToPowerMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToPutAtMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToRightShiftMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| ExplicitCallToXorMethod | `ignoreThisReference` | `false` | leave out a call on `this` |
+| Instanceof | `ignoreTypeNames` | `*Exception` | types to leave alone |
+| JUnitPublicNonTestMethod | `ignoreMethodsWithAnnotations` | `After,AfterAll,AfterClass,AfterEach,Before,BeforeAll,BeforeClass,BeforeEach,Disabled,Ignore,Override,Test,ParameterizedTest` | leave methods with one of these annotations alone |
+| JUnitTestMethodWithoutAssert | `assertMethodPatterns` | `assert.*,should.*,fail.*,verify.*,expect.*` | regular expressions for the whole names of methods that check something, separated by commas outside of brackets |
+| StatelessClass | `ignoreFieldNames` | | fields to leave alone |
+| StatelessClass | `ignoreFieldTypes` | | types of fields to leave alone |
 
 A list of names is one string, separated by commas. In a name `*` stands for any run of characters and `?` for any one character, neither for a `/`, and `**` for any run that may hold a `/`.
 
@@ -698,6 +718,58 @@ Where these differ from CodeNarc on purpose:
 - IfStatementCouldBeTernary also reports an `if` before a last statement that is a constant without the word `return`.
 - A chain of `+` or of `append` calls is one report for each run of constants, not one for each pair.
 
+### Groovy's own syntax
+
+| Rule | Default | Flags |
+|---|---|---|
+| ExplicitArrayListInstantiation | off | `new ArrayList()` without arguments. Fixable |
+| ExplicitCallToAndMethod | off | a call `x.and(y)`; not on `this`. Fixable |
+| ExplicitCallToCompareToMethod | off | a call `x.compareTo(y)` |
+| ExplicitCallToDivMethod | off | a call `x.div(y)`, not of a string, a closure or named arguments. Fixable |
+| ExplicitCallToEqualsMethod | off | a call `x.equals(y)` |
+| ExplicitCallToGetAtMethod | off | a call `x.getAt(y)`. Fixable |
+| ExplicitCallToLeftShiftMethod | off | a call `x.leftShift(y)`. Fixable |
+| ExplicitCallToMinusMethod | off | a call `x.minus(y)`. Fixable |
+| ExplicitCallToModMethod | off | a call `x.mod(y)` |
+| ExplicitCallToMultiplyMethod | off | a call `x.multiply(y)`. Fixable |
+| ExplicitCallToOrMethod | off | a call `x.or(y)`; not on `this`. Fixable |
+| ExplicitCallToPlusMethod | off | a call `x.plus(y)`. Fixable |
+| ExplicitCallToPowerMethod | off | a call `x.power(y)`. Fixable |
+| ExplicitCallToPutAtMethod | off | a call `x.putAt(y, z)`. Fixable |
+| ExplicitCallToRightShiftMethod | off | a call `x.rightShift(y)`. Fixable |
+| ExplicitCallToXorMethod | off | a call `x.xor(y)`. Fixable |
+| ExplicitHashMapInstantiation | off | `new HashMap()` without arguments |
+| ExplicitHashSetInstantiation | off | `new HashSet()` without arguments |
+| ExplicitLinkedHashMapInstantiation | off | `new LinkedHashMap()` without arguments. Fixable |
+| ExplicitLinkedListInstantiation | off | `new LinkedList()` without arguments |
+| ExplicitStackInstantiation | off | `new Stack()` without arguments |
+| ExplicitTreeSetInstantiation | off | `new TreeSet()` without arguments |
+
+Where these differ from CodeNarc on purpose:
+
+- ExplicitCallTo...Method leaves a call on a class, `Matrix.multiply(b)`, alone: a static method is no operator.
+- Explicit...Instantiation leaves a class alone that the file imports from another package.
+
+### Things to avoid
+
+| Rule | Default | Flags |
+|---|---|---|
+| CloseWithoutCloseable | off | a `void close()` that isn't private, in a class that extends and implements nothing |
+| Instanceof | off | `instanceof` with a type not named `...Exception` (option `ignoreTypeNames`); not in test files |
+| JUnitPublicNonTestMethod | off | a public method of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` that is no test, `setUp()` or `tearDown()`, isn't static, and has none of the annotations in the option `ignoreMethodsWithAnnotations`; not in a Spock spec |
+| JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test` |
+| Println | off | a call of `println`, `print` or `printf`, unless the file has a method or variable of the name |
+| StatelessClass | off | a field that isn't `final`, in the classes or files that an `applyTo...` option names; without one the rule does nothing. Not in an `@Immutable` class, nor a field marked `@Inject` or `@Value` |
+| SystemErrPrint | off | a call of `System.err.print`, `println` or `printf` |
+| SystemOutPrint | off | a call of `System.out.print`, `println` or `printf` |
+
+Where these differ from CodeNarc on purpose:
+
+- CloseWithoutCloseable leaves a class or interface alone that extends or implements anything, which may be Closeable by way of another file.
+- JUnitTestMethodWithoutAssert follows calls to other methods of the file.
+- JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
+- Println leaves a file alone that has a `println` or `print` method anywhere in it.
+
 ### JUnit tests
 
 | Rule | Default | Flags |
@@ -918,6 +990,9 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
   - `InvertedCondition`: only `null == x`, and a string compared with a variable that the file declares as a String. For others `a == b` and `b == a` can call different methods
   - `InvertedIfElse`: only when both parts are blocks
   - `TernaryCouldBeElvis`: only for a name, as a call may do something each time
+- the rules on [Groovy's own syntax](#groovys-own-syntax) (when turned on), with these limits, besides code with a comment in it or over 4,000 characters:
+  - `new ArrayList()` becomes `[]` and `new LinkedHashMap()` becomes `[:]`, which are the same classes. The other collections have no such literal. Not as the argument of a call without parentheses, where `f []` reads an index, nor with type arguments and `@CompileStatic` or `@TypeChecked`
+  - `ExplicitCallTo...Method`: the operator calls the same method. Not with `@CompileStatic` or `@TypeChecked`, nor for `equals` and `compareTo`, which `==` and `<=>` don't always call, nor `mod`, as `%` calls another method of a BigInteger on Groovy 5, nor before another word, as in `a.plus(b) is c`. `x.getAt(y)` and `x.putAt(y, z)` only with a name or a constant as `y`, and `putAt` not as the last statement of a block, whose value a method may return
 - `GradleRemovedConfiguration`: `testCompile` becomes `testImplementation`, `runtime` becomes `runtimeOnly` and `testRuntime` becomes `testRuntimeOnly`. `compile` becomes `implementation` for most builds but `api` for a dependency a library's own API exposes, which only the build's author knows, so it is fixed only when the config's `[lint]` table names the replacement: `gradle_compile_replacement = "implementation"` (or `"api"`). Without it the report stays, and its message says so. A rename is fixed only in a file that applies a Java plugin (`java`, `java-library`, `groovy`, `scala`, `application`, `war`, `java-gradle-plugin`, Kotlin JVM, Ratpack's `io.ratpack.ratpack-java` and `-groovy`, or Android's `com.android.application`, `.library`, `.dynamic-feature` and `.test`, by `apply plugin:` or in `plugins { }`), which makes the new configurations; a file whose plugins come from a parent's `allprojects` or a convention plugin is only reported, and the message says why. `compile` becomes `api` only in a file that applies `java-library` or `com.android.library`
 - `GradleJcenter`: a plain `jcenter()` line in a `repositories { }` block becomes `mavenCentral()`, or is removed when the block already has a plain `mavenCentral()`. `jcenter { ... }` is left as it is
 - `GradleLeftShiftTask`: `task name << { ... }` becomes `task name { doLast { ... } }`, the action kept as written (`task 'name' << { }` is left as it is, as is one with a comment between `<<` and `{` or a line break in it)
