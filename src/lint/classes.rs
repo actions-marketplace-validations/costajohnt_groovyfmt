@@ -13,9 +13,7 @@
 use super::ast::{annotations, has_modifier, is_comment, params, unparen};
 use super::generic::references;
 use super::options::{Opt, Preset, RuleOptions};
-use super::style::{
-    PUBLIC, is_anonymous, lambda_parameters, parameter_name, visibility,
-};
+use super::style::{PUBLIC, is_anonymous, lambda_parameters, parameter_name, visibility};
 use super::themes::{
     Cx, On, arguments, block_statements, called, closure_parameters, is_static, is_type, members,
     name_of, named_types, type_name,
@@ -889,8 +887,7 @@ fn singleton(cx: &Cx, s: &State, n: Node, fields: &[Field], v: &mut Vec<Violatio
         // `javax.inject` has one too
         .any(|a| {
             let a = name_of(cx.src, a);
-            cx.is_jdk(a, "groovy.lang", "Singleton")
-                && !(a == "Singleton" && s.all_of_inject)
+            cx.is_jdk(a, "groovy.lang", "Singleton") && !(a == "Singleton" && s.all_of_inject)
         });
     let own = |f: &&Field| f.is_static && f.of_type == name;
     let untyped = |f: &&Field| f.is_static && f.of_type.is_empty() && holds(f);
@@ -922,9 +919,7 @@ fn methods<'t>(
     let is_abstract =
         class.is_some_and(|c| c.kind() == "class_declaration" && has_modifier(c, "abstract"));
     // what the class says is looked at once, not for each method
-    let class_name = class
-        .filter(|c| is_type(c.kind()))
-        .map(|c| name_of(src, c));
+    let class_name = class.filter(|c| is_type(c.kind())).map(|c| name_of(src, c));
     let final_name = class_name.filter(|_| class.is_some_and(is_final));
     let above = OnceCell::new();
     let above = || above.get_or_init(|| s.types(cx).above_class(cx, class));
@@ -1196,9 +1191,7 @@ fn signature(src: &str, of_class: Option<&Bounds>, m: Node) -> Vec<(String, bool
             let t = p
                 .child_by_field_name("type")
                 .map_or_else(|| "Object".into(), |t| plain(src, t));
-            let bound = own
-                .get(t.as_str())
-                .or_else(|| of_class?.get(t.as_str()));
+            let bound = own.get(t.as_str()).or_else(|| of_class?.get(t.as_str()));
             let t = bound.cloned().unwrap_or(t);
             (t, p.child_by_field_name("default").is_some())
         })
