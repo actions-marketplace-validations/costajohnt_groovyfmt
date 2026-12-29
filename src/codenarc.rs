@@ -795,7 +795,7 @@ impl Import {
     /// and rule settings.
     fn dsl(&mut self, file: &Path, src: &str) -> Result<Vec<Inst>, String> {
         let tree = crate::parse(src);
-        if let Some(e) = crate::first_error(&tree) {
+        if let Some((e, _)) = crate::first_error(&tree) {
             return Err(format!(
                 "line {}: doesn't parse as Groovy",
                 e.start_position().row + 1

@@ -71,6 +71,7 @@
   - `[+--]` and `[--|]` are ranges. The first was an error, the second only a `-`.
   - What Java refuses is refused (`a{,2}`, `\u{41}`), and so is what differs: a `{` after `\R`, a `-` after `\v` in a class, an empty `\Q\E`.
 - A baseline that is a FIFO is an error. groovyfmt waited for it to be written to.
+- A file that ends in the middle of a deeply nested expression, such as `x = ` and thousands of `!`, ended `--syntax`, `--strict`, `-v` and the language server with a stack overflow. It is now reported like any other file that doesn't parse.
 - `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).

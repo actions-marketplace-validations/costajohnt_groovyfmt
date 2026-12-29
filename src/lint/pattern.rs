@@ -9,7 +9,7 @@
 
 use regex_lite::{Regex, RegexBuilder};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -65,6 +65,8 @@ pub static UNUSED: AtomicBool = AtomicBool::new(false);
 
 /// The most memory all compiled patterns may take together, in bytes. That is room for 300 of
 /// the largest in public configurations, and bounds the time it takes to compile them too.
+/// This counts them as compiled. Each thread that matches with them takes up to four times
+/// that as well, which regex-lite keeps for the next match.
 pub const MOST_MEMORY: usize = 8 << 20;
 
 /// The patterns in use on this thread, which loads all configs of a run.
@@ -851,6 +853,7 @@ fn translate(java: &str) -> Result<Translated, String> {
     let mut last = Last::Other;
     let mut flags = Flags::default();
     let mut groups = Vec::new();
+    let mut names = HashSet::new();
     loop {
         if flags.x {
             rest = skip(rest)?;
@@ -1014,8 +1017,11 @@ fn translate(java: &str) -> Result<Translated, String> {
                     {
                         return Err("a group's name must be letters and digits".into());
                     }
+                    if !names.insert(name) {
+                        return Err(format!("two groups with the name `{name}`"));
+                    }
                     groups.push(flags);
-                    *out += &format!("(?<{name}>");
+                    *out += "(?:";
                     used += 1 + 1 + end + 1;
                 } else {
                     let end = named.find([')', ':']).unwrap_or(named.len());
@@ -1064,7 +1070,8 @@ fn translate(java: &str) -> Result<Translated, String> {
                     return Err("white space between `(` and `?` is not supported".into());
                 }
                 groups.push(flags);
-                out.push(c);
+                // regex-lite would keep where each group matched, for each state of the pattern
+                *out += "(?:";
             }
             (')', None) => {
                 flags = groups.pop().unwrap_or(flags);
@@ -1526,6 +1533,8 @@ pub mod tests {
             (r"\u{41}", r"a `\u` without its hexadecimal digits"),
             ("(?<n_1>a)", "a group's name"),
             ("(?<n", "a `(?<` without its `>`"),
+            ("(?<a>x)|(?<a>y)", "two groups with the name `a`"),
+            ("(*a)", "repetition operator must be applied"),
             (
                 r"static\s+(?!final\b)\w+",
                 "lookahead and lookbehind (`(?!`)",
@@ -1559,6 +1568,45 @@ pub mod tests {
         assert!(Pattern::new(&"a".repeat(MAX_PATTERN + 1)).is_err());
         // a pattern that would need gigabytes is refused, not built
         assert!(compiled("((a{1000}){1000}){1000}").is_err());
+    }
+
+    /// What a pattern takes once it was matched with, on one thread, is at most five times what
+    /// is counted for it (`MOST_MEMORY`). regex-lite keeps two tables, of the states times the
+    /// groups, so a config of 3 KB took 300 MB where the groups were capturing.
+    #[test]
+    fn the_memory_of_a_pattern_is_bounded_by_what_is_counted() {
+        let many = |unit: &str, n| unit.repeat(n);
+        let names: String = (0..1_000).map(|n| format!("(?<n{n}>)")).collect();
+        for re in [
+            many("()", 1_500) + "a{2000}b0",
+            names + "a{2000}b0",
+            many("(", 40) + "a{2000}" + &many(")", 40),
+            many("a|", 3_000),
+            many("|", 5_000),
+            many("(a|b*)*", 400),
+            many("[a-cx-z]", 1_200),
+            many("(?m)^", 700),
+            "a{2000}".into(),
+            "a".into(),
+        ] {
+            let before = crate::memory::live();
+            let p = match compiled(&re) {
+                Ok(p) => p,
+                Err(e) => panic!("{}: {e}", &re[..20.min(re.len())]),
+            };
+            p.finds("a = 1");
+            p.matches("a = 1");
+            p.finds("");
+            p.matches("");
+            let took = (crate::memory::live() - before).unsigned_abs();
+            let counted = p.0.made.get().unwrap().size;
+            // 4 KB for what every pattern has, however short
+            assert!(
+                took <= 5 * counted + 4096,
+                "{}: {took} bytes, {counted} counted",
+                &re[..20.min(re.len())]
+            );
+        }
     }
 
     #[test]
