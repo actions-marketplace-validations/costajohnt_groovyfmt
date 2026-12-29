@@ -552,8 +552,9 @@ pub(super) fn check(
                     || CALLED_BY_NAME.contains(&name)
                     || {
                         // a script's method can be called from all of it
-                        let class = around.get(&d.id()).copied();
-                        operator_used(name, class.unwrap_or_else(|| tree.root()), &operators)
+                        let class = around.get(&d.id());
+                        let body = class.and_then(|c| c.child_by_field_name("body"));
+                        operator_used(name, body.unwrap_or_else(|| tree.root()), &operators)
                     }
                 {
                     continue;
@@ -978,6 +979,8 @@ mod tests {
                 "class A {\n  private A minus(A o) { this }\n  def b = new Object() {\n    def f(A a) { a -= a }\n    private plus(o) { }\n  }\n}\nx + y\n",
                 vec![5],
             ),
+            // nor its type parameters
+            ("class A<T> {\n  private int compareTo(A o) { 1 }\n}\n", vec![2]),
             ("private minus(o) { }\nclass A { def f() { a - b } }\n", vec![]),
             ("private minus(o) { }\nclass A { def f() { a + b } }\n", vec![1]),
         ] {
