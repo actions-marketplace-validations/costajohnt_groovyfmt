@@ -53,6 +53,7 @@
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
 - `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
 - `DeadCode` took time that grew with the square of the nesting: each jump in nested blocks now costs the same however deep it is.
+- Linting a long `else if` chain, or comparisons in deeply nested blocks, takes linear time.
 
 ## 0.33.0 (2026-12-28)
 
