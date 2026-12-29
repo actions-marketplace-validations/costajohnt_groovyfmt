@@ -164,7 +164,7 @@ ap.add_argument('--groovyfmt')
 ap.add_argument('--ngl')
 ap.add_argument('--java')
 ap.add_argument('--groovy')
-ap.add_argument('--commit', help='the commit of groovyfmt, for the page')
+ap.add_argument('--commit', help='the commit of groovyfmt, for the page, if it is not a release')
 ap.add_argument('--only', default='', help='only projects whose name contains this')
 ap.add_argument('steps', nargs='+')
 A = ap.parse_args()
@@ -936,7 +936,8 @@ def page():
                              [(x, e['both fail'], e['both pass'], len(e['only npm-groovy-lint fails']), len(e['only groovyfmt fails'])) for x, e in c['exits'].items()])
     for x in 'npm-groovy-lint', 'groovyfmt':
         v[f'why only {x} fails'] = ', '.join(sorted({r for e in c['exits'].values() for q in e[f'only {x} fails'] for r in q}))
-    v['same severity'], v['shared'] = c['severity'].get('same', 0), sum(c['severity'].values())
+    v['shared'] = sum(c['severity'].values())
+    assert v['shared'] == c['severity'].get('same'), c['severity']  # the page says that all are
     v.update({'layout ' + a: b for a, b in l.items()})
     n, kinds = f['n'], ('ngl1', 'gf1', 'gff', 'gfs')
     get = lambda k, x: num(n[k].get(x, 0))
@@ -983,7 +984,12 @@ def page():
     v['rules missing'], v['missing rules'] = len(lacks), ', '.join(lacks)
     v['cores'] = os.cpu_count()
     v.update({'total ' + x: s(total[x]) for x in ('cold', 'server', 'groovyfmt')})
-    v['commit'] = A.commit or sys.exit('page needs --commit')
+    if A.commit:
+        v['groovyfmt'] = f'at commit {A.commit}, after {v["groovyfmt"]},'
+    v['date'] = time.strftime('%Y-%m-%d', time.gmtime(os.path.getmtime(f'{W}/out/sum-compare.json')))
+    v['same'], v['layout stays'] = count('same', 'npm'), l['the line is in the diff'] + l['the file is flagged']
+    v['stays'] = round(100 * (v['same'] + v['layout stays']) / c['reports'])
+    v['missing rule reports'] = sum(r[0] == LACKS and r[2] in lacks for r in rows)
     v['memory'] = round(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 1e9)
     v['cpu'] = os.uname().machine
     v['node'] = subprocess.run([NODE, '--version'], capture_output=True, text=True).stdout.strip().lstrip('v')

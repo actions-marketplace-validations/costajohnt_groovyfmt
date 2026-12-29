@@ -2,15 +2,16 @@
 
 What happens when a project that uses [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) runs groovyfmt with the same configuration? This page compares the two on {{projects}} public repositories that have a `.groovylintrc.json`: what they report, what their fixes do, and how long they take.
 
-groovyfmt {{groovyfmt}} at commit {{commit}} and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java {{java}}, Node {{node}}) each ran with the project's own configuration, as it is in the repository.
+groovyfmt {{groovyfmt}} and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java {{java}}, Node {{node}}) each ran with the project's own configuration, as it is in the repository. The numbers are from {{date}}.
 
 ## In short
 
-- npm-groovy-lint made {{reports}} reports. The first table below says what groovyfmt does with each of them.
-- Where both report the same thing, the severity is the same in {{same severity}} of {{shared}} reports.
-- npm-groovy-lint fixes more kinds of reports: {{left after-ngl1}} are left after its `--fix`, {{left after-gff}} after groovyfmt's and formatting. After its fixes, {{no longer parses}} of {{fix files}} files no longer parse, and none after groovyfmt's.
-- Linting all projects one after another took groovyfmt {{total groovyfmt}}, and npm-groovy-lint {{total server}} with its server already running. See [time and memory](#time-and-memory).
-- groovyfmt lacks {{rules missing}} of the rules npm-groovy-lint has, and it reads only the syntax: see [what groovyfmt does not do](#what-groovyfmt-does-not-do).
+A project can switch if it can do without what is in the second point.
+
+- **What stays:** {{stays}}% of npm-groovy-lint's {{reports}} reports. groovyfmt makes {{same}} of them on the same line and with the same severity. For {{layout stays}} more, which are on layout, `groovyfmt --check` fails. The [first table](#reports) has the rest, of which {{theirs}} are errors of npm-groovy-lint or CodeNarc.
+- **What goes:** npm-groovy-lint compiles each file and reports what doesn't compile as NglParseError. groovyfmt reports only errors in the syntax. It also lacks {{rules missing}} of npm-groovy-lint's rules, which made {{missing rule reports}} reports here. See [what groovyfmt does not do](#what-groovyfmt-does-not-do).
+- **Fixes:** npm-groovy-lint fixes more. {{left after-ngl1}} reports are left after its `--fix`, and {{left after-gff}} after groovyfmt's and formatting. After npm-groovy-lint's fixes {{no longer parses}} of {{fix files}} files no longer parse, after groovyfmt's none.
+- **Time:** linting all projects one after another took groovyfmt {{total groovyfmt}}, and npm-groovy-lint {{total server}} with its server already running. See [time and memory](#time-and-memory).
 
 ## Reports
 
@@ -56,7 +57,7 @@ A source directory named `build` is taken for a build's output and skipped. It i
 
 ## Severity and exit status
 
-groovyfmt gives a rule the severity that npm-groovy-lint gives it, since the release after 0.33.0. With the same `--failon`, this is how many projects pass and fail:
+groovyfmt gives a rule the severity that npm-groovy-lint gives it. In all {{shared}} places where both report a rule, it is the same. (A place is a line, so these are fewer than the reports: a line can have several of one rule.) With the same `--failon`, this is how many projects pass and fail:
 
 {{exits table}}
 
@@ -67,6 +68,8 @@ The rules behind the last two columns: {{why only npm-groovy-lint fails}} where 
 Each tool's fixes ran on a copy of the projects, {{fix files}} files in all. Then each result was parsed with Groovy {{groovy versions}}, the strings in the syntax trees were compared, and npm-groovy-lint counted the reports that were left.
 
 {{fixes table}}
+
+A 0 here is about these files and not a promise. A review with small programs, written to break groovyfmt's fixes, found rare cases that no longer compiled afterwards. One was in a rule that is on by default: an empty last `default:;` of a `switch` lost its `;`. The cases it found are repaired in this version.
 
 `groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default.
 
@@ -124,7 +127,7 @@ Text in strings over several lines, {{changed other spaces or line breaks}} file
 
 {{case text-in-string}}
 
-groovyfmt leaves the text of such strings alone. The {{gf have a string that was not there}} files in its column have `'a' + 'b'` joined into one string, or `mavenCentral()` for `jcenter()`, as JCenter is shut down.
+groovyfmt leaves the text of such strings alone. The {{gf have a string that was not there}} files in its column have `'a' + 'b'` joined into one string, or `jcenter()` replaced by `mavenCentral()`, as JCenter is shut down.
 
 ## Time and memory
 

@@ -2,15 +2,16 @@
 
 What happens when a project that uses [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) runs groovyfmt with the same configuration? This page compares the two on 27 public repositories that have a `.groovylintrc.json`: what they report, what their fixes do, and how long they take.
 
-groovyfmt 0.33.0 at commit 302d80c5 and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java 21.0.13.1, Node 24.24.0) each ran with the project's own configuration, as it is in the repository.
+groovyfmt at commit 302d80c5, after 0.33.0, and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java 21.0.13.1, Node 24.24.0) each ran with the project's own configuration, as it is in the repository. The numbers are from 2026-12-29.
 
 ## In short
 
-- npm-groovy-lint made 12,704 reports. The first table below says what groovyfmt does with each of them.
-- Where both report the same thing, the severity is the same in 6,473 of 6,473 reports.
-- npm-groovy-lint fixes more kinds of reports: 6,168 are left after its `--fix`, 6,899 after groovyfmt's and formatting. After its fixes, 11 of 4,571 files no longer parse, and none after groovyfmt's.
-- Linting all projects one after another took groovyfmt 0.76 s, and npm-groovy-lint 153 s with its server already running. See [time and memory](#time-and-memory).
-- groovyfmt lacks 73 of the rules npm-groovy-lint has, and it reads only the syntax: see [what groovyfmt does not do](#what-groovyfmt-does-not-do).
+A project can switch if it can do without what is in the second point.
+
+- **What stays:** 89% of npm-groovy-lint's 12,704 reports. groovyfmt makes 6,653 of them on the same line and with the same severity. For 4,657 more, which are on layout, `groovyfmt --check` fails. The [first table](#reports) has the rest, of which 641 are errors of npm-groovy-lint or CodeNarc.
+- **What goes:** npm-groovy-lint compiles each file and reports what doesn't compile as NglParseError. groovyfmt reports only errors in the syntax. It also lacks 73 of npm-groovy-lint's rules, which made 2 reports here. See [what groovyfmt does not do](#what-groovyfmt-does-not-do).
+- **Fixes:** npm-groovy-lint fixes more. 6,168 reports are left after its `--fix`, and 6,899 after groovyfmt's and formatting. After npm-groovy-lint's fixes 11 of 4,571 files no longer parse, after groovyfmt's none.
+- **Time:** linting all projects one after another took groovyfmt 0.76 s, and npm-groovy-lint 153 s with its server already running. See [time and memory](#time-and-memory).
 
 ## Reports
 
@@ -126,7 +127,7 @@ A source directory named `build` is taken for a build's output and skipped. It i
 
 ## Severity and exit status
 
-groovyfmt gives a rule the severity that npm-groovy-lint gives it, since the release after 0.33.0. With the same `--failon`, this is how many projects pass and fail:
+groovyfmt gives a rule the severity that npm-groovy-lint gives it. In all 6,473 places where both report a rule, it is the same. (A place is a line, so these are fewer than the reports: a line can have several of one rule.) With the same `--failon`, this is how many projects pass and fail:
 
 | `--failon` | both fail | both pass | only npm-groovy-lint fails | only groovyfmt fails |
 |---|---:|---:|---:|---:|
@@ -149,6 +150,8 @@ Each tool's fixes ran on a copy of the projects, 4,571 files in all. Then each r
 | a second run changes it again | 57 | 0 | 0 | 0 |
 | reports left, of 12,704 | 6,168 | 11,036 | 6,899 | 6,480 |
 | of these on layout, of 4,704 | 67 | 4,696 | 538 | 112 |
+
+A 0 here is about these files and not a promise. A review with small programs, written to break groovyfmt's fixes, found rare cases that no longer compiled afterwards. One was in a rule that is on by default: an empty last `default:;` of a `switch` lost its `;`. The cases it found are repaired in this version.
 
 `groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default.
 
@@ -269,7 +272,7 @@ Text in strings over several lines, 217 files. Spaces at the end of a line, blan
 +'''
 ```
 
-groovyfmt leaves the text of such strings alone. The 3 files in its column have `'a' + 'b'` joined into one string, or `mavenCentral()` for `jcenter()`, as JCenter is shut down.
+groovyfmt leaves the text of such strings alone. The 3 files in its column have `'a' + 'b'` joined into one string, or `jcenter()` replaced by `mavenCentral()`, as JCenter is shut down.
 
 ## Time and memory
 
