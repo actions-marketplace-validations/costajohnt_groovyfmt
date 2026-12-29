@@ -185,7 +185,7 @@ mod layout;
 mod logging;
 mod naming;
 pub mod options;
-mod pattern;
+pub mod pattern;
 mod security;
 mod serialization;
 mod shorter;

@@ -452,6 +452,13 @@ fn fix_rules(list: &str, to: &mut Option<(bool, Vec<&'static str>)>) {
 }
 
 fn resolver(a: &Args) -> Resolver {
+    // the others only format or parse
+    if !matches!(
+        a.mode,
+        Mode::Lint | Mode::LintStats | Mode::Rules | Mode::Explain(_) | Mode::Lsp
+    ) {
+        lint::pattern::UNUSED.store(true, Ordering::Relaxed);
+    }
     let fixed = match a.mode {
         // the parse-only diagnostics never read a config
         Mode::Errors | Mode::Tree => Some(Config::default()),
@@ -701,7 +708,17 @@ fn import_codenarc(a: &Args) -> i32 {
     if a.verbose {
         eprint!("{}", shown(im.details()));
     }
-    print_raw(&shown(im.toml()));
+    let _hold = lint::pattern::hold();
+    let toml = im.toml();
+    if lint::pattern::over() {
+        let names: Vec<_> = a.paths.iter().map(|p| self::shown(p)).collect();
+        die(format!(
+            "{}: {}",
+            names.join(", "),
+            lint::pattern::too_much()
+        ));
+    }
+    print_raw(&shown(toml));
     let npm = a.paths.iter().filter(|p| codenarc::for_npm(p));
     let mut dirs = npm.map(|p| match p.parent() {
         Some(d) if d != Path::new("") => d,
