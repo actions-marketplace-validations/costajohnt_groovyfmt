@@ -54,6 +54,13 @@
 - `--fix` no longer drops a fix because another report in the file gets one by it.
 - The regular expressions of all configs in a run may take 8 MB of memory together, and equal ones are compiled once. Each had a limit of its own, so a config with many could take gigabytes. One that goes over is an error, which names it. A run that only formats compiles none, and the language server reads a config again only when it or a ruleset of it has changed.
 - `--import-codenarc` stops with an error where the references in a ruleset take more than 16 MiB with the rules they copy, or are more than 10,000. It could use up the memory below its limit of 100,000.
+- The regular expressions of options match as in Java in more places:
+  - With `(?x)`, a `[` in a comment is part of the comment, and white space in `\Q...\E` counts.
+  - `.` doesn't match U+0085, U+2028 and U+2029.
+  - `(?m)(?-m)a$` matches at the end of a file and not at the end of each line.
+  - `(?m)^$` doesn't report the end of a file that ends in a line break.
+  - `[+--]` and `[--|]` are ranges. The first was an error, the second only a `-`.
+  - What Java refuses is refused (`a{,2}`, `\u{41}`), and so is what differs: a `{` after `\R`, a `-` after `\v` in a class, an empty `\Q\E`.
 - A baseline that is a FIFO is an error. groovyfmt waited for it to be written to.
 - `--fix` is faster on a file with thousands of fixes.
 - `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.

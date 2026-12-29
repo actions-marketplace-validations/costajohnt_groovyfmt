@@ -670,6 +670,16 @@ impl Look<'_> {
         false
     }
 
+    /// Reports that `rule` doesn't look for `what` from byte `from` on, a line break that `^`
+    /// and `$` don't know.
+    pub fn other_break(&mut self, from: usize, rule: &'static str, what: &str) {
+        let what = super::quoted(what);
+        let message = format!(
+            "not looked for {what} from here on: `^` and `$` don't know the line break here (U+0085, U+2028 or U+2029)"
+        );
+        self.stop(from, rule, message);
+    }
+
     /// Reports that `rule` stopped at byte `from`, since there are too many reports.
     pub fn too_many(&mut self, from: usize, rule: &'static str) {
         let message = format!(
