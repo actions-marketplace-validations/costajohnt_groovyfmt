@@ -881,12 +881,7 @@ fn iterates_literal(n: Node) -> bool {
     let Some(mut v) = n.child_by_field_name("value") else {
         return false;
     };
-    while v.kind() == "parenthesized_expression" {
-        match v.named_child(0) {
-            Some(c) => v = c,
-            None => return false,
-        }
-    }
+    v = super::ast::unparen(v);
     match v.kind() {
         "range_expression" => true,
         "list_literal" | "map_literal" | "string_literal" => !works(Some(v)),
@@ -896,11 +891,7 @@ fn iterates_literal(n: Node) -> bool {
 
 /// Condition with any wrapping parentheses removed.
 fn condition(n: Node) -> Option<Node> {
-    let mut c = n.child_by_field_name("condition")?;
-    while c.kind() == "parenthesized_expression" {
-        c = c.named_child(0)?;
-    }
-    Some(c)
+    n.child_by_field_name("condition").map(super::ast::unparen)
 }
 
 pub(super) fn is_literal(n: Node) -> bool {

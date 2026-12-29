@@ -7,7 +7,7 @@
 //! `WhereBlockRewriter.splitRow` does it: on every `|` and `||`, through parentheses, since
 //! Groovy's AST has none.
 
-use super::ast::Lazy;
+use super::ast::{Lazy, in_parens, unparen};
 use super::{Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
 use std::borrow::Cow;
@@ -396,11 +396,15 @@ fn empty_check(b: B, label: Option<Node>, content: usize, v: &mut Vec<Violation>
 const DISCARDING: &[&str] = &["each", "eachWithIndex", "reverseEach", "forEach", "times"];
 
 /// The name of the method a closure is passed to, and whether it is called on a receiver.
-fn closure_call<'a>(n: Node<'a>, src: &'a str) -> (Option<Node<'a>>, Option<&'a str>) {
-    let call = n
-        .parent()
+fn closure_call<'t, 'a>(
+    tree: &Lazy<'t>,
+    n: Node,
+    src: &'a str,
+) -> (Option<Node<'t>>, Option<&'a str>) {
+    let around = tree.parent(n);
+    let call = around
         .filter(|p| p.kind() == "argument_list")
-        .map_or(n.parent(), |a| a.parent())
+        .map_or(around, |a| tree.parent(a))
         .filter(|c| c.kind() == "method_invocation");
     let f = call.and_then(|c| c.child_by_field_name("function"));
     let field = f.and_then(|f| f.child_by_field_name("field"));
@@ -408,8 +412,8 @@ fn closure_call<'a>(n: Node<'a>, src: &'a str) -> (Option<Node<'a>>, Option<&'a 
 }
 
 /// Whether the closure `n` goes to a method in DISCARDING, which drops its value.
-pub(super) fn discarded(n: Node, src: &str) -> bool {
-    closure_call(n, src)
+pub(super) fn discarded(tree: &Lazy, n: Node, src: &str) -> bool {
+    closure_call(tree, n, src)
         .1
         .is_some_and(|m| DISCARDING.contains(&m))
 }
@@ -457,7 +461,7 @@ fn unasserted_at<'a>(
         "synchronized_statement" if !with => (Some("a synchronized block"), false),
         // anything a closure's method may run, or not, as it likes; and classes and lambdas
         "closure" => {
-            let (field, m) = closure_call(n, src);
+            let (field, m) = closure_call(tree, n, src);
             match m {
                 Some(m) if DISCARDING.contains(&m) => (Some(m), false),
                 // `x.with { }`, Groovy's, in a closure that drops its conditions
@@ -472,7 +476,7 @@ fn unasserted_at<'a>(
     if let Some(ctx) = inside
         && (n.kind() == "expression_statement"
             && n.named_child(0)
-                .is_some_and(|e| is_condition(e, src, reads_check(tree, n, src)))
+                .is_some_and(|e| is_condition(e, src, || reads_check(tree, n, src)))
             || n.kind() == "command_chain" && is_predicate(n, src))
     {
         let ctx = if DISCARDING.contains(&ctx) {
@@ -494,15 +498,16 @@ fn unasserted_at<'a>(
 /// PREDICATES), or `!`, `&&` or `||` over them: an expression
 /// statement made only of checks, with nothing it could be run for (`x != null && x.close()`
 /// is not one).
-fn is_condition(e: Node, src: &str, reads: bool) -> bool {
+fn is_condition(e: Node, src: &str, reads: impl Fn() -> bool) -> bool {
     // what has to be one too, on a stack of its own: a chain of `&&` can be deep
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
         let op = || e.child_by_field_name("operator").map(|o| text(o, src));
         let known = match e.kind() {
             "parenthesized_expression" => {
-                todo.extend(e.named_child(0));
-                e.named_child_count() > 0
+                let inner = in_parens(e);
+                todo.extend(inner);
+                inner.is_some()
             }
             "instanceof_expression" | "identity_expression" | "membership_expression" => true,
             "unary_expression" => {
@@ -519,7 +524,7 @@ fn is_condition(e: Node, src: &str, reads: bool) -> bool {
                 _ => false,
             },
             "method_invocation" => is_predicate(e, src),
-            "field_access" | "safe_navigation_expression" => reads && is_property_read(e),
+            "field_access" | "safe_navigation_expression" => is_property_read(e) && reads(),
             _ => false,
         };
         if !known {
@@ -545,7 +550,7 @@ fn is_property_read(mut e: Node) -> bool {
     loop {
         e = match e.kind() {
             "field_access" | "safe_navigation_expression" | "parenthesized_expression" => {
-                match e.child_by_field_name("object").or_else(|| e.named_child(0)) {
+                match e.child_by_field_name("object").or_else(|| in_parens(e)) {
                     Some(o) => o,
                     None => return false,
                 }
@@ -631,7 +636,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
                 f.child_by_field_name("object")
             }
             "field_access" | "safe_navigation_expression" => n.child_by_field_name("object"),
-            "parenthesized_expression" => n.named_child(0),
+            "parenthesized_expression" => in_parens(n),
             _ => None,
         };
     }
@@ -678,11 +683,7 @@ fn is_or(e: Node, src: &str) -> bool {
 fn cells(e: Node, src: &str) -> usize {
     let (mut n, mut todo) = (0, vec![e]);
     while let Some(mut e) = todo.pop() {
-        while e.kind() == "parenthesized_expression"
-            && let Some(x) = e.named_child(0)
-        {
-            e = x;
-        }
+        e = unparen(e);
         match (
             e.child_by_field_name("left"),
             e.child_by_field_name("right"),
@@ -897,6 +898,9 @@ mod tests {
             ("when:\nf()\nthen:\nif (a) {\ntrue\n} else {\nx != 2\n}", 9),
             ("when:\nf()\nthen:\nif (a) {\n} else if (b) {\nx < 2\n}", 8),
             ("when:\nf()\nthen:\nif (a)\nx >= 2", 7),
+            // a comment before what is in parentheses
+            ("when:\nf()\nthen:\nif (a)\n(/* c */ x >= 2)", 7),
+            ("when:\nf()\nthen:\nif (a)\n!(/* c */ x.ok)", 7),
             (
                 "when:\nf()\nthen:\nfor (int i = 0; i < n; i++) {\nxs[i] == 2\n}",
                 7,

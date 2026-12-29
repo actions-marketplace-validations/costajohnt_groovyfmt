@@ -91,7 +91,7 @@ pub(super) fn value_used(src: &str, tree: &Lazy, stmt: Node) -> bool {
                     return false;
                 }
                 match p.kind() {
-                    "closure" => return !super::super::spock::discarded(p, src),
+                    "closure" => return !super::super::spock::discarded(tree, p, src),
                     "source_file" => return true,
                     _ => {}
                 }
