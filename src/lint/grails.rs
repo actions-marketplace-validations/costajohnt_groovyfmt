@@ -1020,7 +1020,10 @@ mod tests {
             ),
             ("[(servletContext): servletContext]", 2),
             ("servletContext[1]", 1),
-            ("\"$servletContextA $a.servletContext $A.servletContext\"", 0),
+            (
+                "\"$servletContextA $a.servletContext $A.servletContext\"",
+                0,
+            ),
             ("for (a in servletContext) { }", 1),
             ("this.servletContext", 0),
             ("a.servletContext.b", 0),
