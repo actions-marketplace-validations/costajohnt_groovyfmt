@@ -280,7 +280,7 @@ Regular expressions have Java's syntax, as CodeNarc's do. Put them in single quo
 | AssignmentInConditional | on | `if (x = 1)`, where `==` was probably meant; `while (x = next())` is a common idiom and is exempt, and so is an assignment in extra parentheses, `if ((m = re.matcher(s)))` |
 | ConstantIfExpression | on | an `if` whose condition is a literal, so one branch never runs |
 | UnnecessaryGString | off | a double-quoted string with nothing to interpolate (noisy where double quotes are the house style). Fixable |
-| UnusedSuppression | off | a `groovyfmt-ignore` comment that suppresses nothing (or names no rule), or a CodeNarc comment or `@SuppressWarnings` naming a groovyfmt rule it doesn't suppress ([suppressing reports](#suppressing-reports)) |
+| UnusedSuppression | off | a `groovyfmt-ignore` comment that suppresses nothing (or names no rule), or a CodeNarc or npm-groovy-lint comment or `@SuppressWarnings` naming a groovyfmt rule it doesn't suppress ([suppressing reports](#suppressing-reports)) |
 | ComparisonWithSelf | off | a variable compared with itself (Spock equality checks do this on purpose); not inside a GORM where query (`Book.where { title == title }`, `@Where`), where the left side is the domain property |
 | DoubleNegative | off | `!!x` or `!(!x)` (`!!x` is a common way to turn a value into a boolean) |
 | ForLoopShouldBeWhileLoop | off | `for (; condition;)`, a `for` loop with only a condition (a style preference) |
@@ -1057,9 +1057,19 @@ CodeNarc's own forms work unchanged, so a project moving from CodeNarc keeps its
 | `// codenarc-disable-line [Rule, ...]` | its own line |
 | `@SuppressWarnings('Rule')`, `@SuppressWarnings(['A', 'B'])` | the class, method, constructor, field or variable it annotates; on an import, the whole file. `'all'` and `'CodeNarc'` mean every rule |
 
+npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A rule can have its category in front (`basic.DeadCode`), and `all` means every rule, as no rule at all does:
+
+| Comment | Covers |
+|---|---|
+| `// groovylint-disable [Rule, ...]` ... `// groovylint-enable [Rule, ...]` | from the disable comment to an enable comment with exactly the same rules (or the end of the file) |
+| `// groovylint-disable-line [Rule, ...]` | its own line |
+| `// groovylint-disable-next-line [Rule, ...]` | the next line |
+
+CodeNarc reports an unused parameter on the line where its method starts, so a CodeNarc or npm-groovy-lint comment for that line covers all of the method's parameters.
+
 A report is suppressed by the line it starts on. Suppressed reports are left out everywhere: the text, `github`, JSON and SARIF output, the exit status, `--lint --fix` (which doesn't fix them) and the language server.
 
-The off-by-default rule `UnusedSuppression` reports a groovyfmt comment that suppresses nothing, and a CodeNarc comment or `@SuppressWarnings` naming a groovyfmt rule that it doesn't suppress. Other names, such as `unchecked` or CodeNarc-only rules, are left to their tools. It judges every rule, including ones turned off in the config.
+The off-by-default rule `UnusedSuppression` reports a groovyfmt comment that suppresses nothing, and a CodeNarc or npm-groovy-lint comment or `@SuppressWarnings` naming a groovyfmt rule that it doesn't suppress. Other names, such as `unchecked` or CodeNarc-only rules, are left to their tools. It judges every rule, including ones turned off in the config.
 
 Formatting has its own pair of comments, `// groovyfmt: off` and `// groovyfmt: on` ([formatting](formatting.md#turning-formatting-off)).
 
@@ -1145,13 +1155,13 @@ It reads these formats:
 - Ruleset XML: `<ruleset-ref>` with `<include>`, `<exclude>` and `<rule-config>`, and `<rule class="...">` with its properties.
 - Groovy rulesets: `ruleset { }` holding `ruleset('...') { }` with `exclude` and `include`, rule names, `RuleName { property = value }` and `RuleName(property: value)`.
 - `codenarc.properties`, whose `RuleName.enabled = false` lines turn rules off. Named with rulesets, it adjusts the rules they define, as in CodeNarc; alone it doesn't say which rules run, so the properties of the others are only listed.
-- npm-groovy-lint's `.groovylintrc.json`, or the `groovylintConfig` of a `package.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
+- npm-groovy-lint's `.groovylintrc.json`, or the `groovylintConfig` of a `package.json`, with its `extends` presets and its `rules`, where `"off"`, `enabled: false`, `disabled: true` and `severity: "off"` turn a rule off, and `"error"`, `"warning"` and `"info"` are its severity. An option whose value is a JSON list (`"ignoreNumbers": [0, 1]`) counts as the text CodeNarc wants, `"0,1"`; CodeNarc itself reads `[0` and `1]` there. With `codenarcRulesets`, those files are read instead of `rules`, as npm-groovy-lint does.
 
 Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
 
 The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; so does groovyfmt for the rules that can have [several settings](#options). For the others it takes the last, and says so.
 
-A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule the configuration sets no severity or priority for is a warning, though CodeNarc has a default priority for each rule and npm-groovy-lint shows that (`UnusedImport` has 3, info). `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line; its default is `info` too.
+A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule that npm-groovy-lint's configuration gives no severity has the one npm-groovy-lint shows for it, CodeNarc's own priority: `UnusedImport` is an info. In a CodeNarc configuration such a rule is a warning, as in groovyfmt's defaults. groovyfmt's own rules, which CodeNarc doesn't have, are warnings too. `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line. Both tools have the same default, `info`, so any report fails the run, and `--fail-on warning` counts what `--failon warning` does.
 
 The report after the table lists, of the rules the configuration enables:
 

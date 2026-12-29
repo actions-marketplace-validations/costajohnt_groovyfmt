@@ -380,13 +380,23 @@ fn read(p: &Path) -> Result<String, String> {
 }
 
 fn known(name: &str) -> bool {
-    RULES.binary_search_by(|(n, _)| n.cmp(&name)).is_ok()
+    RULES.binary_search_by(|(n, ..)| n.cmp(&name)).is_ok()
 }
 
 fn needs_types(name: &str) -> bool {
     RULES
-        .binary_search_by(|(n, _)| n.cmp(&name))
+        .binary_search_by(|(n, ..)| n.cmp(&name))
         .is_ok_and(|i| RULES[i].1)
+}
+
+/// The severity npm-groovy-lint shows for a rule its configuration gives none: CodeNarc's own.
+fn default_severity(name: &str) -> Option<Severity> {
+    let i = RULES.binary_search_by(|(n, ..)| n.cmp(&name)).ok()?;
+    match RULES[i].2 {
+        1 => Some(Severity::Error),
+        2 => Some(Severity::Warning),
+        _ => Some(Severity::Info),
+    }
 }
 
 /// CodeNarc's WildcardPattern: a comma-separated list of names in which `*` and `?` match
@@ -934,8 +944,21 @@ impl Import {
 
     /// `.groovylintrc.json`, as npm-groovy-lint reads it: `extends` presets, then `rules`,
     /// where a rule is off as "off" or with `enabled: false`, `disabled: true` or
-    /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`.
+    /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`. A rule without a
+    /// severity has the one npm-groovy-lint shows for it.
     fn groovylintrc(&mut self, file: &Path, v: &crate::json::Value) -> Result<Vec<Inst>, String> {
+        let mut insts = self.groovylintrc_rules(file, v)?;
+        for i in insts.iter_mut().filter(|i| i.on) {
+            i.severity = i.severity.or_else(|| default_severity(&i.name));
+        }
+        Ok(insts)
+    }
+
+    fn groovylintrc_rules(
+        &mut self,
+        file: &Path,
+        v: &crate::json::Value,
+    ) -> Result<Vec<Inst>, String> {
         let crate::json::Value::Obj(top) = v else {
             return Err("not a .groovylintrc.json (not a JSON object)".into());
         };
@@ -988,7 +1011,7 @@ impl Import {
                     );
                     continue;
                 }
-                use crate::json::Value::{Bool, Obj, Str};
+                use crate::json::Value::{Arr, Bool, Obj, Str};
                 let (mut on, mut severity) = match val {
                     Str(s) => setting(s),
                     _ => setting(val.get("severity").str().unwrap_or("")),
@@ -1002,9 +1025,13 @@ impl Import {
                             severity = Some(s);
                         } else if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
                             self.add_prop((name.into(), p.clone(), json_text(pv)));
-                            let v = json_text(pv);
-                            let plain = !matches!(pv, Obj(_) | crate::json::Value::Arr(_));
-                            props.insert(p.clone(), if plain { Val::Lit(v) } else { Val::Code(v) });
+                            let v = match pv {
+                                Obj(_) => Val::Code(json_text(pv)),
+                                Arr(a) => json_list(name, p, a)
+                                    .map_or_else(|| Val::Code(json_text(pv)), Val::Lit),
+                                _ => Val::Lit(json_text(pv)),
+                            };
+                            props.insert(p.clone(), v);
                         }
                     }
                 }
@@ -1456,6 +1483,15 @@ fn json_text(v: &crate::json::Value) -> String {
         ),
         Obj(_) => "{...}".into(),
     }
+}
+
+/// A JSON list as the text option `name` of `rule` takes: `[0, 1]` as `0,1`. CodeNarc makes `[0`
+/// and `1]` of it, so it ignores neither, but what is meant is clear.
+fn json_list(rule: &str, name: &str, list: &[crate::json::Value]) -> Option<String> {
+    use crate::json::Value::{Num, Str};
+    let plain = list.iter().all(|v| matches!(v, Num(_) | Str(_)));
+    let items: Vec<String> = list.iter().map(json_text).collect();
+    plain.then(|| options::joined(rule, name, &items)).flatten()
 }
 
 /// `//` and `/* */` comments outside strings removed, as npm-groovy-lint does.
@@ -2214,6 +2250,33 @@ mod tests {
     }
 
     #[test]
+    fn json_lists_as_option_values() {
+        let d = Dir::new("lists");
+        let f = d.write(
+            ".groovylintrc.json",
+            r#"{"rules": {"DuplicateNumberLiteral": {"ignoreNumbers": [0, 1, -1]},
+                "UnusedVariable": {"ignoreVariableNames": ["tmp*", "x"]}, "DeadCode": {"doNotApplyToClassNames": []},
+                "DuplicateStringLiteral": {"ignoreStrings": ["a, b", "c"]}, "LineLength": {"length": [120]},
+                "MethodName": {"regex": ["a", "b"]}, "UnusedImport": {"applyToFileNames": [["a"]]}}}"#,
+        );
+        let t = import(&[f]).unwrap().toml();
+        for want in [
+            "DuplicateNumberLiteral = { ignoreNumbers = \"0,1,-1\" }",
+            "UnusedVariable = { ignoreVariableNames = \"tmp*,x\" }",
+            "DeadCode = { doNotApplyToClassNames = \"\" }",
+            // one text holding a comma, a number, a pattern and a list in a list aren't lists
+            "DuplicateStringLiteral = true",
+            "LineLength = true",
+            "MethodName = true",
+            "UnusedImport = \"info\"",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        assert_eq!(t.matches(": not a plain value").count(), 4, "{t}");
+        crate::config::Config::parse(&t).unwrap();
+    }
+
+    #[test]
     fn severities_and_priorities_are_carried_over() {
         let d = Dir::new("sev");
         let lint = |name: &str, text: &str| {
@@ -2250,6 +2313,31 @@ mod tests {
             r#"{"extends": "recommended", "rules": {"DeadCode": {}}}"#,
         );
         assert!(t.contains("\nDeadCode = true\n"), "{t}");
+        // without a severity, the one npm-groovy-lint shows: the rule's own in CodeNarc
+        let (t, _) = lint(
+            "c/.groovylintrc.json",
+            r#"{"extends": "all", "rules": {"UnnecessaryGString": "warning", "NoDef": {"severity": "error"},
+                "UnusedImport": {}, "UnnecessarySemicolon": {"enabled": true}}}"#,
+        );
+        for want in [
+            "UnnecessaryGString = true",
+            "NoDef = \"error\"",
+            "UnusedImport = \"info\"",
+            "UnnecessarySemicolon = \"info\"",
+            "ImportFromSamePackage = \"info\"",
+            "DeadCode = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        // also for a ruleset it names, but not where CodeNarc's own configuration is converted
+        d.write("d/r.groovy", "ruleset { UnusedImport }\n");
+        let (t, _) = lint(
+            "d/.groovylintrc.json",
+            r#"{"codenarcRulesets": "r.groovy"}"#,
+        );
+        assert!(t.contains("\nUnusedImport = \"info\"\n"), "{t}");
+        let (t, _) = lint("d/r.groovy", "ruleset { UnusedImport }\n");
+        assert!(t.contains("\nUnusedImport = true\n"), "{t}");
 
         // the DSL; two instances of a rule report the same places, so the higher counts
         let (t, _) = lint(

@@ -18,15 +18,18 @@
 - These 16 rules can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
 - 15 more CodeNarc rules, on words and statements that can go: `UnnecessaryReturnKeyword`, `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryConstructor` and others. All are off by default. `--fix` fixes 12 of them, where the code does the same afterwards on Groovy 2.4 to 5.
 - 22 more CodeNarc rules, on calls, casts and literals with a shorter form: `UnnecessaryGetter`, `UnnecessarySetter`, `UnnecessaryDotClass`, `UnnecessaryCast`, `UnnecessaryToString`, `UnnecessaryIntegerInstantiation` and its siblings, and others. All are off by default. `--fix` fixes 16 of them, only where the types in the file show that the short form means the same.
+- npm-groovy-lint's comments suppress reports, and hold back `--fix`: `groovylint-disable`, `groovylint-enable`, `groovylint-disable-line` and `groovylint-disable-next-line`, with rule names or without.
 - 9 more CodeNarc rules, on code that can be written more simply: `CouldBeElvis`, `TernaryCouldBeElvis`, `InvertedIfElse`, `ConfusingTernary` and others. All are off by default. `--fix` fixes 8 of them where the result is the same on Groovy 2.4 to 5.
 - 22 more CodeNarc rules, on what Groovy has its own syntax for: `ExplicitCallToEqualsMethod`, `ExplicitCallToPlusMethod` and 13 others on methods behind an operator, and `ExplicitArrayListInstantiation` and 6 others on collections. All are off by default. `--fix` fixes 14 of them where the operator or literal does the same.
 - 8 more CodeNarc rules, on what a project may not want in its code: `Println`, `SystemOutPrint`, `SystemErrPrint`, `Instanceof`, `StatelessClass`, `CloseWithoutCloseable`, `JUnitTestMethodWithoutAssert` and `JUnitPublicNonTestMethod`. All are off by default.
+- An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
 
 ### Changed
 
 - `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
 - `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
 - The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- A rule that a `.groovylintrc.json` turns on without a severity has the severity npm-groovy-lint shows for it, so `UnusedImport` is an info there. It was a warning. The exit status changes only with a `--fail-on` or `fail_on` above `info`.
 
 ### Fixed
 
