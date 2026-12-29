@@ -1227,7 +1227,8 @@ mod tests {
             assert_eq!(found(rule, &class(rest)), [2, 3], "{rest}");
         }
         // and none of these
-        let own = "class A {\n  private a = 1\n  class B {\n    private a\n    B() { a = 2 }\n  }\n}\n";
+        let own =
+            "class A {\n  private a = 1\n  class B {\n    private a\n    B() { a = 2 }\n  }\n}\n";
         assert_eq!(found(rule, own), [2, 4]);
         for src in [
             "class A { private static int a; A() { a = 1 } }\n",
