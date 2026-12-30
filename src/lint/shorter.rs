@@ -681,7 +681,15 @@ fn instantiation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             "boolean_literal" => Some(text(arg, src).to_string()),
             _ => quoted().filter(|s| s == "true" || s == "false"),
         };
-        instead(cx, n, "UnnecessaryBooleanInstantiation", value, v);
+        if is_constant {
+            instead(cx, n, "UnnecessaryBooleanInstantiation", value, v);
+        } else {
+            v.push(at(
+                n,
+                "UnnecessaryBooleanInstantiation",
+                "Boolean.valueOf() gives the same without a new object".into(),
+            ));
+        }
     } else if cx.is_jdk(&t, "java.lang", "String") {
         if is_constant {
             let same = (arg.kind() == "string_literal").then(|| delete_around(n, arg));

@@ -219,7 +219,7 @@ pub(crate) mod kind {
                     // `groovydoc_comment`
                     | named(COMMENT, &["comment", "doc"])
                     | named(MODIFIER, &["annotation", "modifier"])
-                    | u8::from(kind == "expression_statement") * EXPRESSION_STATEMENT
+                    | (u8::from(kind == "expression_statement") * EXPRESSION_STATEMENT)
             };
             (0..lang.node_kind_count())
                 .map(|id| u16::try_from(id).map_or(0, bits))

@@ -8,6 +8,11 @@
 - A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
 - `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
 - Linting deeply nested code takes a time that grows with its size alone for `<<`, `&&`, `||`, an empty `switch` and the variables of a script (#416). StringLeftShiftDiscarded looks for the declaration of the string through 200 nodes around the statement, about 100 nested blocks.
+- JUnitTestMethodWithoutAssert no longer says of a Spock feature that it asserts nothing where a `then:` or `expect:` block has a condition. It, JUnitPublicNonTestMethod and JUnitPublicProperty now also know a spec by its feature methods, so the base class can have any name.
+- VoidMethodReturnsValue no longer reports a script that a Jenkins pipeline loads with `load`, known by the `return this` at its end. Jenkins rewrites its methods as it does a Jenkinsfile's, so there a `void` method may return a value. ClosureInGString looks at these scripts too.
+- ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
+- Four reports no longer say what isn't always so. ModifiedWhileIterating adds that on a Map `m.each { m.remove(it) }` removes nothing, as `it` is an entry. ConfusingMultipleReturns doesn't call an `int` null. UnnecessaryModOne says that `x % 1` is zero for a whole number. UnnecessaryBooleanInstantiation names `Boolean.valueOf()` where the argument is no constant.
+- `--syntax` and the language server no longer report the `$` of a regular expression in `"${f('^[0-9]{11}$')}"` in some triple-quoted strings, which Groovy reads.
 
 ## 0.35.0 (2026-12-29)
 

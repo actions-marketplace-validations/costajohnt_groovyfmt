@@ -1185,6 +1185,11 @@ mod tests {
                 "ClosureStatementOnOpeningLineOfMultipleLineClosure",
                 "xs.each { /* c */ x ->\n  a(x)\n}\n",
             ),
+            (
+                "",
+                "ModifiedWhileIterating",
+                "Iterator i = xs.iterator()\ni.each { i.remove(/* c */ ) }\n",
+            ),
             // the two halves of a command, which the grammar reads as two statements
             (
                 "Jenkinsfile",

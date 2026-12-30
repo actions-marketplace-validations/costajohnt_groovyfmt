@@ -524,6 +524,33 @@ pub(super) fn concurrent_names(src: &str) -> HashSet<&str> {
         .collect()
 }
 
+/// Whether the call `d` of `remove` has an argument.
+fn removes_something(d: Node) -> bool {
+    d.child_by_field_name("closure").is_some()
+        || call_args(d).is_some_and(|a| first_named(a).is_some())
+}
+
+/// The name of what the loop `n` is at, if that is the only argument of the call `h`.
+fn removed_step<'a>(src: &'a str, n: Node, h: Node) -> Option<&'a str> {
+    let arg = text(call_args(h).and_then(only_named)?, src);
+    let step = if n.kind() == "for_in_statement" {
+        text(n.child_by_field_name("variable")?, src)
+    } else {
+        let closure = n
+            .child_by_field_name("closure")
+            .or_else(|| call_args(n).and_then(first_named))?;
+        let mut c = closure.walk();
+        let params = closure
+            .named_children(&mut c)
+            .find(|k| k.kind() == "closure_parameters");
+        match params {
+            None => "it",
+            Some(p) => text(only_named(p)?.child_by_field_name("name")?, src),
+        }
+    };
+    (arg == step).then_some(arg)
+}
+
 /// ModifiedWhileIterating: `for (x in xs) { xs.remove(x) }` or `xs.each { xs.add(it) }`,
 /// which changes a collection while an iterator walks it: the next step throws
 /// ConcurrentModificationException. The walk goes into closures only of methods that run
@@ -634,7 +661,9 @@ pub(super) fn modified_while_iterating<'a>(
                             | "removeIf"
                     )
                 })
-                .filter(|_| receiver(d) == Some(name)),
+                .filter(|_| receiver(d) == Some(name))
+                // `it.remove()` is an Iterator's, which may be called during the walk
+                .filter(|m| *m != "remove" || removes_something(d)),
             "binary_expression"
                 if operator(d) == "<<"
                     && d.child_by_field_name("left")
@@ -701,11 +730,20 @@ pub(super) fn modified_while_iterating<'a>(
         method,
         "remove" | "removeAll" | "removeIf" | "retainAll" | "clear"
     );
+    // the loop over a Map gives its entries, and `remove` takes a key
+    let entry = removed_step(src, n, h).filter(|_| method == "remove");
+    let entry = entry.map_or_else(String::new, |x| {
+        format!(
+            " (if `{name}` is a Map, `{x}` is an entry and not a key, and nothing is removed)",
+            name = quoted(name),
+            x = quoted(x)
+        )
+    });
     v.push(at(
         h,
         "ModifiedWhileIterating",
         format!(
-            "`{name}` is changed while it is being iterated, so the next step throws ConcurrentModificationException; {}",
+            "`{name}` is changed while it is being iterated, so the next step throws ConcurrentModificationException{entry}; {}",
             if removal {
                 "use removeIf, or collect what to remove and remove it after the loop"
             } else {

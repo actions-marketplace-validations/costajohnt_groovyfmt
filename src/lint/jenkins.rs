@@ -14,7 +14,9 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::ast::{Call, Lazy, Source, call, operator, statements, unparen, variables};
+use super::ast::{
+    Call, Lazy, Source, call, first_named, is_comment, operator, statements, unparen, variables,
+};
 use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
@@ -323,8 +325,9 @@ fn step_pipelines(src: &Source, n: Node, depth: usize, v: &mut Vec<Violation>) {
 }
 
 /// Whether Jenkins runs the file as a pipeline, by its name, by what is at its top level
-/// (`pipeline { }`, `node { }`, `library` or `@Library`), or as a class of a shared library. The
-/// last looks on disk.
+/// (`pipeline { }`, `node { }`, `library` or `@Library`, or a `return this` at its end, which hands
+/// the script to the pipeline that loads it), or as a class of a shared library. The last looks
+/// on disk.
 pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy());
     let root = src.root();
@@ -337,7 +340,22 @@ pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
                 || !n.kind().ends_with("_declaration") && matches!(first, Some("node" | "library"))
                 || t.starts_with("@Library")
         })
+        || returns_itself(src)
         || library_class(path)
+}
+
+/// Whether the last statement of a script is `return this`, as in a file for the step `load`.
+fn returns_itself(src: &Source) -> bool {
+    let root = src.root();
+    let mut c = root.walk();
+    let last = root
+        .named_children(&mut c)
+        .filter(|n| !is_comment(*n))
+        .last();
+    last.is_some_and(|n| {
+        n.kind() == "return_statement"
+            && first_named(n).is_some_and(|x| text(unparen(x), src) == "this")
+    })
 }
 
 /// A class of a shared library: under a `src` directory with a `vars` beside it that has a step.

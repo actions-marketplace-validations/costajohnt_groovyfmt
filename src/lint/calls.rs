@@ -654,7 +654,7 @@ pub(super) fn declaration(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             *d,
             "ConfusingMultipleReturns",
             format!(
-                "{} is null: only the last variable is set",
+                "{} isn't set here: only the last variable is",
                 quoted(text(*d, cx.src))
             ),
         ));

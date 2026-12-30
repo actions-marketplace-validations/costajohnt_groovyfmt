@@ -40,7 +40,7 @@ pub(super) fn big_decimal(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// UnnecessaryModOne: `x % 1`, which is always 0.
+/// UnnecessaryModOne: `x % 1`, which is 0 for every whole number.
 pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
     let one = n
         .child_by_field_name("right")
@@ -58,7 +58,7 @@ pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
             n,
             "UnnecessaryModOne",
             format!(
-                "{} is guaranteed to be zero. Did you mean ({l} & 1) or ({l} % 2)",
+                "{} is zero for every whole number. Did you mean ({l} & 1) or ({l} % 2)",
                 quoted(text(n, src)),
                 l = quoted(l)
             ),
