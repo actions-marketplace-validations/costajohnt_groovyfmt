@@ -1,4 +1,5 @@
 use super::*;
+use crate::format::{MapColon, Nextflow, Outcome, Style, format};
 use crate::lint::lint_file;
 
 /// `src` as it is parsed.
@@ -240,4 +241,177 @@ fn takes_linear_time() {
         assert!(all.is_empty());
     };
     crate::scaling::assert_scales_up_to("types", run, 500, 16_000, 4, 8);
+}
+
+fn formatted(src: &str, style: &Style) -> String {
+    let style = style.of(Path::new("main.nf"));
+    let once = match format(src, &style) {
+        Outcome::Formatted(out) => out,
+        Outcome::Unchanged => src.to_string(),
+        Outcome::Skipped(why) => panic!("{why}: {src}"),
+    };
+    assert_eq!(format(&once, &style), Outcome::Unchanged, "{once}");
+    once
+}
+
+const ALL: Style = Style {
+    indent: 4,
+    continuation: None,
+    indent_after_labels: true,
+    use_tabs: false,
+    normalize_spacing: true,
+    map_entry_colon: MapColon {
+        before: false,
+        after: true,
+    },
+    max_line_length: Some(40),
+    nextflow: Nextflow::No,
+};
+
+/// `script:`, `shell:` and `stub:` keep every byte below their label, and what follows it.
+#[test]
+fn script_sections_are_kept() {
+    let body = "f( 1,2 )  \n\n\n\t  if( a ) {\nb( 'aaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbb' )\n  }\n   \"\"\"\n  x  \n    ${ c( 1,2 ) }\n   \"\"\"  \n \n  // d  \n";
+    for label in ["script", "shell", "stub"] {
+        let src = format!(
+            "process a {{\n  input:\n  val( b )\n\n\n  {label}:  \n{body}  when:\n  b( 1,2 )\n\n  {label}: g( 1,2 )  \n{body}}}\nh( 1,2 )\n"
+        );
+        let want = format!(
+            "process a {{\n    input:\n    val(b)\n\n    {label}:  \n{body}    when:\n    b(1, 2)\n\n    {label}: g( 1,2 )  \n{body}}}\nh(1, 2)\n"
+        );
+        assert_eq!(formatted(&src, &ALL), want);
+        let crlf = |s: &str| s.replace('\n', "\r\n");
+        assert_eq!(formatted(&crlf(&src), &ALL), crlf(&want));
+        // elsewhere it is a label as any other
+        let Outcome::Formatted(out) = format(&src, &ALL) else {
+            panic!("{src}");
+        };
+        assert!(!out.contains("f( 1"), "{out}");
+    }
+    // on one line, below another section, and without a block around it
+    for (src, rows) in [
+        ("process a { script: 'b' }\n", &[(0, 1)][..]),
+        ("process a { script: b\nc }\n", &[(0, 1)][..]),
+        (
+            "process a {\nscript:\nb { stub:\nc\n}\nshell:\nd\n}\n",
+            &[(1, 5), (5, 7)],
+        ),
+        // below a type that would be a ternary with it, an empty section, and another label
+        ("process a {\ninput:\nb: C?\nscript:\nd\n}\n", &[(3, 5)]),
+        ("process a {\ninput:\nscript:\nd\n}\n", &[(2, 4)]),
+        (
+            "process a {\nscript:\nd: while (e) { f() }\ng()\nstub:\nh\n}\n",
+            &[(1, 4), (4, 6)],
+        ),
+        ("script:\nb\n", &[]),
+    ] {
+        let found = sections(&parse_script(src).0, src);
+        let found: Vec<_> = found.into_iter().map(|r| (r.start, r.end)).collect();
+        assert_eq!(found, rows, "{src}");
+    }
+}
+
+#[test]
+fn code_below_a_label_stays_deeper() {
+    for (src, want) in [
+        (
+            "process a {\n  exec:\n    b()\n      c()\n  // d\n  when:\n  e()\n    f()\n}\n",
+            "process a {\n    exec:\n        b()\n        c()\n    // d\n    when:\n    e()\n    f()\n}\n",
+        ),
+        (
+            "x.branch { v ->\n  a: v < 1\n    return 1\n\n  // b\n  b: v\n  return 2\n\n  c: true\n     // d\n     return 3\n}\n",
+            "x.branch { v ->\n    a: v < 1\n        return 1\n\n    // b\n    b: v\n    return 2\n\n    c: true\n        // d\n        return 3\n}\n",
+        ),
+        (
+            "workflow {\n    main:\n        a(b,\n            c)\n        d {\n            e()\n        }\n}\n",
+            "workflow {\n    main:\n        a(b,\n            c)\n        d {\n            e()\n        }\n}\n",
+        ),
+        // labels below a label, as inputs with a type are, and an empty section
+        (
+            "process a {\n  input:\n    // b\n    b: C\n    d: E\n    f\n  // g\n  output:\n  g: H\n  i: J\n  when:\n  exec:\n    k()\n    l()\n}\n",
+            "process a {\n    input:\n        // b\n        b: C\n        d: E\n        f\n    // g\n    output:\n    g: H\n    i: J\n    when:\n    exec:\n        k()\n        l()\n}\n",
+        ),
+        (
+            "process a {\n  input:\n    b: C?\n  output:\n    d()\n}\n",
+            "process a {\n    input:\n        b: C?\n    output:\n        d()\n}\n",
+        ),
+        // a label that starts no line decides nothing
+        ("a { b: c()\n      d()\n}\n", "a { b: c()\n    d()\n}\n"),
+    ] {
+        assert_eq!(formatted(src, &Style::default()), want);
+        let tabs = Style {
+            use_tabs: true,
+            ..Style::default()
+        };
+        assert_eq!(formatted(src, &tabs), want.replace("    ", "\t"));
+    }
+}
+
+/// With types only the indent changes and what is at the end of a line.
+#[test]
+fn typed_files_are_only_indented() {
+    let src =
+        "params {\n  a : Path?  \n\n\n  b:\tList< String > = f( 1,2 )\n\tc: Map<A,B>\t= [d:1]\n}\n";
+    let want = "params {\n    a : Path?\n\n    b:\tList< String > = f( 1,2 )\n    c: Map<A,B>\t= [d:1]\n}\n";
+    assert_eq!(formatted(src, &ALL), want);
+    assert_eq!(formatted(src, &Style::default()), want);
+    let off = "a: B?\n// groovyfmt: off\nc( 1 )  \n// groovyfmt: on\nd( 1 )  \n";
+    assert_eq!(formatted(off, &ALL), off.replace("d( 1 )  ", "d( 1 )"));
+    let style = Style::default().of(Path::new("a.nf"));
+    let lines = crate::format::format_lines(src, &style, &[(2, 2)]);
+    let want = src.replace("  a : Path?  ", "    a : Path?");
+    assert_eq!(lines, Outcome::Formatted(want));
+}
+
+/// The last check before a file is written.
+#[test]
+fn a_changed_section_or_type_is_refused() {
+    let same = |a: &str, b: &str, typed| {
+        let (x, y) = (parse_script(a).0, parse_script(b).0);
+        kept((a, &x), (b, &y), typed)
+    };
+    let src = "p {\n  script:\n  f(1)\n  }\nx\n";
+    assert!(same(src, &src.replace("  script", "script"), false));
+    assert!(same(src, &src.replace("x", "\nx "), false));
+    assert!(!same(src, &src.replace("  f", " f"), false));
+    assert!(!same(src, &src.replace("f(1)", "f(1) "), false));
+    assert!(!same(src, &src.replace("script:", "script: "), false));
+    let src = "a: B<C>?\n";
+    assert!(same(src, "  a: B<C>? \n\n", true));
+    assert!(!same(src, "a: B< C>?\n", true));
+}
+
+#[test]
+fn formats_in_linear_time() {
+    let style = Style::default().of(Path::new("a.nf"));
+    for (start, unit, end) in [
+        ("p {\n", "script:\n f( 1 )\n", "}\n"),
+        ("p {\n", "exec:\n f( 1 )\n g()\n", "}\n"),
+        ("p {\nexec:\n", " f()\n// a\n", "b\n}\n"),
+        ("p { ", "exec: f(); ", "b\n}\n"),
+        ("p {\n", "a:\n  b: C\n", "}\n"),
+        ("", "p { script: a }\n", ""),
+        ("a: B?\n", "p {\nscript:\n a\n}\n", ""),
+    ] {
+        let run = |n: usize| {
+            let src = format!("{start}{}{end}", unit.repeat(n));
+            assert!(!matches!(format(&src, &style), Outcome::Skipped(_)));
+        };
+        crate::scaling::assert_scales_up_to(unit, run, 500, 32_000, 4, 8);
+    }
+}
+
+/// `b: C?` and a section below it with one expression parse as Groovy, as a ternary.
+#[test]
+fn a_type_above_a_section_is_no_ternary() {
+    let src = "process a {\n  input:\n  b: C?\n  script:\n  d()\n}\n";
+    assert!(!crate::parse(src).root_node().has_error());
+    assert!(!parse_script(src).1.is_empty());
+    for groovy in [
+        "def a = b ?\n    script : c\n",
+        "a(b: c ?\n    script : d)\n",
+        "a: b? c :\nd\n",
+    ] {
+        assert!(parse_script(groovy).1.is_empty(), "{groovy}");
+    }
 }

@@ -4503,12 +4503,6 @@ fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
         found(&["--lint", "--config", "own/.groovyfmt.toml"]),
         ["A.groovy"]
     );
-    // never formatted
-    assert_eq!(found(&["--check"]), [""; 0]);
-    d.write("main.nf", "f( 1 )\n  g()\n");
-    let o = run(&d.0, &["."], None);
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(d.read("main.nf"), "f( 1 )\n  g()\n");
     // converted, they are no longer linted, and the result says so
     let convert = |args: &[&str]| stdout(&run(&d.0, args, None));
     let out = convert(&["--import-codenarc", ".groovylintrc.json"]);
@@ -4527,6 +4521,47 @@ fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
             "{f}"
         );
     }
+}
+
+/// `.nf` files are formatted where npm-groovy-lint would, and where one is named.
+#[test]
+fn nextflow_files_are_formatted() {
+    let d = Dir::new("nf-format");
+    let src = "process a {\n  input:\n  x: Path?\n  script:\n   f( 1 )  \n}\n";
+    let want = "process a {\n    input:\n    x: Path?\n    script:\n   f( 1 )  \n}\n";
+    let npm = "{\"rules\": {\"Indentation\": {\"spacesPerIndentLevel\": 4}}}";
+    d.write("npm/.groovylintrc.json", npm);
+    d.write("own/.groovyfmt.toml", "indent = 4\n");
+    let files = ["npm/a.nf", "own/b.nf", "none/c.nf"];
+    let reset = || files.iter().for_each(|f| drop(d.write(f, src)));
+    reset();
+    let checked = |args: &[&str]| {
+        let args = [&["--check"], args].concat();
+        let o = run(&d.0, &args, None);
+        let out = stdout(&o) + &stderr(&o);
+        let of = |f: &&str| out.contains(*f);
+        files.into_iter().filter(of).collect::<Vec<_>>()
+    };
+    assert_eq!(checked(&["."]), ["npm/a.nf"]);
+    assert_eq!(checked(&["own", "none"]), [""; 0]);
+    assert_eq!(checked(&files), files);
+    assert_eq!(checked(&["none", "none/c.nf"]), ["none/c.nf"]);
+    // the search takes and leaves the same files when it writes
+    assert!(run(&d.0, &["."], None).status.success());
+    assert_eq!(files.map(|f| d.read(f)), [want, src, src]);
+    assert!(run(&d.0, &files, None).status.success());
+    assert_eq!(files.map(|f| d.read(f)), [want; 3]);
+    assert_eq!(checked(&files), [""; 0]);
+    // an `exclude` holds for a named file too
+    reset();
+    d.write("own/.groovyfmt.toml", "exclude = [\"*.nf\"]\n");
+    assert_eq!(checked(&["own/b.nf"]), [""; 0]);
+    let stdin = ["--stdin", "--stdin-filepath", "none/c.nf"];
+    assert_eq!(stdout(&run(&d.0, &stdin, Some(src))), want);
+    // named without formatting, it is no Groovy file, as before
+    let o = run(&d.0, &["--syntax", "-v", "none/c.nf"], None);
+    let all = stdout(&o) + &stderr(&o);
+    assert!(all.contains("not a Groovy file"), "{all}");
 }
 
 /// Nextflow's types, which aren't Groovy, are read in a `.nf` file, and nowhere else.

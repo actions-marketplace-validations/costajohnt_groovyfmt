@@ -41,6 +41,17 @@ pub struct Style {
     /// Wrap lines longer than this many columns where that is safe (see `wrap`); `None`
     /// never adds a line break.
     pub max_line_length: Option<usize>,
+    /// The text is a Nextflow script (see `Style::of`).
+    pub nextflow: Nextflow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Nextflow {
+    #[default]
+    No,
+    Yes,
+    /// One read without its types (`nextflow::Types`), which the tree doesn't have.
+    Typed,
 }
 
 impl Default for Style {
@@ -53,6 +64,7 @@ impl Default for Style {
             normalize_spacing: false,
             map_entry_colon: MapColon::default(),
             max_line_length: None,
+            nextflow: Nextflow::No,
         }
     }
 }
@@ -99,6 +111,39 @@ impl MapColon {
 }
 
 impl Style {
+    /// The style for the file at `path`. A Nextflow script is never wrapped, and code below a
+    /// label is indented as its author has it (`LabelCache::under`).
+    pub fn of(&self, path: &std::path::Path) -> Style {
+        if !crate::nextflow::is_script(path) {
+            return *self;
+        }
+        Style {
+            max_line_length: None,
+            nextflow: Nextflow::Yes,
+            ..*self
+        }
+    }
+
+    fn parse(&self, src: &str) -> (Tree, crate::nextflow::Types) {
+        if self.nextflow == Nextflow::No {
+            (crate::parse(src), Default::default())
+        } else {
+            crate::nextflow::parse_script(src)
+        }
+    }
+
+    /// The columns between tab stops, as `spacing` counts them.
+    fn tab(&self) -> usize {
+        if self.use_tabs { self.indent.max(1) } else { 8 }
+    }
+
+    /// Whether `out` is `src` with only the whitespace changed that formatting may change.
+    fn keeps(&self, before: (&str, &Tree), after: (&str, &Tree), same_shape: bool) -> bool {
+        let nextflow = self.nextflow != Nextflow::No;
+        whitespace_only(before, after, same_shape || nextflow)
+            && (!nextflow || crate::nextflow::kept(before, after, self.nextflow == Nextflow::Typed))
+    }
+
     /// Leading whitespace for `cols` columns of indentation.
     fn pad(&self, cols: usize) -> String {
         if self.use_tabs {
@@ -125,7 +170,7 @@ impl Style {
 /// (see `off_lines`), which formats the rest as `--lines` does.
 pub fn format(src: &str, style: &Style) -> Outcome {
     lone_cr(src, |src| {
-        if off_lines(src).is_empty() {
+        if off_lines(src, style).is_empty() {
             format_with(src, style, None, reindent)
         } else {
             format_lines(src, style, &[(1, usize::MAX)])
@@ -169,7 +214,17 @@ fn format_with(
             Outcome::Formatted(String::new())
         };
     }
-    let tree = crate::parse(src);
+    let (tree, types) = style.parse(src);
+    // spacing would take a type for the space between two tokens
+    let style = &if types.is_empty() {
+        *style
+    } else {
+        Style {
+            normalize_spacing: false,
+            nextflow: Nextflow::Typed,
+            ..*style
+        }
+    };
     // the grammar joins a line ending in `A.<T>` to the next, which Groovy rejects (#241)
     if tree.root_node().has_error()
         || !crate::syntax::split_type_arguments(src, tree.root_node()).is_empty()
@@ -219,8 +274,8 @@ fn unwrapped(
     if out == src {
         return Ok((out, tree.clone(), *style));
     }
-    let out_tree = crate::parse(&out);
-    if !whitespace_only((src, tree), (&out, &out_tree), style.normalize_spacing) {
+    let out_tree = style.parse(&out).0;
+    if !style.keeps((src, tree), (&out, &out_tree), style.normalize_spacing) {
         if style.normalize_spacing {
             // spacing changed how the code parses: format the file without it
             let plain = Style {
@@ -273,12 +328,7 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
     let mut out: Vec<(String, &str)> = Vec::new();
     // per output line, for `spacing`: its text's source offset and indent length
     let mut bodies: Vec<Option<(usize, usize)>> = Vec::new();
-    // tab stops, as `spacing` counts them
-    let tab = if style.use_tabs {
-        style.indent.max(1)
-    } else {
-        8
-    };
+    let tab = style.tab();
     // the lines with a tab after their indent that moved off their tab stops (see below)
     let mut shifted: Vec<Option<(usize, usize)>> = Vec::new();
     let mut line_start = 0usize;
@@ -289,6 +339,12 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
     let mut walk = Walk::new(root);
     let segments: Vec<&str> = src.split('\n').collect();
     let last = segments.len() - 1;
+    let sections = if style.nextflow == Nextflow::No {
+        Vec::new()
+    } else {
+        crate::nextflow::sections(tree, src)
+    };
+    let mut sections = sections.into_iter().peekable();
 
     for (i, raw) in segments.iter().enumerate() {
         let line_end = line_start + raw.len(); // offset of the '\n' (or EOF)
@@ -303,8 +359,16 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
         let lead = content.len() - content.trim_start_matches([' ', '\t']).len();
         let pos = line_start + lead;
         let body = &content[lead..];
+        while sections.next_if(|s| s.end <= i).is_some() {}
+        let section = sections.peek().filter(|s| s.start <= i);
 
-        if inside_token(&mut walk, line_start, src) {
+        if section.is_some_and(|s| s.start < i) {
+            row_indent.push(style.cols(&content[..lead]));
+            verbatim.push(true);
+            out.push((content.to_string(), eol));
+            bodies.push(None);
+            shifted.push(None);
+        } else if inside_token(&mut walk, line_start, src) {
             // Line begins inside a multi-line string or comment: emit verbatim, but for the
             // whitespace after its end.
             row_indent.push(style.cols(&content[..lead]));
@@ -334,17 +398,19 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
             if indent > MAX_INDENT {
                 return Err("nesting too deep to format");
             }
-            let keep = keeps_trailing(&mut walk, line_end, src, style);
+            let keep = section.is_some() || keeps_trailing(&mut walk, line_end, src, style);
             let text = if keep { body } else { body.trim_end() };
             row_indent.push(indent);
             verbatim.push(false);
             let pad = style.pad(indent);
-            bodies.push(Some((pos, pad.len())));
+            bodies.push(section.is_none().then_some((pos, pad.len())));
             // a tab after the indent of a line whose indent moved by other than a whole tab
             // stop would no longer line up with the lines around it (#133)
             let moved = crate::spacing::width_at(&content[..lead], 0, tab) % tab
                 != crate::spacing::width_at(&pad, 0, tab) % tab;
-            shifted.push((moved && text.contains('\t')).then_some((pos, pad.len())));
+            // a type is no space between tokens
+            let respaced = section.is_none() && style.nextflow != Nextflow::Typed;
+            shifted.push((moved && respaced && text.contains('\t')).then_some((pos, pad.len())));
             out.push((pad + text, eol));
         }
         line_start = line_end + 1;
@@ -381,7 +447,19 @@ fn is_spock_label(n: Node, src: &str) -> bool {
 /// Start byte of each block's first Spock label (`None`: no label), computed once per block
 /// so the `indent_after_labels` check is a comparison rather than a sibling scan per line.
 #[derive(Default)]
-struct LabelCache(std::collections::HashMap<usize, Option<usize>>);
+struct LabelCache(
+    std::collections::HashMap<usize, Option<usize>>,
+    std::collections::HashMap<usize, Vec<Label>>,
+);
+
+/// A label of a Nextflow script: where it starts, its line's indent, that of the label it is
+/// itself below and deeper than, and whether its author indented what follows it deeper.
+struct Label {
+    start: usize,
+    column: usize,
+    group: Option<usize>,
+    deeper: bool,
+}
 
 impl LabelCache {
     fn first_label(&mut self, block: Node, src: &str) -> Option<usize> {
@@ -393,6 +471,72 @@ impl LabelCache {
                 .map(|n| n.start_byte())
         })
     }
+
+    /// How many levels deeper than the statements of `block` in a Nextflow script `n` goes, a
+    /// label, statement or comment that starts a line: `exec:`, `main:` and the branches of
+    /// `branch { }` are written both ways. What comes first below a label decides for all of
+    /// it, so that it stays in line. A comment as far left as a label belongs to the next one.
+    fn under(&mut self, block: Node, n: Node, src: &str, style: &Style) -> usize {
+        let tab = style.tab();
+        let labels = self
+            .1
+            .entry(block.id())
+            .or_insert_with(|| Label::all(block, src, tab));
+        let at = labels.partition_point(|l| l.start <= n.start_byte());
+        let Some(label) = at.checked_sub(1).map(|i| &labels[i]) else {
+            return 0;
+        };
+        if label.start == n.start_byte() {
+            return label.group.is_some().into();
+        }
+        let comment = column(n, src, tab).filter(|_| kind::is(n, kind::COMMENT));
+        let below = |at: usize| comment.is_none_or(|c| c > at);
+        usize::from(label.group.is_some_and(below))
+            + usize::from(label.deeper && below(label.column))
+    }
+}
+
+impl Label {
+    fn all(block: Node, src: &str, tab: usize) -> Vec<Label> {
+        let mut out: Vec<Label> = Vec::new();
+        let mut open = false; // nothing below the last label yet
+        let mut group = None; // the column of a label with deeper ones below it
+        for n in crate::nextflow::statements(block) {
+            if kind::is(n, kind::COMMENT) {
+                continue;
+            }
+            let at = column(n, src, tab);
+            let is_label = n.kind() == "labeled_statement";
+            if let Some(label) = out.last_mut().filter(|_| open)
+                && let Some(at) = at
+            {
+                label.deeper = at > label.column;
+                if is_label && label.deeper && label.group.is_none() {
+                    group = Some(label.column);
+                }
+            }
+            if is_label {
+                group = group.filter(|g| at.is_none_or(|at| at > *g));
+                out.push(Label {
+                    start: n.start_byte(),
+                    column: at.unwrap_or(0),
+                    group,
+                    deeper: false,
+                });
+                open = at.is_some();
+            } else if at.is_some() {
+                open = false;
+            }
+        }
+        out
+    }
+}
+
+/// The indent of the line that `n` starts, in columns; None if something is before `n` on it.
+fn column(n: Node, src: &str, tab: usize) -> Option<usize> {
+    let before = &src[n.start_byte() - n.start_position().column..n.start_byte()];
+    let blank = before.bytes().all(|b| matches!(b, b' ' | b'\t'));
+    blank.then(|| crate::spacing::width_at(before, 0, tab))
 }
 
 /// A node, and whether its nearest earlier sibling that isn't a comment is an annotation or
@@ -646,6 +790,19 @@ fn indent_for(
     if closes_anchor || opens_body || after_annotation || continues {
         return base;
     }
+    if style.nextflow != Nextflow::No {
+        // the block, in which the statement right after a label is part of the label's
+        let block = (0..i).rev().map(|k| path[k].0);
+        let block = { block }.find(|n| n.kind() != "labeled_statement");
+        let depth = block.map_or(0, |b| labels.under(b, child, src, style));
+        if a.kind() == "labeled_statement" {
+            let label = block.map_or(0, |b| labels.under(b, a, src, style));
+            return base + depth.saturating_sub(label) * step;
+        }
+        if depth > 0 {
+            return base + (1 + depth) * step;
+        }
+    }
     // The statement right after a label (`when:` then a newline) hangs off the label.
     if a.kind() == "labeled_statement" {
         let deeper = style.indent_after_labels && is_spock_label(a, src);
@@ -653,6 +810,7 @@ fn indent_for(
     }
     // Later statements of a Spock block are siblings that follow the block's first label.
     if style.indent_after_labels
+        && style.nextflow == Nextflow::No
         && child.kind() != "labeled_statement"
         && labels
             .first_label(a, src)

@@ -18,15 +18,21 @@ pub static WALK_FAILED: AtomicBool = AtomicBool::new(false);
 /// `-v`: report each directory a walk skips.
 pub static WALK_VERBOSE: AtomicBool = AtomicBool::new(false);
 
-/// The run lints, so `*.nf` files count where npm-groovy-lint would lint them (`nextflow`).
+/// The run lints, or formats, so `*.nf` files count (`nextflow`).
 pub static LINTS: AtomicBool = AtomicBool::new(false);
+pub static FORMATS: AtomicBool = AtomicBool::new(false);
 
-/// Whether `p` is a Nextflow file under a configuration for npm-groovy-lint, which lints
-/// those. They are Groovy to a linter, but never formatted.
-fn nextflow(p: &Path, cfg: &Config) -> bool {
-    p.extension().is_some_and(|e| e == "nf")
-        && LINTS.load(Ordering::Relaxed)
-        && cfg.file.as_deref().is_some_and(crate::codenarc::for_npm)
+/// Whether `p` is a Nextflow file this run takes: one under a configuration for
+/// npm-groovy-lint, which lints and formats those, or one to format that is `named` on the
+/// command line.
+fn nextflow(p: &Path, cfg: &Config, named: bool) -> bool {
+    if !crate::nextflow::is_script(p) {
+        return false;
+    }
+    let formats = FORMATS.load(Ordering::Relaxed);
+    formats && named
+        || (formats || LINTS.load(Ordering::Relaxed))
+            && cfg.file.as_deref().is_some_and(crate::codenarc::for_npm)
 }
 
 /// Whether there is a Nextflow file in `dir`, where a run would look.
@@ -35,7 +41,7 @@ pub fn has_nextflow(dir: &Path) -> bool {
         if kind.is_dir() {
             crate::skipped_dir(p).is_none() && has_nextflow(p)
         } else {
-            kind.is_file() && p.extension().is_some_and(|e| e == "nf")
+            kind.is_file() && crate::nextflow::is_script(p)
         }
     })
 }
@@ -75,7 +81,7 @@ fn walk(
         why.is_none()
     } else {
         let walked = |cfg: &Result<Arc<Config>, String>| {
-            crate::is_walked_file(p) || cfg.as_ref().is_ok_and(|c| nextflow(p, c))
+            crate::is_walked_file(p) || cfg.as_ref().is_ok_and(|c| nextflow(p, c, false))
         };
         kind.is_file() && below.is_none_or(|(_, cfg)| walked(cfg))
     };
@@ -166,6 +172,7 @@ pub fn collect(
     res: &mut Resolver,
     write: bool,
 ) -> (Vec<PathBuf>, HashMap<PathBuf, PathBuf>, Configs) {
+    let named: std::collections::HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let mut files = Vec::new();
     let mut links = HashMap::new();
     let cwd = std::fs::canonicalize(".").ok();
@@ -211,7 +218,7 @@ pub fn collect(
     let mut nf = std::collections::HashSet::new();
     for ((f, cfg), id) in paths.into_iter().zip(cfgs).zip(ids) {
         if seen.insert(id.unwrap_or_else(|_| Identity::Path(f.clone()))) {
-            if nextflow(&f, &cfg) {
+            if nextflow(&f, &cfg, named.contains(&*f)) {
                 nf.insert(f.clone());
             }
             by_file.insert(f.clone(), cfg);

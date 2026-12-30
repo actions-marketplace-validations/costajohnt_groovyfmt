@@ -23,6 +23,7 @@
 - `normalize_spacing` puts the missing space after an operator that has one only before it, `x = a -b` or `s +'"'`. Groovy 2.4 to 5 read both the same. A statement that starts so (`println -1`) stays as written.
 - `--fix` for ExplicitArrayListInstantiation and ExplicitLinkedHashMapInstantiation also replaces the last value of a `?:` (`c ? x : new LinkedHashMap()`). A comment that names `@CompileStatic` or `@TypeChecked` no longer holds these and other fixes back.
 - A directory named `build` beside a build file is searched when it holds a Groovy file itself and its git repository has a `.gitignore`, none of which names a `build`. A build's output is still skipped.
+- `.nf` files are formatted where npm-groovy-lint's configuration is in use, as that tool does, and where one is named on the command line. **`groovyfmt` and `--check` can so change or flag files they left out before.** `script:`, `shell:` and `stub:` sections stay as they are, and so does the deeper indentation below a label. See [Nextflow](docs/usage.md#nextflow).
 
 ### Fixed
 

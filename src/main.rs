@@ -13,7 +13,9 @@ use groovyfmt::output::{
 use groovyfmt::printable;
 use groovyfmt::report;
 use groovyfmt::syntax;
-use groovyfmt::walk::{Configs, LINTS, WALK_FAILED, WALK_VERBOSE, collect, has_nextflow, par_map};
+use groovyfmt::walk::{
+    Configs, FORMATS, LINTS, WALK_FAILED, WALK_VERBOSE, collect, has_nextflow, par_map,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -554,6 +556,8 @@ fn main() {
             );
             let lints = matches!(a.mode, Mode::Lint | Mode::LintStats);
             LINTS.store(lints, Ordering::Relaxed);
+            let formats = matches!(a.mode, Mode::Write | Mode::Check);
+            FORMATS.store(formats, Ordering::Relaxed);
             let (mut files, links, cfgs) = collect(&a.paths, &mut res, write);
             if let Some(rev) = &a.changed_since {
                 let changed = git_changed(rev);
@@ -726,7 +730,7 @@ fn import_codenarc(a: &Args) -> i32 {
     });
     if dirs.any(has_nextflow) {
         say(
-            "#\n# There are Nextflow files (*.nf) here. npm-groovy-lint lints them, and so does groovyfmt --lint as\n# long as it reads npm-groovy-lint's configuration. With a .groovyfmt.toml it doesn't look for them.",
+            "#\n# There are Nextflow files (*.nf) here. npm-groovy-lint takes them, and so does groovyfmt as long as\n# it reads npm-groovy-lint's configuration. With a .groovyfmt.toml it doesn't look for them.",
         );
     }
     0
@@ -821,7 +825,7 @@ fn stdin(res: &mut Resolver, a: &Args) -> i32 {
     let cfg = one_config(res, a);
     let src = String::from_utf8(src)
         .unwrap_or_else(|_| die("reading stdin: stream did not contain valid UTF-8"));
-    let formatted = format_some(&src, &cfg.style, &a.lines);
+    let formatted = format_some(&src, &cfg.style.of(path.unwrap_or(Path::new(""))), &a.lines);
     notices([&*cfg], false);
     if let Some(why) = groovyfmt::wrap::take_fallback().filter(|_| a.verbose) {
         let name = path.map_or_else(|| "<stdin>".to_string(), shown);
@@ -861,7 +865,7 @@ fn fmt(files: &[PathBuf], links: &HashMap<PathBuf, PathBuf>, cfgs: &Configs, a: 
             Ok(read) => read,
             Err(why) => return Ok((Err((why, Diag::default())), None)),
         };
-        let formatted = format_some(&src, &cfgs[p].style, &a.lines);
+        let formatted = format_some(&src, &cfgs[p].style.of(p), &a.lines);
         let fallback = groovyfmt::wrap::take_fallback();
         let r = match formatted {
             Outcome::Unchanged => Ok(None),
@@ -1310,7 +1314,7 @@ fn stats(files: &[PathBuf], cfgs: &Configs) -> i32 {
             Ok(src) => src,
             Err(why) => return Ok((0, Outcome::Skipped(why), false, 0)),
         };
-        let style = &cfgs[p].style;
+        let style = &cfgs[p].style.of(p);
         let out = format(&src, style);
         let nonidem =
             matches!(&out, Outcome::Formatted(o) if format(o, style) != Outcome::Unchanged);
@@ -1405,7 +1409,7 @@ fn suggest_style(files: &[PathBuf], cfgs: &Configs) -> i32 {
                 continuation,
                 use_tabs,
                 max_line_length: None,
-                ..cfgs[p].style
+                ..cfgs[p].style.of(p)
             };
             match format(&src, &style) {
                 Outcome::Unchanged => Some((false, 0)),

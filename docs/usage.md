@@ -106,7 +106,14 @@ Exit status is 0 when every file parses, 1 when one doesn't, and 2 on errors. `-
 
 ### Nextflow
 
-`--lint` reads `*.nf` files only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints them. They are never formatted.
+`*.nf` files are searched for only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints and formats them. `groovyfmt main.nf` and `groovyfmt --check main.nf` format a file you name under any configuration.
+
+Formatting a `.nf` file leaves more as it is than elsewhere:
+
+- The sections `script:`, `shell:` and `stub:` of a process don't change, spaces and blank lines included. Only the line of the label is indented.
+- What is indented deeper than a label above it stays one level deeper: below `exec:` or `main:`, or in a `branch { }`. The first statement below the label decides.
+- No line is wrapped, whatever `max_line_length` says.
+- In a file with types that aren't Groovy (below), only the indentation, spaces at the end of a line and blank lines change, also with `normalize_spacing`.
 
 Nextflow's types aren't Groovy, and are read in `.nf` files only, also by the language server and by `--syntax --force`:
 
@@ -119,7 +126,7 @@ def isEven(n: Integer) -> Boolean { n % 2 == 0 }
 
 The rules take such a name as declared with a type, and a class named in one as used. A fix never changes a type. `?` after a type written before the name (`Path? index`) or after `as` isn't read. A file with that is skipped with a `ParseError`.
 
-There is no setting that leaves out single files next to a `.groovylintrc.json`. To lint no `.nf` file, name the directories to lint instead of the whole project:
+There is no setting that leaves out single files next to a `.groovylintrc.json`. To take no `.nf` file, name the directories to lint or format instead of the whole project:
 
 ```console
 $ groovyfmt --lint lib/ src/main/groovy/

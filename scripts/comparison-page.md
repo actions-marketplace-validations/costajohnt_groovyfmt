@@ -25,7 +25,7 @@ Reports are matched by file, rule and line. One with the same file, rule, line a
 
 ### Layout
 
-npm-groovy-lint reports layout line by line, with rules such as Indentation. `groovyfmt --lint` doesn't: `groovyfmt --check` fails for a file that isn't formatted, and `groovyfmt` formats it. Of the {{layout all}} reports on layout, in {{layout projects}} projects, {{layout the line is in the diff}} are on a line that groovyfmt changes, and {{layout the file is flagged}} on another line of a file that `--check` flags. {{layout not formatted at all}} are in `.nf` files, which groovyfmt lints but doesn't format, and {{layout not flagged}} are in files that it leaves as they are.
+npm-groovy-lint reports layout line by line, with rules such as Indentation. `groovyfmt --lint` doesn't: `groovyfmt --check` fails for a file that isn't formatted, and `groovyfmt` formats it. Of the {{layout all}} reports on layout, in {{layout projects}} projects, {{layout the line is in the diff}} are on a line that groovyfmt changes, and {{layout the file is flagged}} on another line of a file that `--check` flags. {{layout not formatted at all}} are in `.nf` files, which that version of groovyfmt didn't format, and {{layout not flagged}} are in files that it leaves as they are.
 
 `--check` is the stricter of the two. In these projects it also flags {{layout others}} files without a report on layout. A project that turns it on has to format once.
 
@@ -153,7 +153,6 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 - It runs rules written in Groovy, and reads its configuration from JavaScript too. groovyfmt runs no code of a project and reads only JSON and, after 0.34.0, YAML. It warns when it leaves out one of the others.
 - Its fixes leave fewer reports, as the [tables above](#fixes) show. It fixes UnnecessaryToString, UnnecessaryGroovyImport, InsecureRandom and AssignmentInConditional, which groovyfmt mostly only reports.
 - It has a rule, with options, for each part of the layout, and can fix one alone. groovyfmt formats in one style with few options.
-- It fixes the layout of `.nf` files. groovyfmt lints them and doesn't format them.
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
 - Its CodeNarc has {{rules of codenarc}} rules, some of them not in npm-groovy-lint's own list of {{their rules}}. groovyfmt has nothing for {{rules left out}} of these:
 {{no rule list}}

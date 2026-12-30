@@ -33,7 +33,7 @@ fn scramble(src: &str, code_only: bool) -> String {
             true
         });
         kept.extend(
-            groovyfmt::format::off_lines(src)
+            groovyfmt::format::off_lines(src, &Default::default())
                 .into_iter()
                 .map(|(a, b)| (a - 1, b.saturating_sub(1))),
         );

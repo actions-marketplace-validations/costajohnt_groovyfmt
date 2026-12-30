@@ -852,6 +852,30 @@ fn suppression_comments_apply_to_diagnostics_and_fixes() {
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), fixed);
 }
 
+/// A `.nf` file is formatted as on the command line.
+#[test]
+fn nextflow_files_are_formatted() {
+    let d = Dir::new("lspnffmt");
+    let text = "process a {\n  input:\n  x: Path?\n  script:\n   f( 1 )  \n}\n";
+    let path = d.write("main.nf", text);
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[]");
+    let u = uri(&path);
+    srv.open(&u, text);
+    let params = format!("{{\"textDocument\":{{\"uri\":{}}}}}", js(&u));
+    let edits = srv.result("textDocument/formatting", &params);
+    let named = ["--stdin", "--stdin-filepath", path.to_str().unwrap()];
+    let (code, want) = cli(&d.0, &named, text);
+    assert_eq!(code, Some(0));
+    assert_eq!(apply(text, edits.arr(), false), want);
+    assert_eq!(
+        want,
+        text.replace("  input", "    input")
+            .replace("  x", "    x")
+            .replace("  script", "    script")
+    );
+}
+
 /// Nextflow's types are read in a `.nf` file, by diagnostics and fixes alike.
 #[test]
 fn nextflow_types_are_read() {

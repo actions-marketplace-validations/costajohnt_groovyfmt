@@ -657,9 +657,9 @@ impl Server {
             // a selection ending at the start of a line doesn't take that line
             let at_line_start = e > s && lines.rows().binary_search(&e).is_ok();
             let last = (lines.line_of(e) - usize::from(at_line_start)).max(first);
-            crate::format::format_lines(&doc.text, &cfg.style, &[(first, last)])
+            crate::format::format_lines(&doc.text, &cfg.style.of(&doc.path), &[(first, last)])
         } else {
-            format(&doc.text, &cfg.style)
+            format(&doc.text, &cfg.style.of(&doc.path))
         };
         Ok(match out {
             // format checked the tokens; this re-checks the one promise an edit must keep:
