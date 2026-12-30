@@ -7,7 +7,7 @@
 //! Every occurrence is indexed once, so the rules stay linear in the file's size: a local's
 //! uses are found by binary search over the positions of its name.
 
-use super::ast::{Lazy, annotations, has_modifier, is_method, types_around};
+use super::ast::{Lazy, annotations, has_modifier, is_method, types_around, variables};
 use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{Rule, Violation, at, quoted, words};
 use crate::text;
@@ -676,15 +676,8 @@ pub(super) fn lcfirst(s: &str) -> String {
 
 /// The names a field or local declaration declares, with the node of each name.
 pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'a>)> {
-    if let Some(n) = d.child_by_field_name("name") {
-        return vec![(text(n, src), n)];
-    }
-    let mut c = d.walk();
-    d.named_children(&mut c)
-        .filter(|x| x.kind() == "variable_declarator")
-        .filter_map(|x| x.child_by_field_name("name"))
-        .map(|n| (text(n, src), n))
-        .collect()
+    let names = variables(d).into_iter().map(|(n, _)| n);
+    names.map(|n| (text(n, src), n)).collect()
 }
 
 /// UnusedVariable: a local whose name never appears after its declaration, its own value
@@ -704,27 +697,21 @@ fn local(
     options: &Options,
     v: &mut Vec<Violation>,
 ) {
-    let names = declarators(src, d);
-    let count = names.len();
-    for (i, (name, n)) in names.into_iter().enumerate() {
+    let all = variables(d);
+    let count = all.len();
+    for (i, (n, value)) in all.into_iter().enumerate() {
+        let name = text(n, src);
         // `ignored` says it on purpose, as for EmptyCatchBlock
         if matches!(name, "_" | "ignore" | "ignored") {
             continue;
         }
-        if returned
-            && i + 1 == count
-            && n.parent()
-                .is_some_and(|p| p.child_by_field_name("value").is_some())
-        {
+        if returned && i + 1 == count && value.is_some() {
             continue;
         }
         // the variable isn't there yet in its own value: `def x = env.x` reads another `x`
-        let after = n
-            .parent()
-            .and_then(|p| p.child_by_field_name("value"))
-            .map_or(n.end_byte(), |v| v.end_byte());
+        let after = value.unwrap_or(n).end_byte();
         if !is_read(name, after)
-            && !spock_thrown(src, n)
+            && !spock_thrown(src, value)
             && !options.names("UnusedVariable", "ignoreVariableNames", name)
         {
             v.push(at(
@@ -781,16 +768,14 @@ fn last_statement(body: Node) -> Option<usize> {
 
 /// Spock's `IOException e = thrown()`: the declared type is the exception expected, so the
 /// variable is there for its type.
-fn spock_thrown(src: &str, name: Node) -> bool {
-    name.parent()
-        .and_then(|p| p.child_by_field_name("value"))
-        .is_some_and(|v| {
-            v.kind() == "method_invocation"
-                && v.child_by_field_name("function")
-                    .is_some_and(|f| text(f, src) == "thrown")
-                && v.child_by_field_name("arguments")
-                    .is_none_or(|a| a.named_child_count() == 0)
-        })
+fn spock_thrown(src: &str, value: Option<Node>) -> bool {
+    value.is_some_and(|v| {
+        v.kind() == "method_invocation"
+            && v.child_by_field_name("function")
+                .is_some_and(|f| text(f, src) == "thrown")
+            && v.child_by_field_name("arguments")
+                .is_none_or(|a| a.named_child_count() == 0)
+    })
 }
 
 #[cfg(test)]
@@ -1135,6 +1120,21 @@ mod tests {
             ),
             vec![2, 3, 4]
         );
+        // every name of a declaration, each with its own value (#426)
+        assert_eq!(
+            rules(
+                "def f() {\n  double a = 1,\n    b = 2\n  final int c = 1,\n    d = 2\n  int[] e,\n    p\n  Object h = i(),\n    j,\n    k = 1\n  E l = 1,\n    m = thrown()\n  E n = thrown(),\n    o = 1\n  g()\n}\n",
+                "UnusedVariable"
+            ),
+            vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14]
+        );
+        assert_eq!(
+            rules(
+                "def f() {\n  int a = 1, b = a\n  use(b)\n}\ndef g() {\n  h()\n  int c = 1, d = 2\n}\n",
+                "UnusedVariable"
+            ),
+            vec![7]
+        );
         // a script's top-level variables and annotated ones (`@Field`) are left alone, and
         // a suppression is a suppression
         assert_eq!(
@@ -1184,6 +1184,30 @@ mod tests {
         };
         // n blocks deep, within `lint::MAX_DEPTH`
         crate::scaling::assert_scales_up_to("unused symbols", run, 300, 1_200, 4, 8);
+    }
+
+    #[test]
+    fn names_of_one_declaration_are_read_once() {
+        // a declaration of n names, each a String that `<<` is used on
+        let run = |n: usize| {
+            let all = |f: &str| {
+                let names = (0..n).map(|i| f.replace('#', &i.to_string()));
+                names.collect::<Vec<_>>()
+            };
+            let mut src = format!("String {}\n", all("s# = 'a'").join(", "));
+            src.push_str(&format!("static {}\n", all("t# = 'a'").join(", ")));
+            src.push_str(&all("s# << 'b'\nt# << 'b'\n").concat());
+            src.push_str(&format!(
+                "g()\ndef f() {{\n  int {}\n",
+                all("v# = #").join(", ")
+            ));
+            src.push_str("  g()\n}\n");
+            let vs = lint(&src).expect("parses");
+            let count = |r: &str| vs.iter().filter(|v| v.rule == r).count();
+            assert_eq!(count("UnusedVariable"), n);
+            assert_eq!(count("StringLeftShiftDiscarded"), 2 * n);
+        };
+        crate::scaling::assert_scales_up_to("names of a declaration", run, 300, 1_200, 4, 8);
     }
 
     #[test]

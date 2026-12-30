@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Lint rules see every name of `double h = 1, i = 2`, `final int m = 1, n = 2` and `int[] a, b`, each with its own value. `UnusedVariable` and others looked at the first name only (#426).
+- `ModifiedWhileIterating` and `JenkinsEnvBooleanComparison` take `List xs = []` and `Map env = [:]` for a variable of its own, as they did `def xs = []`.
+
 ## 0.34.0 (2026-12-29)
 
 **A `.groovylintrc.json` now decides the rules and the indentation of a project without a `.groovyfmt.toml`.** Such a project used groovyfmt's defaults until now, so its lint results can change, and its formatting if that file sets an indentation other than 4. An empty `.groovyfmt.toml` in the project's root keeps the defaults.

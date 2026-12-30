@@ -4,7 +4,7 @@
 //! Types are judged by name, as CodeNarc does before it resolves them. Where a rule differs
 //! otherwise the function's comment says so.
 
-use super::ast::{is_path, operator, unparen};
+use super::ast::{is_path, operator, unparen, variables};
 use super::themes::{ASSIGNMENTS, Cx, arguments, block_statements, type_name};
 use super::{
     Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal, quoted,
@@ -639,22 +639,17 @@ pub(super) fn string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// ConfusingMultipleReturns: a declaration of several variables on one line of which the last
 /// is set, and for fields none of the others.
 pub(super) fn declaration(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    let mut c = n.walk();
-    let all: Vec<Node> = n
-        .named_children(&mut c)
-        .filter(|d| d.kind() == "variable_declarator")
-        .collect();
+    let all = variables(n);
     let Some((last, before)) = all.split_last().filter(|(_, b)| !b.is_empty()) else {
         return;
     };
-    let unset = |d: &&Node| d.child_by_field_name("value").is_none();
-    if last.child_by_field_name("value").is_none()
-        || before[0].start_position().row != last.start_position().row
-        || (n.kind() == "field_declaration" && !before.iter().all(|d| unset(&d)))
+    if last.1.is_none()
+        || before[0].0.start_position().row != last.0.start_position().row
+        || (n.kind() == "field_declaration" && before.iter().any(|(_, value)| value.is_some()))
     {
         return;
     }
-    for d in before.iter().filter(unset) {
+    for (d, _) in before.iter().filter(|(_, value)| value.is_none()) {
         v.push(at(
             *d,
             "ConfusingMultipleReturns",
@@ -829,6 +824,9 @@ mod tests {
     fn declarations_of_several() {
         let src = "def a, b = 1\ndef c = 1, d = 2\ndef e, f\ndef g,\n  h = 1\nclass A {\n  int i, j = 1\n  int k = 1, l, m = 2\n}\ndef (n, o) = [1, 2]\n";
         assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1, 7]);
+        // names that have no declarator of their own (#426)
+        let src = "Object a = 1, b, c = 2\nint d = 1, e = 2\nObject f = 1, g\n";
+        assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1]);
     }
 
     #[test]
