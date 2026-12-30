@@ -165,6 +165,7 @@ ap.add_argument('--ngl')
 ap.add_argument('--java')
 ap.add_argument('--groovy')
 ap.add_argument('--commit', help='the commit of groovyfmt, for the page, if it is not a release')
+ap.add_argument('--release', help='the version of groovyfmt, for the page, if a release candidate still has the one before')
 ap.add_argument('--keep', action='store_true', help='fix: keep what the fixes of npm-groovy-lint made in an earlier run')
 ap.add_argument('--only', default='', help='only projects whose name contains this')
 ap.add_argument('steps', nargs='+')
@@ -619,7 +620,7 @@ def layout(ps):
             files[code] += 1
             for r, l, m in theirs[f]:
                 if r in FORMATTER:
-                    n[r]['the line is in the diff' if l in lines else 'the file is flagged' if code == 1 else 'not formatted at all' if f.endswith('.nf') else 'not flagged'] += 1
+                    n[r]['the line is in the diff' if l in lines else 'the file is flagged' if code == 1 else 'not flagged'] += 1
     print('files by exit status:', dict(files))
     for r, c in sorted(n.items(), key=lambda x: -sum(x[1].values())):
         print(f'{sum(c.values()):6} {r}: ' + ', '.join(f'{v} {k}' for k, v in c.most_common()))
@@ -629,13 +630,12 @@ def layout(ps):
     save('layout', {'all': sum(total.values()), 'projects': sum(any(r in FORMATTER for v in load(p)[0].values() for r, l, m in v) for p in ps), **total, 'others': others})
 
 
-KINDS = 'ngl1', 'gf1', 'gff', 'gfs'
+KINDS = 'ngl1', 'gf1', 'gff'
 
 
 def fix(p):
     """The fixes of each on a copy, and again on the result: DIR/fixed/ngl1, ngl2, gf1, gf2, gff, which is gf1
-    formatted, and gfs, which is gf1 formatted with normalize_spacing. Then what npm-groovy-lint reports in ngl1, gf1,
-    gff and gfs."""
+    formatted. Then what npm-groovy-lint reports in ngl1, gf1 and gff."""
     check(p)
     at = lambda k: f'{W}/fixed/{k}/{name(p)}'
     run = f'{W}/run'
@@ -653,15 +653,6 @@ def fix(p):
         r = subprocess.run([*gf_args(p), *args, '.'], cwd=f'{at(b)}/{p[2]}', capture_output=True, text=True, errors='replace')
         if r.returncode > 1:
             print(r.stderr[-500:])
-    copy(at('gf1'), at('gfs'))
-    os.makedirs(at('gfs') + '/.git', exist_ok=True)
-    toml = subprocess.run([A.groovyfmt, '--import-codenarc', config(p)], capture_output=True, text=True, check=True).stdout
-    with open(at('gfs') + '/.groovyfmt.toml', 'w') as o:
-        # a converted configuration has it itself where the project's rules on spaces are on
-        o.write(toml if re.search(r'(?m)^normalize_spacing', toml) else 'normalize_spacing = true\n' + toml)
-    r = subprocess.run([A.groovyfmt, '.'], cwd=f'{at("gfs")}/{p[2]}', capture_output=True, text=True, errors='replace')
-    if r.returncode > 1:
-        print(r.stderr[-500:])
     for k in KINDS[1:] if kept else KINDS:
         o = out(p, 'after-' + k)
         if os.path.exists(o):
@@ -818,7 +809,7 @@ def fixed(ps):
         want = {x[2] for k in ('before', *kinds) for i, x in enumerate(files[k]) if k == 'before' or text[k][i] != text['before'][i]}
         trees[version(jar)] = parsed(jar, sorted(want))
     for i, (p, f, path) in enumerate(files['before']):
-        for k, again in ('ngl1', 'ngl2'), ('gf1', 'gf2'), ('gff', None), ('gfs', None):
+        for k, again in ('ngl1', 'ngl2'), ('gf1', 'gf2'), ('gff', None):
             if text[k][i] == text['before'][i]:
                 n[k]['unchanged'] += 1
             else:
@@ -845,31 +836,31 @@ def fixed(ps):
                 rows.append((k, '', 'not stable', p, f, ''))
     with open(f'{W}/out/fixed.tsv', 'w') as o:
         o.writelines('\t'.join(re.sub(r'\s+', ' ', x) for x in r) + '\n' for r in rows)
-    for k in 'gff', 'gfs':  # --check lists the files that formatting would change again
-        for p in ps:
-            r = subprocess.run([*gf_args(p), '--check', '.'], cwd=f'{W}/fixed/{k}/{name(p)}/{p[2]}', capture_output=True, text=True, errors='replace')
-            again = {os.path.normpath(x) for x in r.stdout.split('\n')} & set(ngl_files(where(p)))
-            n[k]['change again in a second run'] += len(again)
-            rows += [(k, '', 'not stable', p[0], f, '') for f in sorted(again)]
+    for p in ps:  # --check lists the files that formatting would change again
+        r = subprocess.run([*gf_args(p), '--check', '.'], cwd=f'{W}/fixed/gff/{name(p)}/{p[2]}', capture_output=True, text=True, errors='replace')
+        again = {os.path.normpath(x) for x in r.stdout.split('\n')} & set(ngl_files(where(p)))
+        n['gff']['change again in a second run'] += len(again)
+        rows += [('gff', '', 'not stable', p[0], f, '') for f in sorted(again)]
     why = {k: collections.Counter(causes(sorted(v.values()))) for k, v in lost_files.items()}
     for k in kinds:
         print(k, dict(n[k]), dict(strings[k]), dict(why[k]))
     left, unread = {k: {} for k in ('ngl', *(f'after-{k}' for k in kinds))}, collections.Counter()
+    projects = {p[0]: {k: [0, 0] for k in left} for p in ps}
     for k in left:
         for p in ps:
             for f, v in reports(p, k).items():
                 gone = (p[0], f) in lost_files['ngl1']
                 for rule, line, message in v:
                     unread[k] += gone
-                    x = left[k].setdefault(rule, [0, 0])
-                    x[0] += 1
-                    x[1] += not gone
+                    for x in left[k].setdefault(rule, [0, 0]), projects[p[0]][k]:
+                        x[0] += 1
+                        x[1] += not gone
         print(k, sum(v[0] for v in left[k].values()), 'reports,', sum(v[0] for r, v in left[k].items() if r in FORMATTER), 'on layout,', unread[k], 'in the files that no longer parse')
     for r, v in sorted(left['ngl'].items(), key=lambda x: -x[1][0]):
         c = [left[k].get(r, [0, 0])[1] for k in left]
         if len(set(c)) > 1:
             print(f'  {r}: ' + ' '.join(map(str, c)))
-    save('fixed', {'files': len(files['before']), 'n': n, 'strings': strings, 'causes': why, 'left': left, 'unread': unread})
+    save('fixed', {'files': len(files['before']), 'n': n, 'strings': strings, 'causes': why, 'left': left, 'projects': projects, 'unread': unread})
 
 
 # Runs the command in its arguments, and writes the seconds it took and the most memory that all
@@ -946,9 +937,9 @@ def page():
          'files only groovyfmt': c['files'].get('only groovyfmt', 0), 'reports': c['reports'], 'rules': len(gf_rules())}
     mine = [('Both report it on the same line', 'same'), ('On layout: `groovyfmt --check` does this', LAYOUT), ('Both report it, on another line', LINE),
             ('CodeNarc or npm-groovy-lint is wrong', THEIRS), ('Left out on purpose', PURPOSE), ('groovyfmt has no rule for it', LACKS),
-            ('In a directory named `build`, which groovyfmt skips', BUILD), ('groovyfmt misses it', OURS)]
+            ('In a directory that groovyfmt skips', BUILD), ('groovyfmt misses it', OURS)]
     assert sum(count(g, 'npm') for _, g in mine) == c['reports'], [(g, count(g, 'npm')) for _, g in mine]
-    v['reports table'] = table(['Reports of npm-groovy-lint', ''], [(a, num(count(g, 'npm'))) for a, g in mine] + [('All', num(c['reports']))])
+    v['reports table'] = table(['Reports of npm-groovy-lint', ''], [(a, num(count(g, 'npm'))) for a, g in mine if count(g, 'npm')] + [('All', num(c['reports']))])
     v['ours table'] = table(['Reports only groovyfmt has', ''], [(a, num(count(g, 'gf'))) for a, g in (
         ('CodeNarc misses it', THEIRS), ("A rule of groovyfmt's own", "a rule of groovyfmt's own"), ('In a file that npm-groovy-lint does not read', 'only in a file that groovyfmt alone reads'),
         ('Reported on purpose', PURPOSE), ('groovyfmt is wrong', OURS)) if count(g, 'gf')])
@@ -963,34 +954,44 @@ def page():
     v['shared'] = sum(c['severity'].values())
     assert v['shared'] == c['severity'].get('same'), c['severity']  # the page says that all are
     v.update({'layout ' + a: b for a, b in l.items()})
-    n, kinds = f['n'], ('ngl1', 'gf1', 'gff', 'gfs')
+    n, kinds = f['n'], KINDS
     get = lambda k, x: num(n[k].get(x, 0))
     v['fix files'] = f['files']
     left = {a: sum(x[0] for x in b.values()) for a, b in f['left'].items()}
+    # in the files that Groovy still reads after the fixes of both
+    readable = {a: sum(x[1] for x in b.values()) for a, b in f['left'].items()}
+    # the page says who leaves fewer
+    assert left['after-ngl1'] < left['after-gff'] and readable['after-gff'] < readable['after-ngl1'], (left, readable)
     lay = {a: sum(x[0] for r, x in b.items() if r in FORMATTER) for a, b in f['left'].items()}
     jars_ = [version(j) for j in jars('groovy')]
-    v['fixes table'] = table(['', '`npm-groovy-lint --fix`', '`groovyfmt --lint --fix`', 'and then `groovyfmt`', 'with `normalize_spacing`'],
+    v['fixes table'] = table(['', '`npm-groovy-lint --fix`', '`groovyfmt --lint --fix`', 'and then `groovyfmt`'],
         [('files changed', *(get(k, 'changed') for k in kinds))]
         + [(f'no longer parses with Groovy {j}', *(get(k, f'no longer parse with Groovy {j}') for k in kinds)) for j in jars_]
         + [('text of a string, or the name of a method, is another', *(get(k, 'have a string that was not there') for k in kinds)),
            ('a second run changes it again', *(get(k, 'change again in a second run') for k in kinds)),
            (f'reports left, of {num(left["ngl"])}', *(num(left[f'after-{k}']) for k in kinds)),
-           (f'of these on layout, of {num(lay["ngl"])}', *(num(lay[f'after-{k}']) for k in kinds))])
+           (f'in the files that both leave readable, of {num(readable["ngl"])}', *(num(readable[f'after-{k}']) for k in kinds)),
+           (f'reports left on layout, of {num(lay["ngl"])}', *(num(lay[f'after-{k}']) for k in kinds))])
     for a in left:
-        v['left ' + a], v['layout left ' + a], v['unread ' + a] = left[a], lay[a], f['unread'].get(a, 0)
+        v['left ' + a], v['layout left ' + a], v['readable ' + a] = left[a], lay[a], readable[a]
     v['unread gone'] = f['unread']['ngl'] - f['unread']['after-ngl1']
-    v['spacing left'] = sum(x[1] for r, x in f['left']['after-gff'].items() if r.startswith('Space')) - sum(x[1] for r, x in f['left']['after-ngl1'].items() if r.startswith('Space'))
     v.update({'changed ' + a: b for k in ('ngl1',) for a, b in {**n[k], **f['strings'][k]}.items()})
     v.update({'gf ' + a: b for a, b in {**n['gf1'], **f['strings']['gf1']}.items()})
     v['no longer parses'] = max(n['ngl1'].get(f'no longer parse with Groovy {j}', 0) for j in jars_)
     v['groovy versions'] = ' and '.join(jars_)
     v.update({'cause ' + a: f['causes']['ngl1'].get(a, 0) for a in [*UNDO, 'not explained']})
     at = lambda k, r: f['left'][k].get(r, [0, 0])[1]
-    for a, x, y in ('only theirs', 'after-ngl1', 'after-gfs'), ('only ours', 'after-gfs', 'after-ngl1'):
-        t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gfs', r)) for r in f['left']['ngl'] if at(x, r) < at(y, r) and at(x, r) < at('ngl', r)), key=lambda t: (-abs(t[2] - t[3]), t[0]))
+    for a, x, y in ('only theirs', 'after-ngl1', 'after-gff'), ('only ours', 'after-gff', 'after-ngl1'):
+        t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gff', r)) for r in f['left']['ngl'] if at(x, r) < at(y, r) and at(x, r) < at('ngl', r)), key=lambda t: (-abs(t[2] - t[3]), t[0]))
         v[a + ' table'] = table(['Rule', 'before', 'after npm-groovy-lint', 'after groovyfmt'], t)
+    # by project: [all, in the files that both leave readable]
+    t = [(p, *x['after-ngl1'], *x['after-gff']) for p, x in f['projects'].items()]
+    v['projects table'] = table(['Project', 'after npm-groovy-lint', 'after groovyfmt', 'readable files: after npm-groovy-lint', 'after groovyfmt'],
+                                [(p, num(a), num(b), num(c), num(d)) for p, a, c, b, d in sorted(t, key=lambda x: (x[1] - x[3], x[0])) if a < b or c < d])
+    for x, i in ('', 1), ('readable ', 2):
+        v[x + 'projects theirs'], v[x + 'projects ours'] = (sum(w[i] * d < w[i + 2] * d for w in t) for d in (1, -1))
     every = set().union(*f['left'].values())
-    t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gfs', r)) for r in every if max(at('after-ngl1', r), at('after-gfs', r)) > at('ngl', r)), key=lambda t: (-max(t[2:]), t[0]))
+    t = sorted(((r, at('ngl', r), at('after-ngl1', r), at('after-gff', r)) for r in every if max(at('after-ngl1', r), at('after-gff', r)) > at('ngl', r)), key=lambda t: (-max(t[2:]), t[0]))
     v['more table'] = table(['Rule', 'before', 'after npm-groovy-lint', 'after groovyfmt'], t)
     for a, x in k.items():
         assert all(x['before'].values()) and all(x['gf'].values()), (a, x)
@@ -1016,6 +1017,8 @@ def page():
               'rules of codenarc': len(codenarc), 'rules left out': len(no_rule), 'no rule list': '\n'.join(f'  - {len(x.split())} {why}: {", ".join(x.split())}' for why, x in NO_RULE.items())})
     v['cores'] = os.cpu_count()
     v.update({'total ' + x: s(total[x]) for x in ('cold', 'server', 'groovyfmt')})
+    if A.release:
+        v['groovyfmt'] = A.release
     if A.commit:
         v['groovyfmt'] = f'at commit {A.commit}, after {v["groovyfmt"]},'
     v['date'] = time.strftime('%Y-%m-%d', time.gmtime(os.path.getmtime(f'{W}/out/sum-compare.json')))
