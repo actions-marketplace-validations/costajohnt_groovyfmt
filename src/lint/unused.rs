@@ -442,8 +442,10 @@ pub(super) fn check<'t>(
     // lambda or switch, found with a stack over the preorder (tree-sitter's `parent()` walks
     // down from the root, so climbing parents would be quadratic in nesting depth)
     let mut decls = Vec::new();
-    let mut scopes: Vec<usize> = Vec::new();
+    let mut scopes: Vec<Node> = Vec::new();
     let mut scope_of = HashMap::new();
+    // the methods and closures around, by where they end, and whether it is a closure
+    let mut functions: Vec<(usize, bool)> = Vec::new();
     // the last statement of each method (not `void`), closure and lambda body: its value is
     // the one returned. Not for Spock's feature (`def "adds"()`) and fixture methods, whose
     // value nothing reads.
@@ -453,8 +455,21 @@ pub(super) fn check<'t>(
     // the declarations of templates' models, and the labels of `case`s
     let (mut modelled, mut labels) = (HashSet::new(), Vec::new());
     for n in nodes.iter().copied() {
-        while scopes.last().is_some_and(|&end| end <= n.start_byte()) {
+        while scopes
+            .last()
+            .is_some_and(|s| s.end_byte() <= n.start_byte())
+        {
             scopes.pop();
+        }
+        while functions.last().is_some_and(|f| f.0 <= n.start_byte()) {
+            functions.pop();
+        }
+        match n.kind() {
+            "method_declaration" | "constructor_declaration" => {
+                functions.push((n.end_byte(), false));
+            }
+            "closure" | "lambda_expression" => functions.push((n.end_byte(), true)),
+            _ => {}
         }
         let body = match n.kind() {
             "method_declaration" | "constructor_declaration"
@@ -484,10 +499,11 @@ pub(super) fn check<'t>(
             "local_variable_declaration" => {
                 decls.push(n);
                 // `None` at a script's top level
-                scope_of.insert(n.id(), scopes.last().copied());
+                let in_method = functions.last().is_some_and(|f| !f.1);
+                scope_of.insert(n.id(), scopes.last().map(|s| (*s, in_method)));
             }
             "block" | "closure" | "switch_block" | "lambda_expression" => {
-                scopes.push(n.end_byte());
+                scopes.push(n);
                 if n.kind() == "closure" {
                     modelled.extend(model(src, tree, n));
                 }
@@ -609,7 +625,8 @@ pub(super) fn check<'t>(
                 }
             }
             _ => {
-                if let Some(&Some(end)) = scope_of.get(&d.id()) {
+                if let Some(&Some((scope, in_method))) = scope_of.get(&d.id()) {
+                    let end = scope.end_byte();
                     let is_read =
                         |name: &str, after| within(&idx, name, after..end).iter().any(read);
                     let from = v.len();
@@ -620,7 +637,7 @@ pub(super) fn check<'t>(
                     }
                     // of `def a = 1, b = 2` neither goes
                     if let [x] = &mut v[from..] {
-                        x.fix = fixes.unused(path, src, tree, d);
+                        x.fix = fixes.unused(path, src, (tree.root(), nodes), d, scope, in_method);
                     }
                 }
             }

@@ -941,7 +941,14 @@ impl<'t> Cx<'t, '_> {
     /// Whether `n` is in the `expect:` or `then:` block of a Spock feature, where an assignment
     /// among the conditions doesn't compile.
     pub fn in_conditions(&self, n: Node) -> bool {
-        let look = || conditions(self.src, self.tree.root());
+        let look = || {
+            let mut nodes = Vec::new();
+            crate::preorder(self.tree.root(), |n| {
+                nodes.extend(matches!(n.kind(), "block" | "closure").then_some(n));
+                true
+            });
+            conditions(self.src, nodes)
+        };
         let all = self.file.conditions.get_or_init(look);
         let i = all.partition_point(|r| r.end <= n.start_byte());
         all.get(i).is_some_and(|r| r.start <= n.start_byte())
@@ -1278,12 +1285,15 @@ impl<'t> Cx<'t, '_> {
 }
 
 /// The `expect:` and `then:` blocks of Spock features, and the others that can hold conditions,
-/// in order and apart.
-pub(super) fn conditions(src: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+/// in order and apart. `nodes`: in the order of the file, with all blocks and closures.
+pub(super) fn conditions<'t>(
+    src: &str,
+    nodes: impl IntoIterator<Item = Node<'t>>,
+) -> Vec<std::ops::Range<usize>> {
     let mut all: Vec<std::ops::Range<usize>> = Vec::new();
-    crate::preorder(root, |b| {
+    for b in nodes {
         if !matches!(b.kind(), "block" | "closure") {
-            return true;
+            continue;
         }
         let mut from = None;
         let mut add = |from: Option<usize>, end| {
@@ -1294,9 +1304,10 @@ pub(super) fn conditions(src: &str, root: Node) -> Vec<std::ops::Range<usize>> {
             }
         };
         for s in b.named_children(&mut b.walk()) {
-            let label = s
-                .child_by_field_name("label")
-                .filter(|_| s.kind() == "labeled_statement");
+            if s.kind() != "labeled_statement" {
+                continue;
+            }
+            let label = s.child_by_field_name("label");
             match label.map(|l| text(l, src)) {
                 None | Some("and") => {}
                 Some(label) => {
@@ -1306,8 +1317,7 @@ pub(super) fn conditions(src: &str, root: Node) -> Vec<std::ops::Range<usize>> {
             }
         }
         add(from, b.end_byte());
-        true
-    });
+    }
     all
 }
 
@@ -1322,8 +1332,12 @@ pub(super) fn is_dropped(tree: &Lazy, s: Node) -> bool {
             "block" | "closure" | "source_file" | "switch_case" | "switch_default"
         )
     });
-    let mut next = tree.after(s).filter(|_| in_block);
-    while let Some(n) = next {
+    in_block && is_dropped_before(std::iter::successors(tree.after(s), |n| tree.after(*n)))
+}
+
+/// The same for a statement of a block, with the named nodes `after` it there.
+pub(super) fn is_dropped_before<'t>(after: impl IntoIterator<Item = Node<'t>>) -> bool {
+    for n in after {
         // a script's methods, classes and imports don't run after it
         let runs = !is_comment(n)
             && (!n.kind().ends_with("_declaration")
@@ -1340,7 +1354,6 @@ pub(super) fn is_dropped(tree: &Lazy, s: Node) -> bool {
             }
             return s.kind() != "break_statement";
         }
-        next = tree.after(n);
     }
     false
 }

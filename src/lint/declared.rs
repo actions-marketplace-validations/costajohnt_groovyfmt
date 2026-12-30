@@ -5,16 +5,17 @@
 
 use super::ast::{Lazy, annotations, is_comment, operator, unparen, variables};
 use super::shorter::{MOST_CODE, number_type};
-use super::themes::{conditions, is_dropped, is_type, name_of, type_name};
+use super::themes::{conditions, is_dropped_before, is_type, name_of, type_name};
 use super::{Edit, has_interpolation, import_has, import_name, own_lines};
 use crate::text;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use tree_sitter::Node;
 
-/// How far up `Fixes::unused` looks for a closure in a file with Spock's or Geb's conditions.
+/// How many variables of one name `Fixes::class` looks at for the one that is read.
 const MOST_AROUND: usize = 100;
 
 /// What a string, number, list or map without anything to work out is made of.
@@ -154,32 +155,32 @@ pub(super) struct Fixes<'t> {
     /// Whether a call can be a condition: in a Spock specification or for Geb.
     has_conditions: OnceCell<bool>,
     conditions: OnceCell<Vec<Range<usize>>>,
+    /// The named nodes of each block that was asked about, by its id.
+    blocks: RefCell<HashMap<usize, Rc<[Node<'t>]>>>,
     /// The names that get a value after their declaration.
     assigned: OnceCell<HashMap<&'t str, Assigned>>,
     names: OnceCell<HashMap<&'t str, Name>>,
 }
 
 impl<'t> Fixes<'t> {
-    /// Whether `name` is the JDK's class of that name.
-    fn is_jdk(&self, src: &'t str, root: Node<'t>, name: &str) -> bool {
+    /// Whether `name` is the JDK's class of that name. `nodes`: at least the file's classes.
+    fn is_jdk(&self, src: &'t str, root: Node<'t>, nodes: &[Node<'t>], name: &str) -> bool {
         let (known, stars) = self.classes.get_or_init(|| {
-            let (mut known, mut stars) = (HashSet::new(), false);
-            crate::preorder(root, |n| {
-                if is_type(n.kind()) {
-                    known.insert(name_of(src, n));
-                } else if n.kind() == "import_declaration" {
-                    if import_has(n, ".*") {
-                        stars |= !import_has(n, "static")
-                            && !matches!(import_name(n, src).0.as_str(), "java.util" | "java.io");
-                    } else {
-                        let symbol = n
-                            .child_by_field_name("alias")
-                            .map_or_else(|| import_name(n, src).1, |a| text(a, src));
-                        known.insert(symbol);
-                    }
+            let types = nodes.iter().filter(|n| is_type(n.kind()));
+            let mut known: HashSet<&str> = types.map(|n| name_of(src, *n)).collect();
+            let mut stars = false;
+            for n in root.named_children(&mut root.walk()) {
+                if n.kind() != "import_declaration" {
+                    continue;
                 }
-                true
-            });
+                if import_has(n, ".*") {
+                    stars |= !import_has(n, "static")
+                        && !matches!(import_name(n, src).0.as_str(), "java.util" | "java.io");
+                } else {
+                    let alias = n.child_by_field_name("alias").map(|a| text(a, src));
+                    known.insert(alias.unwrap_or_else(|| import_name(n, src).1));
+                }
+            }
             (known, stars)
         });
         !known.contains(name) && !(*stars && matches!(name, "List" | "Map" | "Collection"))
@@ -192,8 +193,18 @@ impl<'t> Fixes<'t> {
     }
 
     /// The fix of an unused variable: its declaration `d` goes, or of `def x = f()` all but the
-    /// call.
-    pub fn unused(&self, path: &Path, src: &'t str, tree: &Lazy<'t>, d: Node<'t>) -> Option<Edit> {
+    /// call. `scope`: the block, closure or switch around it. `in_method`: whether the closest
+    /// of the methods and closures around is a method. `nodes`: at least all of the file's blocks,
+    /// closures and classes.
+    pub fn unused(
+        &self,
+        path: &Path,
+        src: &'t str,
+        (root, nodes): (Node<'t>, &[Node<'t>]),
+        d: Node<'t>,
+        scope: Node<'t>,
+        in_method: bool,
+    ) -> Option<Edit> {
         let [(_, value)] = variables(d)[..] else {
             return None;
         };
@@ -201,7 +212,7 @@ impl<'t> Fixes<'t> {
         if d.byte_range().len() > MOST_CODE
             || crate::nextflow::is_script(path)
             || !annotations(src, d).is_empty()
-            || !matches!(tree.parent(d)?.kind(), "block" | "closure")
+            || !matches!(scope.kind(), "block" | "closure")
             || self.is_read(src)
         {
             return None;
@@ -214,7 +225,8 @@ impl<'t> Fixes<'t> {
                 (of_type.is_none_or(|t| t == "Object")
                     && starts_a_statement(text(call, src))
                     && ends_its_line(&src[d.end_byte()..])
-                    && !self.may_be_condition(src, tree, d))
+                    && self.after(scope, d).is_some()
+                    && !self.may_be_condition(src, nodes, d, in_method))
                 .then(|| Edit {
                     range: d.byte_range(),
                     with: src[call.start_byte()..d.end_byte()].to_string(),
@@ -222,18 +234,45 @@ impl<'t> Fixes<'t> {
             }
             _ => {
                 let gone = value.is_none_or(|v| {
-                    only_makes(src, v) && of_type.is_none_or(|t| self.takes(src, tree.root(), t, v))
+                    only_makes(src, v) && of_type.is_none_or(|t| self.takes(src, root, nodes, t, v))
                 });
-                let whole = gone && is_dropped(tree, d) && !has_comment(d);
-                let line = whole.then(|| own_lines(src, d)).flatten()?;
-                (!follows_comment(&src[..line.range.start])).then_some(line)
+                let line = (gone && !has_comment(d))
+                    .then(|| own_lines(src, d))
+                    .flatten()?;
+                (!follows_comment(&src[..line.range.start])
+                    && is_dropped_before(self.after(scope, d)?))
+                .then_some(line)
             }
         }
     }
 
+    /// The named nodes after `d` in `scope`. `None` when `d` is deeper in it, as in
+    /// `if (a) def x = 1`.
+    fn after(
+        &self,
+        scope: Node<'t>,
+        d: Node<'t>,
+    ) -> Option<impl Iterator<Item = Node<'t>> + use<'t>> {
+        let mut blocks = self.blocks.borrow_mut();
+        let all = blocks
+            .entry(scope.id())
+            .or_insert_with(|| scope.named_children(&mut scope.walk()).collect());
+        let all = all.clone();
+        let i = all.binary_search_by_key(&d.start_byte(), |n| n.start_byte());
+        let i = i.ok().filter(|i| all[*i] == d)?;
+        Some((i + 1..all.len()).map(move |j| all[j]))
+    }
+
     /// Whether a variable of type `t` takes the constant, list or map `value` as it is, or as
     /// another number.
-    fn takes(&self, src: &'t str, root: Node<'t>, t: &str, value: Node) -> bool {
+    fn takes(
+        &self,
+        src: &'t str,
+        root: Node<'t>,
+        nodes: &[Node<'t>],
+        t: &str,
+        value: Node,
+    ) -> bool {
         if value.kind() == "null_literal" {
             return !PRIMITIVES.contains(&t);
         }
@@ -245,30 +284,21 @@ impl<'t> Fixes<'t> {
             || (t == "boolean" && class == "Boolean")
             || (t == "Collection" && class == "List")
             || (NUMBERS.contains(&t) && NUMBERS.contains(&class));
-        fits && self.is_jdk(src, root, t)
+        fits && self.is_jdk(src, root, nodes, t)
     }
 
     /// Whether Spock or Geb would take a call in place of the declaration `d` for a condition: in
     /// `then:`, or in a closure, which can be that of `with` or `waitFor`.
-    fn may_be_condition(&self, src: &'t str, tree: &Lazy<'t>, d: Node<'t>) -> bool {
+    fn may_be_condition(&self, src: &str, nodes: &[Node], d: Node, in_method: bool) -> bool {
         let known = || has_one(src, &["Spec", "spock", "geb"]);
         if !*self.has_conditions.get_or_init(known) {
             return false;
         }
-        let all = self.conditions.get_or_init(|| conditions(src, tree.root()));
+        let all = self
+            .conditions
+            .get_or_init(|| conditions(src, nodes.iter().copied()));
         let i = all.partition_point(|r| r.end <= d.start_byte());
-        if all.get(i).is_some_and(|r| r.start <= d.start_byte()) {
-            return true;
-        }
-        for (i, n) in tree.above(d).enumerate() {
-            if matches!(n.kind(), "method_declaration" | "constructor_declaration") {
-                return false;
-            }
-            if i == MOST_AROUND || matches!(n.kind(), "closure" | "lambda_expression") {
-                return true;
-            }
-        }
-        true
+        !in_method || all.get(i).is_some_and(|r| r.start <= d.start_byte())
     }
 
     /// `class_of`, also for `x + y` when the file shows the class of `x`.
@@ -331,7 +361,7 @@ impl<'t> Fixes<'t> {
             // there the type of `[]` is worked out from what it is used for
             || *self.is_static.get_or_init(|| has_one(src, &["CompileStatic", "TypeChecked"]))
             || self.is_read(src)
-            || !self.is_jdk(src, *nodes.first()?, class)
+            || !self.is_jdk(src, *nodes.first()?, nodes, class)
         {
             return None;
         }
