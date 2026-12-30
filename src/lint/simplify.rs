@@ -409,9 +409,12 @@ fn ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     if differs || is_negated(x) {
         v.push(Violation {
-            fix: (!nested(a) && !nested(b))
-                .then(|| swapped(cx, n, c, a, b))
-                .flatten(),
+            // `a != b ? c += 1 : c` is valid, and `a == b ? c : c += 1` is not
+            fix: (![a, b]
+                .iter()
+                .any(|&k| nested(k) || k.kind() == "assignment_expression"))
+            .then(|| swapped(cx, n, c, a, b))
+            .flatten(),
             ..at(
                 n,
                 "ConfusingTernary",
@@ -805,6 +808,7 @@ mod tests {
                 ("x = a != b ? c : d\n", "x = a == b ? d : c\n"),
                 ("x = !a ? 1 : f(2)\n", "x = a ? f(2) : 1\n"),
                 ("x = (!a.b()) ? c + 1 : d\n", "x = (a.b()) ? d : c + 1\n"),
+                ("x = a != b ? (c += 1) : c\n", "x = a == b ? c : (c += 1)\n"),
                 (
                     "x = !(a && b)\n    ? c\n    : d\n",
                     "x = (a && b)\n    ? d\n    : c\n",
@@ -813,7 +817,11 @@ mod tests {
         );
         reports_only(
             rule,
-            &["x = !a ? b : c ? d : e\n", "x = !a /* why */ ? b : c\n"],
+            &[
+                "x = !a ? b : c ? d : e\n",
+                "x = !a /* why */ ? b : c\n",
+                "x = (a != b) ? c += 1 : c\n",
+            ],
         );
         silent(
             rule,
