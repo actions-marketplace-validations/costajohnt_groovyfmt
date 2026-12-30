@@ -16,6 +16,7 @@ use super::{Rule, Violation, at, quoted, words};
 use crate::text;
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
@@ -45,7 +46,7 @@ pub(super) const RULES: &[Rule] = &[
         why: "A variable nothing reads is dead code, or the sign of a typo: the code meant to use it and uses something else.",
         bad: "def total(items) {\n    def count = items.size()\n    items.sum()\n}",
         good: "def total(items) {\n    items.sum()\n}",
-        fixable: false,
+        fixable: true,
     },
 ];
 
@@ -434,10 +435,12 @@ fn is_extension(src: &str, d: Node) -> bool {
 
 /// `nodes`, `leaves` and `dynamic`: the nodes of the kinds in `KINDS`, `LEAVES` and `DYNAMIC`,
 /// in preorder.
-pub(super) fn check(
-    src: &str,
-    tree: &Lazy,
-    nodes: &[Node],
+#[allow(clippy::too_many_arguments)] // what a file is, and what the config says
+pub(super) fn check<'t>(
+    path: &Path,
+    src: &'t str,
+    tree: &Lazy<'t>,
+    nodes: &[Node<'t>],
     leaves: &[Node],
     dynamic: &[Node],
     options: &Options,
@@ -447,8 +450,10 @@ pub(super) fn check(
     // lambda or switch, found with a stack over the preorder (tree-sitter's `parent()` walks
     // down from the root, so climbing parents would be quadratic in nesting depth)
     let mut decls = Vec::new();
-    let mut scopes: Vec<usize> = Vec::new();
+    let mut scopes: Vec<Node> = Vec::new();
     let mut scope_of = HashMap::new();
+    // the methods and closures around, by where they end, and whether it is a closure
+    let mut functions: Vec<(usize, bool)> = Vec::new();
     // the last statement of each method (not `void`), closure and lambda body: its value is
     // the one returned. Not for Spock's feature (`def "adds"()`) and fixture methods, whose
     // value nothing reads.
@@ -458,8 +463,21 @@ pub(super) fn check(
     // the declarations of templates' models, and the labels of `case`s
     let (mut modelled, mut labels) = (HashSet::new(), Vec::new());
     for n in nodes.iter().copied() {
-        while scopes.last().is_some_and(|&end| end <= n.start_byte()) {
+        while scopes
+            .last()
+            .is_some_and(|s| s.end_byte() <= n.start_byte())
+        {
             scopes.pop();
+        }
+        while functions.last().is_some_and(|f| f.0 <= n.start_byte()) {
+            functions.pop();
+        }
+        match n.kind() {
+            "method_declaration" | "constructor_declaration" => {
+                functions.push((n.end_byte(), false));
+            }
+            "closure" | "lambda_expression" => functions.push((n.end_byte(), true)),
+            _ => {}
         }
         let body = match n.kind() {
             "method_declaration" | "constructor_declaration"
@@ -489,10 +507,11 @@ pub(super) fn check(
             "local_variable_declaration" => {
                 decls.push(n);
                 // `None` at a script's top level
-                scope_of.insert(n.id(), scopes.last().copied());
+                let in_method = functions.last().is_some_and(|f| !f.1);
+                scope_of.insert(n.id(), scopes.last().map(|s| (*s, in_method)));
             }
             "block" | "closure" | "switch_block" | "lambda_expression" => {
-                scopes.push(n.end_byte());
+                scopes.push(n);
                 if n.kind() == "closure" {
                     modelled.extend(model(src, tree, n));
                 }
@@ -543,6 +562,7 @@ pub(super) fn check(
     };
     // of each class with a private field, whether something reads its fields
     let mut read_fields = HashMap::new();
+    let fixes = super::declared::Fixes::default();
     // of each with a private field that is an extension, whether it has `@ExtendWith`, whose
     // extension can look for such fields
     let mut extended = HashMap::new();
@@ -620,7 +640,8 @@ pub(super) fn check(
                 }
             }
             _ => {
-                if let Some(&Some(end)) = scope_of.get(&d.id()) {
+                if let Some(&Some((scope, in_method))) = scope_of.get(&d.id()) {
+                    let end = scope.end_byte();
                     let is_read =
                         |name: &str, after| within(&idx, name, after..end).iter().any(read);
                     let from = v.len();
@@ -628,6 +649,10 @@ pub(super) fn check(
                     // asked last, for the few that would be reported
                     if v.len() > from && is_environment_entry(src, tree, d) {
                         v.truncate(from);
+                    }
+                    // of `def a = 1, b = 2` neither goes
+                    if let [x] = &mut v[from..] {
+                        x.fix = fixes.unused(path, src, (tree.root(), nodes), d, scope, in_method);
                     }
                 }
             }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- `--fix` fixes `UnusedVariable`, which is on by default, where nothing is lost: the declaration goes when its value is a constant, a closure, or a list or map of these, and `def x = foo()` becomes `foo()`. Any other value is only reported. In an editor this is a quick fix and no part of "Fix all", which can run on save, before a new variable is used. See [Fixing](docs/lint.md#fixing).
+- `--fix` for `NoDef` and `VariableTypeRequired` gives a local variable the type of its value: `def x = 'a'` becomes `String x = 'a'`, when nothing of another class is assigned to it.
+- `--fix` for `ExplicitCallToEqualsMethod` writes `'a'.equals(x)` as `x == 'a'` for a String `x`, and for `UnnecessarySelfAssignment` the argument `f(x = x)` as `f(x)`.
+
 ### Fixed
 
 - A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.

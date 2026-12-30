@@ -82,7 +82,11 @@ impl Severity {
 }
 
 /// Rules with `fixable: false` whose reports `--lint --fix` fixes only in some cases.
-pub const PARTLY_FIXABLE: &[&str] = &["GradleRemovedApi"];
+pub const PARTLY_FIXABLE: &[&str] = &[
+    "ExplicitCallToEqualsMethod",
+    "GradleRemovedApi",
+    "UnnecessarySelfAssignment",
+];
 
 /// Every rule, named after its CodeNarc equivalent so existing configs map across: each
 /// module's own, in this order, which shows in `--rules`, docs/lint.md and SARIF's rule
@@ -184,6 +188,7 @@ mod calls;
 mod classes;
 mod concurrency;
 mod conventions;
+mod declared;
 mod design;
 mod duplicates;
 mod elsewhere;
@@ -297,7 +302,9 @@ pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
     if braces::adds_braces(rule) {
         return Some((Vec::new(), braces::added(&e.with)));
     }
-    conventions::rewritten(rule, src, e).or_else(|| layout::rewritten(rule, src, e))
+    declared::rewritten(rule, e)
+        .or_else(|| conventions::rewritten(rule, src, e))
+        .or_else(|| layout::rewritten(rule, src, e))
 }
 
 type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
@@ -469,6 +476,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     basic::check(path, src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
     unused::check(
+        path,
         src,
         &source,
         &unused_nodes,
@@ -486,7 +494,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         }
     }
     if base.themes.any(themes::CONVENTIONS) {
-        conventions::check(path, src, base.options, &nodes, &about, &mut v);
+        conventions::check(path, src, base.options, &source, &nodes, &about, &mut v);
     }
     if base.themes.any(themes::JAVADOC) {
         javadoc::check(src, base.themes, base.options, &nodes, &about, &mut v);
@@ -1248,6 +1256,19 @@ mod tests {
                 "InvertedIfElse",
                 "if (!a) { b() /* c */ } else /* d */ { d() /* e */ }\n",
                 "if (!a) {\n  b() // c\n} else {\n  d() // d\n}\n",
+            ),
+            // the declaration goes, or all of it before the call
+            (
+                "a.groovy",
+                "UnusedVariable",
+                "def f() {\n  def x /* c */ = g()\n  h()\n}\n",
+                "def f() {\n  /* c */ def x = g(/* d */ 1)\n  h()\n}\n",
+            ),
+            (
+                "a.groovy",
+                "UnusedVariable",
+                "def f() {\n  def x = /* c */ 1\n  h()\n}\n",
+                "def f() {\n  def x = 1\n  h()\n}\n",
             ),
         ] {
             assert_eq!(fixes(path, with, rule), [false], "{rule}: {with}");

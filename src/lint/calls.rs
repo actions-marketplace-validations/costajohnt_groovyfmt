@@ -504,11 +504,23 @@ fn depends_on(cx: &Cx, value: Node) -> bool {
 fn assigned(cx: &Cx, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
     let left = text(l, cx.src);
     if is_path(l) && is_path(r) && left == text(r, cx.src) {
-        v.push(at(
-            n,
-            "UnnecessarySelfAssignment",
-            "This assigns the variable to itself; was `this.` or another name meant?".into(),
-        ));
+        // `f(x = x)`, written for `f(x: x)`, passes on the variable
+        let argument = operator(n) == "="
+            && l.kind() == "identifier"
+            && cx.parent(n).is_some_and(|p| p.kind() == "argument_list")
+            && !cx.has_comment(n.byte_range())
+            && cx.is_variable(n, left);
+        v.push(Violation {
+            fix: argument.then(|| Edit {
+                range: n.byte_range(),
+                with: left.to_string(),
+            }),
+            ..at(
+                n,
+                "UnnecessarySelfAssignment",
+                "This assigns the variable to itself; was `this.` or another name meant?".into(),
+            )
+        });
     }
     if matches!(left, "Locale.default" | "java.util.Locale.default") {
         v.push(at(n, "LocaleSetDefault", LOCALE.into()));
@@ -714,6 +726,7 @@ pub(super) fn obsolete(cx: &Cx, leaves: &[Node], v: &mut Vec<Violation>) {
 mod tests {
     use crate::lint::lint;
     use crate::lint::themes::tests::{lines, lines_in};
+    use crate::lint::unnecessary::tests::{fixes, reports_only};
 
     #[test]
     fn calls() {
@@ -797,6 +810,19 @@ mod tests {
         ] {
             assert_eq!(found(closure), 0, "{closure}");
         }
+        // a named argument was meant, but the call gets the variable's value
+        let of = |arg: &str| format!("def f(x) {{\n    g({arg})\n}}\n");
+        let rule = "UnnecessarySelfAssignment";
+        fixes(rule, &[(&of("1, x = x"), &of("1, x"))]);
+        reports_only(
+            rule,
+            &[
+                &of("y = y"),
+                &of("a.x = a.x"),
+                &of("[x = x]"),
+                &of("x = /* why */ x"),
+            ],
+        );
     }
 
     #[test]

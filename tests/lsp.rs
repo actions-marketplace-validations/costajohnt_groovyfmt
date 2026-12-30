@@ -824,6 +824,36 @@ fn fix_all(srv: &mut Server, u: &str, text: &str) -> Option<String> {
     ))
 }
 
+/// "Fix all" can run on save, when a new variable has no use yet.
+#[test]
+fn an_unused_variable_has_only_a_quick_fix() {
+    let d = Dir::new("on-save");
+    let text = "def f() {\n  def x = g()\n  h()\n}\n";
+    let path = d.write("A.groovy", text);
+    let u = uri(&path);
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[]");
+    srv.open(&u, text);
+    assert_eq!(fix_all(&mut srv, &u, text), None);
+    let actions = srv.result(
+        "textDocument/codeAction",
+        &format!("{{\"textDocument\":{{\"uri\":{}}},\"range\":{{\"start\":{{\"line\":1,\"character\":6}},\"end\":{{\"line\":1,\"character\":6}}}},\"context\":{{\"diagnostics\":[]}}}}", js(&u)),
+    );
+    assert_eq!(actions.arr().len(), 1, "{actions:?}");
+    let a = &actions.arr()[0];
+    assert_eq!(a.get("kind").str(), Some("quickfix"));
+    let e = a.get("edit").get("changes").get(&u).arr();
+    assert_eq!(apply(text, e, false), text.replace("def x = ", ""));
+    // with others to fix, those are fixed and it stays
+    let text = text.replace("h()", "h();");
+    let u = uri(&d.write("B.groovy", &text));
+    srv.open(&u, &text);
+    let fixed = fix_all(&mut srv, &u, &text);
+    assert_eq!(fixed, Some(text.replace(';', "")));
+    srv.notify("exit", "null");
+    srv.finish();
+}
+
 #[test]
 fn suppression_comments_apply_to_diagnostics_and_fixes() {
     let d = Dir::new("suppress");

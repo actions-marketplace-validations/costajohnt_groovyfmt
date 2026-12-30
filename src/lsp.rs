@@ -55,6 +55,9 @@ const CONTENT_MODIFIED: i32 = -32801;
 const REQUEST_FAILED: i32 = -32803;
 
 const FIX_ALL: &str = "source.fixAll.groovyfmt";
+/// Only a quick fix, and no part of "fix all", which editors run on save: a variable that was just
+/// declared has no use yet.
+const NOT_ON_SAVE: &str = "UnusedVariable";
 
 #[derive(Debug, PartialEq)]
 enum Frame {
@@ -764,7 +767,7 @@ impl Server {
                 ));
             }
         }
-        if want(FIX_ALL) && !fixable.is_empty() {
+        if want(FIX_ALL) && fixable.iter().any(|v| v.rule != NOT_ON_SAVE) {
             out.extend(action(
                 "Fix all auto-fixable problems",
                 FIX_ALL,
@@ -786,10 +789,12 @@ impl Server {
         })
     }
 
-    /// The document with everything fixed that the config enables and the baseline doesn't hold.
+    /// The document with everything fixed that the config enables and the baseline doesn't hold,
+    /// but not `NOT_ON_SAVE`.
     fn fix_all(&self, doc: &Doc, cfg: &Config, base: Option<&(Arc<Baseline>, String)>) -> Fixed {
         self.fix(doc, cfg, |v, text| {
-            cfg.rule_enabled(v.rule)
+            v.rule != NOT_ON_SAVE
+                && cfg.rule_enabled(v.rule)
                 && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
         })
     }
