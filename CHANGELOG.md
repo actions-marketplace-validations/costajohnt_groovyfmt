@@ -6,6 +6,7 @@
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
 - JUnitTestMethodWithoutAssert no longer says of a Spock feature that it asserts nothing where a `then:` or `expect:` block has a condition. It, JUnitPublicNonTestMethod and JUnitPublicProperty now also know a spec by its feature methods, so the base class can have any name.
+- VoidMethodReturnsValue no longer reports a script that a Jenkins pipeline loads with `load`, known by the `return this` at its end. Jenkins rewrites its methods as it does a Jenkinsfile's, so there a `void` method may return a value. ClosureInGString looks at these scripts too.
 
 ## 0.35.0 (2026-12-29)
 
