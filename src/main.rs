@@ -633,7 +633,13 @@ fn main() {
 
 /// `--explain`: one rule in full, from the rule table.
 fn explain(name: &str, cfg: &Config) -> i32 {
-    let Some(r) = RULES.iter().find(|r| r.name.eq_ignore_ascii_case(name)) else {
+    // CodeNarc's configurations write a rule's category before its name: `unused.UnusedArray`
+    let bare = name.rsplit('.').next().unwrap_or(name);
+    let renamed = lint::OTHER_NAMES
+        .iter()
+        .find(|(theirs, _)| theirs.eq_ignore_ascii_case(bare));
+    let ours = renamed.map_or(bare, |(_, ours)| ours);
+    let Some(r) = RULES.iter().find(|r| r.name.eq_ignore_ascii_case(ours)) else {
         let known: Vec<_> = RULES.iter().map(|r| r.name).collect();
         die(format!(
             "unknown rule `{name}` (known: {})",
@@ -680,8 +686,11 @@ fn explain(name: &str, cfg: &Config) -> i32 {
         Some(to) => format!(" with {} = {to}", r.name),
         None => String::new(),
     };
+    let note = renamed.map_or(String::new(), |(theirs, ours)| {
+        format!("CodeNarc's {theirs} is {ours} here.\n\n")
+    });
     print_raw(&format!(
-        "{name}: {description}\n\nOn by default: {d}. Here: {here}. {fix}\n\nWhy: {why}\n\nFlagged{with}:\n{bad}\n\nInstead:\n{good}\n\n{options}{set}{other} in .groovyfmt.toml:\n    [lint]\n    {name} = {setting}\n",
+        "{note}{name}: {description}\n\nOn by default: {d}. Here: {here}. {fix}\n\nWhy: {why}\n\nFlagged{with}:\n{bad}\n\nInstead:\n{good}\n\n{options}{set}{other} in .groovyfmt.toml:\n    [lint]\n    {name} = {setting}\n",
         name = r.name,
         description = r.description,
         d = if r.default { "yes" } else { "no" },
