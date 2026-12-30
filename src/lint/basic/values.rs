@@ -521,6 +521,12 @@ pub(super) fn concurrent_names(src: &str) -> HashSet<&str> {
         .collect()
 }
 
+/// Whether the call `d` of `remove` has an argument.
+fn removes_something(d: Node) -> bool {
+    d.child_by_field_name("closure").is_some()
+        || call_args(d).is_some_and(|a| a.named_child_count() > 0)
+}
+
 /// The name of what the loop `n` is at, if that is the only argument of the call `h`.
 fn removed_step<'a>(src: &'a str, n: Node, h: Node) -> Option<&'a str> {
     let args = call_args(h).filter(|a| a.named_child_count() == 1)?;
@@ -657,7 +663,9 @@ pub(super) fn modified_while_iterating<'a>(
                             | "removeIf"
                     )
                 })
-                .filter(|_| receiver(d) == Some(name)),
+                .filter(|_| receiver(d) == Some(name))
+                // `it.remove()` is an Iterator's, which may be called during the walk
+                .filter(|m| *m != "remove" || removes_something(d)),
             "binary_expression"
                 if operator(d) == "<<"
                     && d.child_by_field_name("left")

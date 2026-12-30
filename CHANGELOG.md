@@ -5,6 +5,7 @@
 ### Fixed
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+- ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
 - Four reports no longer say what isn't always so. ModifiedWhileIterating adds that on a Map `m.each { m.remove(it) }` removes nothing, as `it` is an entry. ConfusingMultipleReturns doesn't call an `int` null. UnnecessaryModOne says that `x % 1` is zero for a whole number. UnnecessaryBooleanInstantiation names `Boolean.valueOf()` where the argument is no constant.
 
 ## 0.35.0 (2026-12-29)

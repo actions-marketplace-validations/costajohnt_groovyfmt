@@ -1053,6 +1053,9 @@ mod tests {
         // ended walks, closures run later, and nested walks reporting themselves
         let src = "for (x in xs) { if (x) { xs.remove(x); changed = true; break } }\nfor (x in xs) { xs.remove(x); log.info(x); return x }\nxs.each { x -> def later = { xs.clear() } }\nfor (x in xs) { def r = { xs.remove(x) } }\nxs.each { x -> button.onClick { xs.remove(x) } }\nxs.each { if (it) { xs.remove(it); return } }\nfor (x in xs) { for (y in ys) { if (y) { xs.remove(x); break } } }\nfor (x in xs) { xs.each { y -> xs.remove(y) } }\nfor (x in xs) { ys.collect { xs.add(it) } }\nxs.each { if (it) { xs.remove(it); throw new E() } }\n";
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![6, 7, 8, 9]);
+        // an Iterator removes what it gave last
+        let src = "Iterator i = xs.iterator()\ni.each { if (it) { i.remove() } }\ni.each { i.remove(it) }\n";
+        assert_eq!(rules(src, "ModifiedWhileIterating"), vec![3]);
         // the entry of a Map is no key, but what the loop is at may be an element too
         for (src, step) in [
             ("m.each { m.remove(it) }\n", Some("it")),
