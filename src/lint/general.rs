@@ -177,6 +177,7 @@ pub(super) fn looks_at(kind: &str) -> bool {
             | "catch_clause"
             | "class_body"
             | "class_declaration"
+            | "do_while_statement"
             | "finally_clause"
             | "for_in_statement"
             | "for_statement"
@@ -723,7 +724,10 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// on a run of them (#311).
 fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
     let all = kind.contains("enum") || kind == "for_statement";
-    if kind == "while_statement" {
+    if matches!(
+        kind,
+        "while_statement" | "do_while_statement" | "for_in_statement"
+    ) {
         kept.extend(
             n.child_by_field_name("body")
                 .filter(|b| b.kind() == ";")

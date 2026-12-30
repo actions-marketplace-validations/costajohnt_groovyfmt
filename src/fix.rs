@@ -1396,6 +1396,11 @@ def d = ''
             "for (int i = 0; i < 3; i++) { f(i) }\n",
             "for (;;) { f() }\n",
             "while (it.next());\nf()\n",
+            "for (;;);\nf()\n",
+            // #408
+            "for (x in xs);\nf()\n",
+            "if (a) for (x in xs); else f()\n",
+            "do ;\nwhile (c)\nf()\n",
             "f();\n{ -> g() }.call()\n",
         ] {
             assert_eq!(fixed(src), Fix::Nothing, "{src:?}");
@@ -1432,10 +1437,8 @@ def d = ''
             fixed("import a.B;\ndef x = {\n"),
             Fix::Refused("parse error")
         );
-        // a classic `for`'s empty `;` body parses and is the body, so it stays
-        assert_eq!(fixed("for (;;);\nf()\n"), Fix::Nothing);
-        // the grammar doesn't parse an empty for-in or `if` body, so those aren't either
-        for src in ["if (c);\nf()\n", "for (x in xs);\nf()\n"] {
+        // nor does the grammar parse an empty `if` or `else` body
+        for src in ["if (c);\nf()\n", "if (c) f(); else;\nf()\n"] {
             assert_eq!(fixed(src), Fix::Refused("parse error"), "{src:?}");
         }
     }
@@ -1460,6 +1463,10 @@ def d = ''
         assert_eq!(
             checks("while (x());;;\nf()\n"),
             ("while (x());\nf()\n".into(), 2, 1)
+        );
+        assert_eq!(
+            checks("for (x in y);;;\nf()\n"),
+            ("for (x in y);\nf()\n".into(), 2, 1)
         );
         // our parser reads `return` and the next line as one statement: one of the run has to
         // stay, which takes a round for each halving of it, not for each `;`

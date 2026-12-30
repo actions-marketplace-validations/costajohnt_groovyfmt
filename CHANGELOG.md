@@ -11,6 +11,7 @@
 - ChainedTest no longer reports the call of a method `test...()` that can't be a test: one that the file declares `private`, `static`, with parameters or with a result, and without `@Test` or the like (#444).
 - UseCollectMany leaves alone a closure that ends in a call of `split`, `toArray`, `getBytes` or `listFiles`. They give an array, for which `collectMany` throws (#446).
 - `--explain` knows CodeNarc's name `SpockMissingAssert`, and takes a rule's name with CodeNarc's category before it, as in `spock.SpockMissingAssert` (#447).
+- A file with a lone `;` as the body of a `for`-in or `do` loop is read, `for (x in xs);` or `do ; while (c)`, and `--fix` keeps that `;`. So is one where a method with a bounded type parameter, `<T extends B> T f(T x) { }`, comes right after a field with a value. Both were skipped with a `ParseError` (#408).
 
 ## 0.35.1 (2026-12-30)
 

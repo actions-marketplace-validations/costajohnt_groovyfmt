@@ -994,6 +994,10 @@ module.exports = grammar({
     // enclosing statement list (§5.10) and the `else` is severed. It
     // sits outside the else clause so the no-else form (`if (x) a();
     // b()`) does not require an `else` after eating the `;`.
+    // Groovy 3 to 5 also take a lone `;` as either body, `if (x);` and
+    // `if (x) a(); else;`, as every loop here does. Not read: each of the two
+    // gives the lexer three more states, however it is written, and gcc's code
+    // for it then takes 6% more instructions to parse a file.
     if_statement: $ => prec.right(seq(
       'if',
       '(',
@@ -1097,7 +1101,7 @@ module.exports = grammar({
     // form); without it the `;` errors since `while` is required next.
     do_while_statement: $ => seq(
       'do',
-      field('body', choice($.block, $._statement)),
+      field('body', choice($.block, $._statement, ';')),
       optional(';'),
       'while',
       '(',
@@ -2154,7 +2158,7 @@ module.exports = grammar({
       choice('in', ':'),
       field('value', $._expression),
       ')',
-      field('body', choice($.block, $._statement)),
+      field('body', choice($.block, $._statement, ';')),
     ),
 
     // prec.dynamic: `void f() { }` is one method, not `void` and then a call, and

@@ -991,6 +991,8 @@ mod tests {
             "(a b = (",
             "(a b \\\n",
             "x = (a b // c\n",
+            // the look for a type parameter's `extends` after a line's `<` (#345)
+            "x = 1\n<T, U\n",
             // each unclosed `/*` scanned to the end of the input (#278)
             "x /*\n",
             "(a /*",
