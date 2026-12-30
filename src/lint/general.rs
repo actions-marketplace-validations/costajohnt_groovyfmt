@@ -1194,8 +1194,10 @@ fn compared(src: &str, tree: &Lazy, n: Node, l: Node, r: Node, v: &mut Vec<Viola
 /// `@Where({ ... })`), where the left side names the domain property and the right a
 /// variable of the same name.
 fn in_where_query(tree: &Lazy, n: Node, src: &str) -> bool {
+    // no real query is further out, and each `a == a` in deep code would go through all around it
+    const MOST: usize = 200;
     let mut in_closure = false;
-    for a in tree.above(n) {
+    for a in tree.above(n).take(MOST) {
         match a.kind() {
             "closure" => in_closure = true,
             "method_invocation" | "command_chain" | "annotation" if in_closure => {

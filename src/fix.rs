@@ -452,6 +452,20 @@ fn check(
     let in_brackets = |e: &Edit| src[e.range.clone()].contains(['(', '[']);
     if edits.iter().any(in_brackets) {
         let was = crate::lint::loose_lines(src, b, &cut);
+        // a line that starts with an operand began a statement, and with `(` it still does:
+        // `a.plus(b).c()` as `(a + b).c()`
+        let first = |t: &str, at: usize| {
+            t[..at].trim_end_matches([' ', '\t']).ends_with('\n')
+                && t[at..].starts_with(|c: char| c.is_alphanumeric() || "_$'\"".contains(c))
+        };
+        let began: Vec<_> = (edits.iter().zip(inserted))
+            .filter(|(e, ins)| first(src, e.range.start) && out[ins.start..].starts_with('('))
+            .map(|(_, ins)| ins.start)
+            .collect();
+        let mut put = put.clone();
+        for r in &mut put {
+            r.start += usize::from(began.binary_search(&r.start).is_ok());
+        }
         let is = crate::lint::loose_lines(out, a, &put);
         if is.0 > was.0 || is.1 > was.1 {
             return Err("a line would no longer belong to the one before it");

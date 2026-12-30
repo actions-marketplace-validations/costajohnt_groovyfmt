@@ -18,6 +18,8 @@
 - UseCollectMany leaves alone a closure that ends in a call of `split`, `toArray`, `getBytes` or `listFiles`. They give an array, for which `collectMany` throws (#446).
 - `--explain` knows CodeNarc's name `SpockMissingAssert`, and takes a rule's name with CodeNarc's category before it, as in `spock.SpockMissingAssert` (#447).
 - A file with a lone `;` as the body of a `for`-in or `do` loop is read, `for (x in xs);` or `do ; while (c)`, and `--fix` keeps that `;`. So is one where a method with a bounded type parameter, `<T extends B> T f(T x) { }`, comes right after a field with a value. Both were skipped with a `ParseError` (#408).
+- `--fix` for the ExplicitCallTo rules writes `a.plus(b).each { }` as `(a + b).each { }` again where that starts a statement; 0.35.1 only reported it (#459).
+- ComparisonWithSelf takes no longer in deeply nested code than elsewhere (#460).
 
 ## 0.35.1 (2026-12-30)
 

@@ -1295,6 +1295,7 @@ mod tests {
             ("s <<", "String s = 'a'\n", "s << 1\n"),
             ("&&", "", "a(b && (c || d))\n"),
             ("switch", "", "switch (a) { }\n"),
+            ("a == a", "", "x = a == a\n"),
         ] {
             let run = |n: usize| {
                 let (open, close) = ("if (a) {\n".repeat(n), "}\n".repeat(n));
