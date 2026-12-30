@@ -13,6 +13,7 @@
 - ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
 - Four reports no longer say what isn't always so. ModifiedWhileIterating adds that on a Map `m.each { m.remove(it) }` removes nothing, as `it` is an entry. ConfusingMultipleReturns doesn't call an `int` null. UnnecessaryModOne says that `x % 1` is zero for a whole number. UnnecessaryBooleanInstantiation names `Boolean.valueOf()` where the argument is no constant.
 - `--syntax` and the language server no longer report the `$` of a regular expression in `"${f('^[0-9]{11}$')}"` in some triple-quoted strings, which Groovy reads.
+- `--lint --fix` keeps the parentheses that a condition over several lines needs. `if (a` / `- b) { return 1 }` and `return 2` became `return a` / `- b ? 1 : 2`, which returns `a`; with `&&` at the start of the line the file no longer compiled on Groovy 2.4. This was so for UnnecessaryIfStatement, IfStatementCouldBeTernary, UnnecessaryTernaryExpression and the ExplicitCallTo rules, all off by default. The check that each fix goes through now drops one that leaves such a line.
 - A few KB of repeated signs that make no sense, such as `}-` or `{!}` over and over, no longer keep groovyfmt busy for seconds, or 64 KB of them for minutes. The parser's work after syntax errors is now limited too, by a count that is the same on every machine, and such a file is skipped with the message on too much work (#411).
 
 ## 0.35.0 (2026-12-29)
