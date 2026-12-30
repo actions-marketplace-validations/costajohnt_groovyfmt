@@ -447,6 +447,16 @@ fn check(
     if same(shape(&before, &cut)) != same(shape(&after, &put)) {
         return Err("the parse tree would change shape");
     }
+    // without the parentheses around it, a line that starts with an operator may be a statement of
+    // its own, or not compile on Groovy 2.4. The trees above leave out what an edit changed
+    let in_brackets = |e: &Edit| src[e.range.clone()].contains(['(', '[']);
+    if edits.iter().any(in_brackets) {
+        let was = crate::lint::loose_lines(src, b, &cut);
+        let is = crate::lint::loose_lines(out, a, &put);
+        if is.0 > was.0 || is.1 > was.1 {
+            return Err("a line would no longer belong to the one before it");
+        }
+    }
     // the grammar reads `FOO` then `bar()` as two statements, as Groovy 2 does, but Groovy 3+
     // reads one method declaration (#211); the trees above can't see that
     if joined(src, b) < joined(out, a) {
@@ -859,6 +869,44 @@ mod tests {
             wrong.len(),
             wrong.join("\n")
         );
+    }
+
+    #[test]
+    fn a_fix_that_takes_needed_parentheses_away_fails_the_check() {
+        let checked = |src: &str, with: &str| {
+            let at = src.find('(').unwrap()..src.rfind(')').unwrap() + 1;
+            let edits = [Edit {
+                range: at,
+                with: with.into(),
+            }];
+            let (out, inserted) = apply(src, &edits);
+            let cx = Context::new(|_| None);
+            let path = Path::new("A.groovy");
+            let auto = |_: &Violation| false;
+            let rules = ["UnnecessaryTernaryExpression"];
+            check(
+                path,
+                src,
+                &out,
+                &edits,
+                &inserted,
+                &rules,
+                &[],
+                None,
+                &cx,
+                &auto,
+            )
+        };
+        let why = "a line would no longer belong to the one before it";
+        for next in ["- b", "&& b", "[0]", "** b"] {
+            let src = format!("def f(a, b) {{\n  def x = (a\n    {next})\n  g(x)\n}}\n");
+            // from the `(` of the parameters on
+            let bare = format!("(a, b) {{\n  def x = a\n    {next}\n  g(x)");
+            let kept = format!("(a, b) {{\n  def x = (a\n    {next})\n  g(x)");
+            assert_eq!(checked(&src, &bare), Err(why), "{next}");
+            // a later check may still refuse it
+            assert_ne!(checked(&src, &kept), Err(why), "{next}");
+        }
     }
 
     #[test]
