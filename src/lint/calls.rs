@@ -508,6 +508,7 @@ fn assigned(cx: &Cx, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
         let argument = operator(n) == "="
             && l.kind() == "identifier"
             && cx.parent(n).is_some_and(|p| p.kind() == "argument_list")
+            && !cx.has_comment(n.byte_range())
             && cx.is_variable(n, left);
         v.push(Violation {
             fix: argument.then(|| Edit {
@@ -813,7 +814,7 @@ mod tests {
         let of = |arg: &str| format!("def f(x) {{\n    g({arg})\n}}\n");
         let rule = "UnnecessarySelfAssignment";
         fixes(rule, &[(&of("1, x = x"), &of("1, x"))]);
-        reports_only(rule, &[&of("y = y"), &of("a.x = a.x"), &of("[x = x]")]);
+        reports_only(rule, &[&of("y = y"), &of("a.x = a.x"), &of("[x = x]"), &of("x = /* why */ x")]);
     }
 
     #[test]

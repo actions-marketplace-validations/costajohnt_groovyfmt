@@ -225,6 +225,7 @@ impl<'t> Fixes<'t> {
                 (of_type.is_none_or(|t| t == "Object")
                     && starts_a_statement(text(call, src))
                     && ends_its_line(&src[d.end_byte()..])
+                    && !has_comment(d, call.start_byte())
                     && self.after(scope, d).is_some()
                     && !self.may_be_condition(src, nodes, d, in_method))
                 .then(|| Edit {
@@ -236,7 +237,7 @@ impl<'t> Fixes<'t> {
                 let gone = value.is_none_or(|v| {
                     only_makes(src, v) && of_type.is_none_or(|t| self.takes(src, root, nodes, t, v))
                 });
-                let line = (gone && !has_comment(d))
+                let line = (gone && !has_comment(d, d.end_byte()))
                     .then(|| own_lines(src, d))
                     .flatten()?;
                 (!follows_comment(&src[..line.range.start])
@@ -290,7 +291,9 @@ impl<'t> Fixes<'t> {
     /// Whether Spock or Geb would take a call in place of the declaration `d` for a condition: in
     /// `then:`, or in a closure, which can be that of `with` or `waitFor`.
     fn may_be_condition(&self, src: &str, nodes: &[Node], d: Node, in_method: bool) -> bool {
-        let known = || has_one(src, &["Spec", "spock", "geb"]);
+        // the file need not name either: the class can extend one of the project's
+        let words = ["Spec", "spock", "geb", "then:", "expect:", "waitFor", "static at"];
+        let known = || has_one(src, &words);
         if !*self.has_conditions.get_or_init(known) {
             return false;
         }
@@ -523,11 +526,12 @@ fn ends_its_line(after: &str) -> bool {
     rest.is_empty() || rest.starts_with(['\n', ';', '}']) || rest.starts_with("//")
 }
 
-fn has_comment(d: Node) -> bool {
+/// Whether a comment in `d` starts before the byte `end`.
+fn has_comment(d: Node, end: usize) -> bool {
     let mut found = false;
     crate::preorder(d, |n| {
-        found |= is_comment(n);
-        !found
+        found |= n.start_byte() < end && is_comment(n);
+        !found && n.start_byte() < end
     });
     found
 }
@@ -600,6 +604,7 @@ mod tests {
     fn a_call_stays_without_its_variable() {
         for (line, call) in [
             ("def x = foo()", "foo()"),
+            ("def x = foo(1, /* why */ 2)", "foo(1, /* why */ 2)"),
             ("def x = foo(1).bar { 2 } // why", "foo(1).bar { 2 } // why"),
             ("final x = foo { 1 }", "foo { 1 }"),
             ("Object x = p?.foo(1); h()", "p?.foo(1); h()"),
@@ -650,6 +655,10 @@ mod tests {
             "def x = 1 // why",
             "def x = [1, /* why */ 2]",
             "def x = 1; g()",
+            "def x = /* why */ foo()",
+            "def /* why */ x = foo()",
+            "def x /* why */ = foo()",
+            "def x = // why\n        foo()",
         ] {
             reports_only(UNUSED, &[&method(line)]);
         }
@@ -683,6 +692,13 @@ mod tests {
         ] {
             reports_only(UNUSED, &[&spec(line)]);
         }
+        reports_only(
+            UNUSED,
+            &[
+                "class A extends B {\n    def 'a'() {\n        then:\n        g()\n        def x = foo()\n        g()\n    }\n}\n",
+                "class A extends B {\n    static at = {\n        def x = foo()\n        g()\n    }\n}\n",
+            ],
+        );
         fixes(
             UNUSED,
             &[(
