@@ -509,8 +509,9 @@ pub(super) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<super::Rewrit
     let start = e.with.split_once(' ')?.0;
     let same = taken.strip_prefix(start)? == &e.with[start.len() + 1..];
     let start = start.trim_end_matches('*');
+    let whole = |t: &str| 0..t.len();
     (rule == AFTER_DELIMITER && same && !start.is_empty() && start.bytes().all(|b| b == b'/'))
-        .then(|| (vec![0..taken.len()], vec![0..e.with.len()]))
+        .then(|| (vec![whole(taken)], vec![whole(&e.with)]))
 }
 
 /// The two rules on the spaces around what a comment starts with. Their fixes add one space each.
