@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**A project with a `.groovylintrc.yml` or `.groovylintrc.yaml` is now linted by its rules.** Until now groovyfmt used its defaults there, with a warning.
+
+### Added
+
+- `.groovylintrc.yml` and `.groovylintrc.yaml` are read as `.groovylintrc.json` is, by `--config` and `--import-codenarc` too. A new dependency, saphyr-parser, reads the YAML. A `.groovylintrc.js` or `.cjs` still isn't read, as it is code, nor is a `.groovylintrc` without an ending, at which npm-groovy-lint 19 stops with an error.
+
+### Changed
+
+- A directory named `build` beside a build file is searched when it holds a Groovy file itself and no `.gitignore` of its git repository names a `build`. A build's output is still skipped.
+
 ## 0.34.0 (2026-12-29)
 
 **A `.groovylintrc.json` now decides the rules and the indentation of a project without a `.groovyfmt.toml`.** Such a project used groovyfmt's defaults until now, so its lint results can change, and its formatting if that file sets an indentation other than 4. An empty `.groovyfmt.toml` in the project's root keeps the defaults.

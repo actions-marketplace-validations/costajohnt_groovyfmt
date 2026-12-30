@@ -92,7 +92,7 @@ exclude = ["generated/**"]
 UnnecessaryGString = true
 ```
 
-Without one, a project's `.groovylintrc.json` (npm-groovy-lint's configuration) [is used](https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md#npm-groovy-lints-configuration).
+Without one, a project's `.groovylintrc.json` or `.groovylintrc.yml` (npm-groovy-lint's configuration) [is used](https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md#npm-groovy-lints-configuration).
 
 `// groovyfmt: off` / `// groovyfmt: on` protect a region. More in [Formatting](https://github.com/costajohnt/groovyfmt/blob/main/docs/formatting.md) and [Configuration](https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md).
 

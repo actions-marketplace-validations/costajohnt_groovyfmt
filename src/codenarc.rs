@@ -55,10 +55,8 @@ const PACKAGE_KEY: &str = "groovylintConfig";
 pub fn unread(path: &Path) -> Option<&'static str> {
     if ["js", "cjs", "mjs"].iter().any(|e| has_ext(path, e)) {
         Some("as groovyfmt doesn't run JavaScript")
-    } else if ["yml", "yaml"].iter().any(|e| has_ext(path, e))
-        || path.file_name().is_some_and(|n| n == ".groovylintrc")
-    {
-        Some("as groovyfmt reads only the JSON form")
+    } else if path.file_name().is_some_and(|n| n == ".groovylintrc") {
+        Some("as npm-groovy-lint 19 can't either: its name has to end in .json, .yml or .yaml")
     } else {
         None
     }
@@ -66,7 +64,11 @@ pub fn unread(path: &Path) -> Option<&'static str> {
 
 /// Whether `path`, not one of groovyfmt's own names, is a configuration for npm-groovy-lint.
 pub fn for_npm(path: &Path) -> bool {
-    has_ext(path, "json") || unread(path).is_some()
+    has_ext(path, "json") || is_yaml(path) || unread(path).is_some()
+}
+
+fn is_yaml(path: &Path) -> bool {
+    ["yml", "yaml"].iter().any(|e| has_ext(path, e))
 }
 
 /// The configuration npm-groovy-lint would use in `dir`, if there is one.
@@ -479,6 +481,8 @@ impl Import {
             Err(format!("not read, {why}"))
         } else if has_ext(shown, "xml") {
             xml(src).and_then(|root| self.xml_ruleset(shown, &root))
+        } else if is_yaml(shown) {
+            crate::yaml::parse(src).and_then(|v| self.groovylintrc(shown, &v))
         } else if has_ext(shown, "json") {
             crate::json::parse(&strip_json_comments(src)).and_then(|v| match name {
                 PACKAGE => match v.get(PACKAGE_KEY) {
@@ -992,7 +996,7 @@ impl Import {
         out
     }
 
-    /// `.groovylintrc.json`, as npm-groovy-lint reads it: `extends` presets, then `rules`,
+    /// `.groovylintrc.json`, or its YAML form, as npm-groovy-lint reads it: `extends` presets, then `rules`,
     /// where a rule is off as "off" or with `enabled: false`, `disabled: true` or
     /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`. A rule without a
     /// severity has the one npm-groovy-lint shows for it.
@@ -1010,7 +1014,7 @@ impl Import {
         v: &crate::json::Value,
     ) -> Result<Vec<Inst>, String> {
         let crate::json::Value::Obj(top) = v else {
-            return Err("not a .groovylintrc.json (not a JSON object)".into());
+            return Err("not a configuration for npm-groovy-lint (not a JSON object)".into());
         };
         let shown = printable(&display_path(file));
         if let Some(sets) = v.get("codenarcRulesets").str() {
