@@ -892,7 +892,7 @@ mod tests {
         for each in [1, 20] {
             let keys = rules.len() * each;
             let src = format!(
-                "x = [{}]\na = 1;\n",
+                "x.y = [{}]\na.b = 1;\n",
                 (0..keys)
                     .map(|i| format!("k{i:04}: 1"))
                     .collect::<Vec<_>>()
@@ -900,7 +900,7 @@ mod tests {
             );
             let one = lint_file(path, "a;;\n").unwrap().remove(0);
             let todo = (0..keys).map(|i| {
-                let at = 5 + i * 10;
+                let at = 7 + i * 10;
                 // those of one rule go together
                 let with = if i < rules.len() {
                     "same".into()
@@ -1838,7 +1838,7 @@ def d = ''
         // 400 `;`s to remove, and two edits that break the parse, which fail alone: checking
         // each edit alone took 402 checks of the whole file (#160)
         let path = Path::new("A.groovy");
-        let src: String = (0..400).map(|i| format!("x{i} = {i};\n")).collect();
+        let src: String = (0..400).map(|i| format!("x{i}.y = {i};\n")).collect();
         let mut todo: Vec<Violation> = lint_file(path, &src)
             .unwrap()
             .into_iter()
@@ -1846,7 +1846,7 @@ def d = ''
             .collect();
         assert_eq!(todo.len(), 400);
         for line in [123, 321] {
-            let at = src.find(&format!("x{line} = ")).unwrap() + format!("x{line} = ").len();
+            let at = src.find(&format!("x{line}.y = ")).unwrap() + format!("x{line}.y = ").len();
             let range = at..at + 3;
             todo.push(Violation {
                 fix: Some(Edit {

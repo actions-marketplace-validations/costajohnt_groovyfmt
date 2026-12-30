@@ -2,7 +2,8 @@
 //! layout that formatting leaves as it is. A layout rule is here only when it can't fight the
 //! formatter: what it asks for, formatting keeps. The CodeNarc rules on the spaces within a
 //! line have no counterpart, since `normalize_spacing` does what they ask
-//! (`codenarc::FORMATTER`).
+//! (`codenarc::FORMATTER`), but for the two on the spaces around a comment's `//` or `/*`,
+//! which formatting never changes.
 //!
 //! These rules look at lines, not only at nodes, so they have a pass of their own, which runs
 //! only when one of them is on.
@@ -14,6 +15,9 @@ use crate::kind;
 use std::cell::OnceCell;
 use std::ops::Range;
 use tree_sitter::Node;
+
+const AFTER_DELIMITER: &str = "SpaceAfterCommentDelimiter";
+const BEFORE_DELIMITER: &str = "SpaceBeforeCommentDelimiter";
 
 pub(super) const RULES: &[Rule] = &[
     // Layout (src/lint/layout.rs)
@@ -106,6 +110,24 @@ pub(super) const RULES: &[Rule] = &[
         bad: "def row = 'a\tb'",
         good: "def row = 'a\\tb'",
         fixable: false,
+    },
+    Rule {
+        name: AFTER_DELIMITER,
+        default: false,
+        description: "a comment whose text starts right after the `//`, `/*` or `/**`",
+        why: "The space sets the text apart, and most projects write it. Commented-out code is reported as well. A matter of style, so the rule is off by default.",
+        bad: "def total = 0 //in cents",
+        good: "def total = 0 // in cents",
+        fixable: true,
+    },
+    Rule {
+        name: BEFORE_DELIMITER,
+        default: false,
+        description: "a comment right after code, without a space before its `//`, `/*` or `/**`",
+        why: "The space sets the comment apart from the code. A matter of style, so the rule is off by default.",
+        bad: "def total = 0// in cents",
+        good: "def total = 0 // in cents",
+        fixable: true,
     },
     Rule {
         name: "TrailingComma",
@@ -377,6 +399,9 @@ pub(super) fn check<'t>(
     v: &mut Vec<Violation>,
 ) {
     file(lines, kinds, v);
+    if on.any(super::themes::COMMENTS) {
+        comments(lines, kinds, v);
+    }
     if !on.any(super::themes::LAYOUT_NODES) {
         return;
     }
@@ -475,6 +500,155 @@ fn file(lines: &Lines, kinds: &[(&'static str, u16)], v: &mut Vec<Violation>) {
             lines.insert(row),
         ));
     }
+}
+
+/// `lint::rewritten` for the space after what a comment starts with: the comment is another one
+/// then, but only by that space.
+pub(super) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<super::Rewritten> {
+    let taken = &src[e.range.clone()];
+    let start = e.with.split_once(' ')?.0;
+    let same = taken.strip_prefix(start)? == &e.with[start.len() + 1..];
+    let start = start.trim_end_matches('*');
+    let whole = |t: &str| 0..t.len();
+    (rule == AFTER_DELIMITER && same && !start.is_empty() && start.bytes().all(|b| b == b'/'))
+        .then(|| (vec![whole(taken)], vec![whole(&e.with)]))
+}
+
+/// The two rules on the spaces around what a comment starts with. Their fixes add one space each.
+fn comments(lines: &Lines, kinds: &[(&'static str, u16)], v: &mut Vec<Violation>) {
+    let src = lines.src;
+    // the comments that touch their text and that only start a run of `//` lines or are part
+    // of the last one: the row of each, and its place in `v`
+    let mut run: Vec<usize> = Vec::new();
+    let (mut last, mut code) = (None, false);
+    // no fix in a run that has code: its lines stay in line with each other
+    let end = |run: &mut Vec<usize>, code: bool, v: &mut Vec<Violation>| {
+        for i in run.drain(..).filter(|_| code) {
+            v[i].fix = None;
+        }
+    };
+    for (&n, (kind, _)) in lines.nodes.iter().zip(kinds) {
+        if !matches!(
+            *kind,
+            "line_comment" | "block_comment" | "groovydoc_comment"
+        ) {
+            continue;
+        }
+        let (t, at, row) = (crate::text(n, src), n.start_byte(), n.start_position().row);
+        let before = src[..at].trim_start_matches('\u{feff}').chars().next_back();
+        let line = *kind == "line_comment";
+        // CodeNarc takes a `//` after one of these for a URL or a `$//` string
+        let url = line && matches!(before, Some(':' | '$'));
+        let touches = |c: char| !c.is_whitespace();
+        if before.is_some_and(touches) && !url {
+            v.push(delimiter(
+                n,
+                BEFORE_DELIMITER,
+                2,
+                "No space before the comment",
+                Some(Edit {
+                    range: at..at,
+                    with: " ".to_string(),
+                }),
+            ));
+        }
+        let length = match line {
+            // `///` too
+            true => t.len() - t.trim_start_matches('/').len(),
+            false => 2 + usize::from(*kind == "groovydoc_comment" && t.starts_with("/**")),
+        };
+        let words = t.get(length..).unwrap_or("");
+        let alone = line && lines.leads(n);
+        if !alone || last != Some(row) {
+            end(&mut run, code, v);
+            code = false;
+        }
+        last = alone.then_some(row + 1);
+        let stays = is_code(words) || is_marker(words);
+        code |= alone && stays;
+        if words.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && (length > 2 || !url)
+        {
+            if alone {
+                run.push(v.len());
+            }
+            v.push(delimiter(
+                n,
+                AFTER_DELIMITER,
+                length,
+                "No space at the start of the comment",
+                (!stays).then(|| Edit {
+                    range: n.byte_range(),
+                    with: format!("{} {words}", &t[..length]),
+                }),
+            ));
+        }
+    }
+    end(&mut run, code, v);
+}
+
+/// A report on the first `length` bytes of a comment, with its fix.
+fn delimiter(
+    n: Node,
+    rule: &'static str,
+    length: usize,
+    message: &str,
+    fix: Option<Edit>,
+) -> Violation {
+    let (at, start) = (n.start_byte(), n.start_position());
+    Violation {
+        line: start.row + 1,
+        col: start.column + 1,
+        end_line: start.row + 1,
+        end_col: start.column + length + 1,
+        rule,
+        message: message.to_string(),
+        fix,
+        span: at..at + length,
+        owner: None,
+        method_line: None,
+    }
+}
+
+/// Whether the text of a comment may be code that is commented out. Prose that looks like it
+/// counts too.
+fn is_code(t: &str) -> bool {
+    const FIRST: &[&str] = &[
+        "assert",
+        "break",
+        "continue",
+        "def",
+        "echo",
+        "else",
+        "final",
+        "import",
+        "package",
+        "print",
+        "println",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "sh",
+        "static",
+        "throw",
+    ];
+    let t = t.trim_end_matches("*/").trim();
+    let first = t.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    let bytes = t.as_bytes();
+    FIRST.contains(&first)
+        || t.ends_with(',')
+        || t.contains(['{', '}', '[', ']', '=', ';'])
+        || t.contains("->")
+        || bytes
+            .windows(2)
+            .any(|w| w[1] == b'(' && (w[0].is_ascii_alphanumeric() || w[0] == b'_'))
+}
+
+/// Whether a comment is one that an editor looks for: IntelliJ writes these without a space.
+fn is_marker(t: &str) -> bool {
+    let first = t.split(|c: char| !c.is_alphanumeric()).next();
+    matches!(first, Some("noinspection" | "region" | "endregion"))
 }
 
 /// The rules on the first and last line of a class, and on its fields. `inner`: it is in
@@ -705,6 +879,7 @@ fn literal(n: Node, fewest: Option<usize>, v: &mut Vec<Violation>) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::themes::tests::lines;
+    use super::{AFTER_DELIMITER, BEFORE_DELIMITER};
     use crate::fix::{Fix, fix};
     use std::path::Path;
 
@@ -1258,6 +1433,88 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_space_before_a_comment() {
+        let rule = BEFORE_DELIMITER;
+        fixes(rule, "a()// b\n", 1, "a() // b\n");
+        fixes(rule, "a()/* b */\n", 1, "a() /* b */\n");
+        fixes(
+            rule,
+            "class A {/** b */\n  int x\n}\n",
+            1,
+            "class A { /** b */\n  int x\n}\n",
+        );
+        fixes(rule, "/* a *//* b */\n", 1, "/* a */ /* b */\n");
+        fixes(rule, "x = 'a'//b\n", 1, "x = 'a' //b\n");
+        fixes(rule, "x = \"${a/* b */}\"\n", 1, "x = \"${a /* b */}\"\n");
+        for src in [
+            "// a\n",
+            "\u{feff}// a\n",
+            "a()\n// b\n/// c\n",
+            "a() // b\n",
+            "a()\t// b//c\n",
+            "x = 'http://a.b/*'\n",
+            "x = $//a.b/$\n",
+            "/* a//b */\n",
+            "#!/usr/bin/env groovy\na()\n",
+            // CodeNarc takes these for URLs
+            "switch (a) {\n  case 1:// b\n    c()\n}\n",
+        ] {
+            quiet(rule, src);
+        }
+    }
+
+    #[test]
+    fn a_space_after_what_starts_a_comment() {
+        let rule = AFTER_DELIMITER;
+        fixes(rule, "//Über alles\n//a\n", 2, "//Über alles\n// a\n");
+        fixes(rule, "a() //b c\n", 1, "a() // b c\n");
+        fixes(rule, "///b\n", 1, "/// b\n");
+        fixes(rule, "/*b\n  c*/\n", 1, "/* b\n  c*/\n");
+        fixes(rule, "/**b */\ndef a\n", 1, "/** b */\ndef a\n");
+        fixes(rule, "//https://a.b/c\n", 1, "// https://a.b/c\n");
+        fixes(rule, "a('b') //don't\n", 1, "a('b') // don't\n");
+        for src in [
+            "// a\n",
+            "//\n//-----\n//$NON-NLS-1$\n//@formatter:off\n",
+            "#!/usr/bin/env groovy\na()\n",
+            "/*-- a */\n/***a*/\n/**\n *a\n */\ndef b\n",
+            "x = 'http://a.b/*c'\n",
+            "x = /b\\/*a/\n",
+        ] {
+            quiet(rule, src);
+        }
+        // reported, and left as it is
+        for src in [
+            "//noinspection GroovyUnusedDeclaration\n",
+            "//region a\n",
+            "//a.b()\n",
+            "//println a\n",
+            "a() //b = c\n",
+            "/*a()\n*/\n",
+        ] {
+            assert_eq!(lines(src, rule), [1], "{src}");
+            assert_eq!(fixed(src, &[rule]), None, "{src}");
+        }
+        // all lines of a run with code in it, and no other
+        let src = "//a b\n\n//if a\n//b()\n//c d\ne() //f\n//g\n";
+        assert_eq!(lines(src, rule), [1, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            fixed(src, &[rule]).as_deref(),
+            Some("// a b\n\n//if a\n//b()\n//c d\ne() // f\n// g\n")
+        );
+    }
+
+    #[test]
+    fn both_spaces_of_a_comment() {
+        let both = [AFTER_DELIMITER, BEFORE_DELIMITER];
+        assert_eq!(fixed("a()//b\n", &both).as_deref(), Some("a() // b\n"));
+        assert_eq!(
+            fixed("a()/*b*//**c*/\n", &both).as_deref(),
+            Some("a() /* b*/ /** c*/\n")
+        );
+    }
+
+    #[test]
     fn fixed_code_is_what_formatting_leaves_and_the_other_way_round() {
         let all: Vec<&str> = super::RULES.iter().map(|r| r.name).collect();
         for src in [
@@ -1266,6 +1523,7 @@ pub(super) mod tests {
             "enum E {\n A,\n B\n  def f() {\n\n  }\n}\n",
             "a { b -> c(d,\n   [\n  e: 1,\n f: '''\n x''' ])\n  g() }\n",
             "def m = [\n  a: 1,\n  b: { c -> d()\n  e() }\n]\n",
+            "a {//b\n//c\n    //d\n  e(1,//f\n   2)/*g\n  h*/\n x  =  1//i\n yy = 2  //j\n}//k\n",
         ] {
             let fixed = |s: &str| fixed(s, &all).unwrap_or_else(|| s.to_string());
             let there = format(&fixed(src));
@@ -1296,6 +1554,8 @@ pub(super) mod tests {
         scales("fields in a class", fields, 250, 16_000, 4, 8);
         let lists = |n: usize| lint(format!("a = {}{}\n", "[\n1, ".repeat(n), "\n]".repeat(n)));
         scales("lists in lists", lists, 50, 800, 4, 8);
+        let comments = |n: usize| lint("//a\n//b()\nc()//d\n/*e*//*f*/\n".repeat(n));
+        scales("comments", comments, 250, 16_000, 4, 8);
         let blank = |n: usize| lint(format!("{}package a\n", "\n".repeat(n)));
         scales("blank lines", blank, 4_000, 1_000_000, 4, 8);
     }

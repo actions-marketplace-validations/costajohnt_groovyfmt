@@ -172,6 +172,15 @@ def g(h: Used) { h }
     assert_eq!(on(src, "MethodReturnTypeRequired"), [(10, 5)]);
     let defs = on(src, "NoDef");
     assert_eq!(defs, [(4, 16), (7, 9), (10, 5)]);
+    let src = "params { a: Path = b }
+workflow {
+    c = d()
+    emit:
+    e: Channel<Path> = c
+    f = c
+}
+";
+    assert_eq!(on(src, "NoScriptBindings"), [(3, 5), (6, 5)]);
 }
 
 /// A fix never takes a type with it, and one beside it is made.

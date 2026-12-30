@@ -97,6 +97,7 @@ impl Types {
             | "MethodParameterTypeRequired"
             | "MethodReturnTypeRequired"
             | "NoDef"
+            | "NoScriptBindings"
             | "UnnecessarySelfAssignment"
             | "VariableTypeRequired" => !typed.contains(&v.span.start),
             _ => true,

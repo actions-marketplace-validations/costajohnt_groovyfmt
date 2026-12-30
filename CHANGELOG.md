@@ -11,9 +11,12 @@
 - `map_entry_colon` sets the spaces around the `:` of map entries and named arguments, with `normalize_spacing`: `"after"` (`key: value`, the default), `"before"`, `"both"` or `"none"`.
 - `.groovylintrc.yml` and `.groovylintrc.yaml` are read as `.groovylintrc.json` is, by `--config` and `--import-codenarc` too. A new dependency, saphyr-parser, reads the YAML. A `.groovylintrc.js` or `.cjs` still isn't read, as it is code, nor is a `.groovylintrc` without an ending, at which npm-groovy-lint 19 stops with an error.
 - Nextflow's types are read in `.nf` files: `index: Path?`, `names: List<String> = []`, `samples: Channel<Sample> { .. }`, typed parameters and `-> Boolean` after them. Such a file was skipped with a `ParseError`. No other file is read differently. See [Nextflow](docs/usage.md#nextflow).
+- Four more CodeNarc rules, all off by default: `ClosureInGString`, `NoScriptBindings`, `SpaceAfterCommentDelimiter` and `SpaceBeforeCommentDelimiter`. `--fix` adds the space for the two on comments. Of CodeNarc 3.7.0's rules only the five that need compiled classes and `CrapMetric` are left.
+- CodeNarc's `SpockMissingAssert` is known by that name. `--import-codenarc` and an npm-groovy-lint configuration that turn it on set `SpockUnassertedCondition`, groovyfmt's rule for the same mistake, with the severity they give it. Suppression comments and `@SuppressWarnings` take either name.
 
 ### Changed
 
+- `--import-codenarc` lists `CrapMetric` on its own, as a rule that needs a report on test coverage.
 - `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
 - A `.groovylintrc.json` in use turns on `normalize_spacing` where SpaceAfterComma, SpaceAroundOperator, SpaceAfterOpeningBrace, SpaceBeforeClosingBrace and SpaceBeforeOpeningBrace are on. `--import-codenarc` writes the setting instead of a comment. With fewer of them it stays a comment.
 - The options of SpaceAroundMapEntryColon become `map_entry_colon`. Turned on without options, the rule asks for `key:value`, and formatting now does that.
