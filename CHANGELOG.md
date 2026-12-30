@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.35.1 (2026-12-30)
 
 ### Fixed
 
+- `--lint --fix` keeps the parentheses that a condition over several lines needs. `if (a` / `- b) { return 1 }` and `return 2` became `return a` / `- b ? 1 : 2`, which returns `a`; with `&&` at the start of the line the file no longer compiled on Groovy 2.4. This was so for UnnecessaryIfStatement, IfStatementCouldBeTernary, UnnecessaryTernaryExpression and the ExplicitCallTo rules, all off by default. The check that each fix goes through now drops one that leaves such a line.
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
 - A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
 - `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
@@ -13,8 +14,7 @@
 - ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
 - Four reports no longer say what isn't always so. ModifiedWhileIterating adds that on a Map `m.each { m.remove(it) }` removes nothing, as `it` is an entry. ConfusingMultipleReturns doesn't call an `int` null. UnnecessaryModOne says that `x % 1` is zero for a whole number. UnnecessaryBooleanInstantiation names `Boolean.valueOf()` where the argument is no constant.
 - `--syntax` and the language server no longer report the `$` of a regular expression in `"${f('^[0-9]{11}$')}"` in some triple-quoted strings, which Groovy reads.
-- `--lint --fix` keeps the parentheses that a condition over several lines needs. `if (a` / `- b) { return 1 }` and `return 2` became `return a` / `- b ? 1 : 2`, which returns `a`; with `&&` at the start of the line the file no longer compiled on Groovy 2.4. This was so for UnnecessaryIfStatement, IfStatementCouldBeTernary, UnnecessaryTernaryExpression and the ExplicitCallTo rules, all off by default. The check that each fix goes through now drops one that leaves such a line.
-- A few KB of repeated signs that make no sense, such as `}-` or `{!}` over and over, no longer keep groovyfmt busy for seconds, or 64 KB of them for minutes. The parser's work after syntax errors is now limited too, by a count that is the same on every machine, and such a file is skipped with the message on too much work (#411).
+- A few KB of repeated signs that make no sense, such as `}-` or `{!}` over and over, no longer keep groovyfmt busy for seconds. The parser's work after syntax errors is now limited too, by a count that is the same on every machine, and such a file is skipped with the message on too much work (#411).
 
 ## 0.35.0 (2026-12-29)
 
