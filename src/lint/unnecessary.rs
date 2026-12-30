@@ -1426,6 +1426,24 @@ pub(super) mod tests {
                     "def f() {\n  if (a && b) return false\n  return true\n}\n",
                     "def f() {\n  return !(a && b)\n}\n",
                 ),
+                // a line that starts with an operator needs the parentheses around it: with `-`
+                // it would be a statement of its own, and Groovy 2.4 doesn't compile one with `&&`
+                (
+                    "def f() {\n  if (a\n      && b) return true\n  return false\n}\n",
+                    "def f() {\n  return (a\n      && b)\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a\n      - b == 3) return true\n  return false\n}\n",
+                    "def f() {\n  return (a\n      - b == 3)\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a\n      && b) return false\n  return true\n}\n",
+                    "def f() {\n  return !(a\n      && b)\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a &&\n      b(c\n        - d)) return true\n  return false\n}\n",
+                    "def f() {\n  return a &&\n      b(c\n        - d)\n}\n",
+                ),
                 (
                     "def f = {\n  if (!a) { true } else { false }\n}\n",
                     "def f = {\n  !a\n}\n",
@@ -1442,6 +1460,7 @@ pub(super) mod tests {
                 // `a` may be anything
                 "def f() { if (a) { return true } else { return false } }\n",
                 "def f() { if (a == b) { return true } else { /* why */ return false } }\n",
+                "def f() { if (a // why\n    && b) { return true } else { return false } }\n",
                 "def f() { if (!a) { return false } else { return true } }\n",
                 "def f() { if (a) { 'x' }\n  b() }\n",
                 "def f() { if (a) { b() } else { [1] }\n  b() }\n",
@@ -1508,6 +1527,10 @@ pub(super) mod tests {
                 ("x = (a && b) ? false : true\n", "x = !(a && b)\n"),
                 ("f(a ==~ /b/ ? true : false, 1)\n", "f(a ==~ /b/, 1)\n"),
                 ("x = !a ? true : false\n", "x = !a\n"),
+                (
+                    "x = (a\n  + b == 3) ? true : false\n",
+                    "x = (a\n  + b == 3)\n",
+                ),
             ],
         );
         reports_only(

@@ -864,6 +864,44 @@ mod tests {
     }
 
     #[test]
+    fn a_fix_that_takes_needed_parentheses_away_fails_the_check() {
+        let checked = |src: &str, with: &str| {
+            let at = src.find('(').unwrap()..src.rfind(')').unwrap() + 1;
+            let edits = [Edit {
+                range: at,
+                with: with.into(),
+            }];
+            let (out, inserted) = apply(src, &edits);
+            let cx = Context::new(|_| None);
+            let path = Path::new("A.groovy");
+            let auto = |_: &Violation| false;
+            let rules = ["UnnecessaryTernaryExpression"];
+            check(
+                path,
+                src,
+                &out,
+                &edits,
+                &inserted,
+                &rules,
+                &[],
+                None,
+                &cx,
+                &auto,
+            )
+        };
+        let why = "a line would no longer belong to the one before it";
+        for next in ["- b", "&& b", "[0]", "** b"] {
+            let src = format!("def f(a, b) {{\n  def x = (a\n    {next})\n  g(x)\n}}\n");
+            // from the `(` of the parameters on
+            let bare = format!("(a, b) {{\n  def x = a\n    {next}\n  g(x)");
+            let kept = format!("(a, b) {{\n  def x = (a\n    {next})\n  g(x)");
+            assert_eq!(checked(&src, &bare), Err(why), "{next}");
+            // a later check may still refuse it
+            assert_ne!(checked(&src, &kept), Err(why), "{next}");
+        }
+    }
+
+    #[test]
     fn fixes_of_two_rules_that_only_pass_apart_are_made_in_turn() {
         // without `return`, what a rewritten condition is in is all new
         let one = "  def f(x) { return x == null ? false : true }\n";

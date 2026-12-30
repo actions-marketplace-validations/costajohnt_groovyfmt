@@ -332,8 +332,8 @@ pub(crate) fn loose_lines(
             return false;
         }
         if loose && starts_line() {
-            let operand = src[..last]
-                .ends_with(|c: char| c.is_alphanumeric() || "_$)]}'\"/".contains(c));
+            let operand =
+                src[..last].ends_with(|c: char| c.is_alphanumeric() || "_$)]}'\"/".contains(c));
             match t {
                 "+" | "-" | "++" | "--" | "(" | "[" => {
                     statements += usize::from(operand && in_range(n.start_byte()));
@@ -569,4 +569,82 @@ pub(super) fn parent_past_parens(n: Node) -> Option<Node> {
 
 pub(super) fn operator<'a>(n: Node<'a>) -> &'a str {
     n.child_by_field_name("operator").map_or("", |o| o.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    fn loose(src: &str) -> (usize, usize) {
+        let tree = crate::parse(src);
+        super::loose_lines(src, tree.root_node(), &[0..src.len()])
+    }
+
+    #[test]
+    fn lines_that_need_brackets_to_go_on() {
+        // Groovy 2.4 doesn't compile these
+        for op in [
+            "*",
+            "/",
+            "%",
+            "&&",
+            "||",
+            "==",
+            "!=",
+            "<",
+            ">=",
+            "<=>",
+            "=~",
+            "==~",
+            "&",
+            "|",
+            "^",
+            "<<",
+            ">>",
+            "..",
+            "in",
+            "instanceof",
+            "as",
+            "=",
+            "+=",
+        ] {
+            assert_eq!(
+                loose(&format!("x()\ndef f() {{ a\n {op} B }}\n")),
+                (1, 0),
+                "{op}"
+            );
+        }
+        // every Groovy ends the statement before these
+        for next in ["- b", "+ b", "(b)", "[b]", "++b"] {
+            assert_eq!(loose(&format!("def x = a\n {next}\n")), (0, 1), "{next}");
+        }
+        for fine in [
+            "def x = (a\n && b\n - c)\n",
+            "f(a\n && b, [c\n - d])\n",
+            "x = [a\n + b, c: d\n * e]\n",
+            "x = a[b\n - c]\n",
+            "x = a &&\n (b) +\n [c]\n",
+            "x = a\n .b()\n ?.c\n ?: d\n",
+            "x = a\n ? b\n : c\n",
+            "/*\n * a\n * b\n */\nx = '''a\n- b\n+ c'''\n",
+            "x = \"\"\"${a}\n- b\n&& c\"\"\"\n",
+        ] {
+            assert_eq!(loose(fine), (0, 0), "{fine}");
+        }
+        // a block in brackets is on its own again
+        assert_eq!(loose("f(a, { b\n && c })\n"), (1, 0));
+        assert_eq!(loose("x = \"${a\n && b}\"\n"), (1, 0));
+        assert_eq!(loose("x = (a // b\n && c)\n"), (0, 0));
+        assert_eq!(loose("x = a // b\n && c\n"), (1, 0));
+    }
+
+    #[test]
+    fn many_lines_scale_linearly() {
+        for one in ["x = (a\n && b)\n", "f(", "x = a\n [0]\n"] {
+            let run = |n: usize| {
+                let src = one.repeat(n);
+                let tree = crate::parse(&src);
+                super::loose_lines(&src, tree.root_node(), &[0..src.len()]);
+            };
+            crate::scaling::assert_scales_up_to(one, run, 1_000, 64_000, 4, 8);
+        }
+    }
 }

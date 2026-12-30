@@ -527,11 +527,10 @@ fn operands<'t>(cx: &Cx<'t, '_>, n: Node<'t>, call: &Operation<'t>) -> String {
         && !first.contains('\n');
     let mut all = if bare { text(inner, src) } else { first }.to_string();
     for a in args.iter().rev() {
-        let t = text(*a, src);
         all += &if is_operand(*a) {
-            format!(" {op} {t}")
+            format!(" {op} {}", on_its_own(src, *a))
         } else {
-            format!(" {op} ({t})")
+            format!(" {op} ({})", text(*a, src))
         };
     }
     all
@@ -811,6 +810,9 @@ mod tests {
             &[
                 ("a.putAt(b, 1 + c)\nd()\n", "a[b] = 1 + c\nd()\n"),
                 ("a.b.putAt('c', [])\nd()\n", "a.b['c'] = []\nd()\n"),
+                // without parentheses the second line would be a statement of its own
+                ("a.putAt(b, c\n  - 1)\nd()\n", "a[b] = (c\n  - 1)\nd()\n"),
+                ("a.putAt(b, c -\n  1)\nd()\n", "a[b] = c -\n  1\nd()\n"),
             ],
         );
         reports_only(

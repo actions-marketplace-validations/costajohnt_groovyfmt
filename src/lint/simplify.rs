@@ -925,6 +925,15 @@ mod tests {
                     "def f() {\n  if (a && b) { return 1 }\n  else { return 2 }\n}\n",
                     "def f() {\n  return a && b ? 1 : 2\n}\n",
                 ),
+                // without parentheses this would return `a`
+                (
+                    "def f() {\n  if (a\n      - b) { return 1 }\n  return 2\n}\n",
+                    "def f() {\n  return (a\n      - b) ? 1 : 2\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a\n      .b()) { return 1 }\n  return 2\n}\n",
+                    "def f() {\n  return a\n      .b() ? 1 : 2\n}\n",
+                ),
                 (
                     "def f() {\n  if (a) return 'b'\n  return null\n}\n",
                     "def f() {\n  return a ? 'b' : null\n}\n",
