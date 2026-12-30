@@ -575,7 +575,7 @@ pub(super) fn operator<'a>(n: Node<'a>) -> &'a str {
 mod tests {
     fn loose(src: &str) -> (usize, usize) {
         let tree = crate::parse(src);
-        super::loose_lines(src, tree.root_node(), &[0..src.len()])
+        super::loose_lines(src, tree.root_node(), &[tree.root_node().byte_range()])
     }
 
     #[test]
@@ -642,7 +642,8 @@ mod tests {
             let run = |n: usize| {
                 let src = one.repeat(n);
                 let tree = crate::parse(&src);
-                super::loose_lines(&src, tree.root_node(), &[0..src.len()]);
+                let root = tree.root_node();
+                super::loose_lines(&src, root, &[root.byte_range()]);
             };
             crate::scaling::assert_scales_up_to(one, run, 1_000, 64_000, 4, 8);
         }
