@@ -2,14 +2,15 @@
 //!
 //! A `.nf` file that doesn't parse as Groovy is parsed again with these types blanked out by as
 //! many spaces, so each node is where it is in the file. The rules still read the file's own
-//! text. A file that parses as Groovy is never touched, and neither is one of another name.
+//! text. A file that parses as Groovy is never touched, but for one (`ternary`), and neither is
+//! one of another name.
 
 use crate::kind;
 use crate::lint::Violation;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
-use tree_sitter::Tree;
+use tree_sitter::{Node, Tree};
 
 /// Whether the file at `path` is a Nextflow script by its name.
 pub fn is_script(path: &Path) -> bool {
@@ -30,8 +31,18 @@ struct Type {
 
 /// The tree of `src`, the text of the file at `path`, and the types it was read without.
 pub fn parse(path: &Path, src: &str) -> (Tree, Types) {
+    if is_script(path) {
+        parse_script(src)
+    } else {
+        (crate::parse(src), Types::default())
+    }
+}
+
+/// `parse`, for the text of a `.nf` file.
+pub fn parse_script(src: &str) -> (Tree, Types) {
     let tree = crate::parse(src);
-    if !is_script(path) || !tree.root_node().has_error() || crate::gave_up(src, &tree) {
+    let groovy = !tree.root_node().has_error();
+    if groovy && !ternary(&tree, src) || crate::gave_up(src, &tree) {
         return (tree, Types::default());
     }
     let types = Types(types(src));
@@ -39,12 +50,57 @@ pub fn parse(path: &Path, src: &str) -> (Tree, Types) {
         return (tree, types);
     }
     let typed = crate::parse(&types.blanked(src));
+    if groovy && typed.root_node().has_error() {
+        return (tree, Types::default());
+    }
     // Text of a string or a comment taken for a type would be read, and then reported on, as
     // something it isn't.
     if !typed.root_node().has_error() && !types.between_tokens(&typed) {
         return (tree, Types::default());
     }
     (typed, types)
+}
+
+/// The labels that start a section of a process.
+const SECTIONS: &[&str] = &[
+    "exec", "input", "output", "script", "shell", "stage", "stub", "topic", "when",
+];
+
+/// Whether a type and the label below it are read as a ternary: `index: Path?`, then `script:`
+/// and an expression.
+fn ternary(tree: &Tree, src: &str) -> bool {
+    let mut found = false;
+    crate::preorder(tree.root_node(), |n| {
+        if n.kind() == "ternary_expression"
+            && let Some(c) = n.child_by_field_name("condition")
+            && let Some(l) = n.child_by_field_name("consequence")
+        {
+            found |= c.end_position().row < l.start_position().row
+                && SECTIONS.contains(&crate::text(l, src));
+        }
+        !found
+    });
+    found
+}
+
+/// The statements and comments of `block`, in order, and each one below a label after the
+/// statement with the label, which holds it.
+pub fn statements<'t>(block: Node<'t>) -> Vec<Node<'t>> {
+    let mut out = Vec::new();
+    let mut c = block.walk();
+    for n in block.named_children(&mut c) {
+        out.push(n);
+        let mut n = n;
+        while n.kind() == "labeled_statement" {
+            let mut c = n.walk();
+            out.extend(n.named_children(&mut c).skip(1)); // the label
+            match n.child_by_field_name("statement") {
+                Some(s) => n = s,
+                None => break,
+            }
+        }
+    }
+    out
 }
 
 impl Types {
@@ -108,6 +164,60 @@ impl Types {
             });
         }
     }
+}
+
+/// The rows, from 0, of each `script:`, `shell:` and `stub:` section, from the one with the
+/// label to the one before the next section or the `}`, which formatting leaves as they are: the
+/// text of a script is laid out along with the code around it.
+pub fn sections(tree: &Tree, src: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    crate::preorder(tree.root_node(), |n| {
+        if n.kind() != "closure" {
+            return true;
+        }
+        let mut from = None;
+        let mut end = |from: &mut Option<usize>, row: usize| {
+            out.extend(from.take().map(|from| from..row.max(from + 1)));
+        };
+        for k in statements(n) {
+            let label = k.child_by_field_name("label");
+            let label = label.filter(|_| k.kind() == "labeled_statement");
+            let label = label.map(|l| crate::text(l, src));
+            if let Some(label) = label.filter(|l| SECTIONS.contains(l)) {
+                let row = k.start_position().row;
+                end(&mut from, row);
+                from = matches!(label, "script" | "shell" | "stub").then_some(row);
+            }
+        }
+        end(&mut from, n.end_position().row);
+        true
+    });
+    // those of closures on one line, or in a section
+    out.sort_unstable_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    let mut end = 0;
+    out.retain(|r| {
+        let apart = r.start >= end;
+        end = end.max(r.end);
+        apart
+    });
+    out
+}
+
+/// Whether formatting `src` as `out` kept what the trees don't show: each `sections` to the last
+/// byte, but for the indent of its label, and with types (`typed`) every line but for its indent
+/// and the whitespace at its end.
+pub fn kept((src, tree): (&str, &Tree), (out, out_tree): (&str, &Tree), typed: bool) -> bool {
+    let of = |text, tree| {
+        let lines: Vec<&str> = str::split_inclusive(text, '\n').collect();
+        let mut kept = Vec::new();
+        for r in sections(tree, text) {
+            kept.push(lines[r.start].trim_start());
+            kept.extend(&lines[r.start + 1..r.end]);
+        }
+        kept
+    };
+    let lines = |s| str::lines(s).map(str::trim).filter(|l| !l.is_empty());
+    of(src, tree) == of(out, out_tree) && (!typed || lines(src).eq(lines(out)))
 }
 
 /// What a bracket holds, or a string whose `${` is open.

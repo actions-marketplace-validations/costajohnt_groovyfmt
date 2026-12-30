@@ -14,6 +14,7 @@
 
 ### Changed
 
+- `.nf` files are formatted where npm-groovy-lint's configuration is in use, as that tool does, and where one is named on the command line. **`groovyfmt` and `--check` can so change or flag files they left out before.** `script:`, `shell:` and `stub:` sections stay as they are, and so does the deeper indentation below a label. See [Nextflow](docs/usage.md#nextflow).
 - `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
 - A `.groovylintrc.json` in use turns on `normalize_spacing` where SpaceAfterComma, SpaceAroundOperator, SpaceAfterOpeningBrace, SpaceBeforeClosingBrace and SpaceBeforeOpeningBrace are on. `--import-codenarc` writes the setting instead of a comment. With fewer of them it stays a comment.
 - The options of SpaceAroundMapEntryColon become `map_entry_colon`. Turned on without options, the rule asks for `key:value`, and formatting now does that.
