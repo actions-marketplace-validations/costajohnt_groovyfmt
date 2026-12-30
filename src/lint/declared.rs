@@ -292,7 +292,15 @@ impl<'t> Fixes<'t> {
     /// `then:`, or in a closure, which can be that of `with` or `waitFor`.
     fn may_be_condition(&self, src: &str, nodes: &[Node], d: Node, in_method: bool) -> bool {
         // the file need not name either: the class can extend one of the project's
-        let words = ["Spec", "spock", "geb", "then:", "expect:", "waitFor", "static at"];
+        let words = [
+            "Spec",
+            "spock",
+            "geb",
+            "then:",
+            "expect:",
+            "waitFor",
+            "static at",
+        ];
         let known = || has_one(src, &words);
         if !*self.has_conditions.get_or_init(known) {
             return false;

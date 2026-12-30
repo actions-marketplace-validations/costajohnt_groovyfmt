@@ -814,7 +814,15 @@ mod tests {
         let of = |arg: &str| format!("def f(x) {{\n    g({arg})\n}}\n");
         let rule = "UnnecessarySelfAssignment";
         fixes(rule, &[(&of("1, x = x"), &of("1, x"))]);
-        reports_only(rule, &[&of("y = y"), &of("a.x = a.x"), &of("[x = x]"), &of("x = /* why */ x")]);
+        reports_only(
+            rule,
+            &[
+                &of("y = y"),
+                &of("a.x = a.x"),
+                &of("[x = x]"),
+                &of("x = /* why */ x"),
+            ],
+        );
     }
 
     #[test]
