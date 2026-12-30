@@ -1053,6 +1053,23 @@ mod tests {
         // ended walks, closures run later, and nested walks reporting themselves
         let src = "for (x in xs) { if (x) { xs.remove(x); changed = true; break } }\nfor (x in xs) { xs.remove(x); log.info(x); return x }\nxs.each { x -> def later = { xs.clear() } }\nfor (x in xs) { def r = { xs.remove(x) } }\nxs.each { x -> button.onClick { xs.remove(x) } }\nxs.each { if (it) { xs.remove(it); return } }\nfor (x in xs) { for (y in ys) { if (y) { xs.remove(x); break } } }\nfor (x in xs) { xs.each { y -> xs.remove(y) } }\nfor (x in xs) { ys.collect { xs.add(it) } }\nxs.each { if (it) { xs.remove(it); throw new E() } }\n";
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![6, 7, 8, 9]);
+        // the entry of a Map is no key, but what the loop is at may be an element too
+        for (src, step) in [
+            ("m.each { m.remove(it) }\n", Some("it")),
+            ("m.each({ m.remove(it) })\n", Some("it")),
+            ("m.each { e -> m.remove(e) }\n", Some("e")),
+            ("for (e in m) { m.remove(e) }\n", Some("e")),
+            ("for (Object e : m) { m.remove(e) }\n", Some("e")),
+            ("m.each { m.remove(it.key) }\n", None),
+            ("m.each { k, v -> m.remove(k) }\n", None),
+            ("m.each { e -> m.remove(it) }\n", None),
+            ("m.each { m.add(it) }\n", None),
+        ] {
+            let found = msgs(src, "ModifiedWhileIterating");
+            assert_eq!(found.len(), 1, "{src}");
+            let map = step.map(|x| format!("(if `m` is a Map, `{x}` is an entry and not a key, and nothing is removed); "));
+            assert!(map.map_or(!found[0].contains("Map"), |m| found[0].contains(&m)), "{src}{found:?}");
+        }
     }
 
     #[test]
@@ -1276,7 +1293,7 @@ mod tests {
         assert_eq!(rules(src, "UnnecessaryModOne"), vec![1, 2, 3]);
         assert_eq!(
             msgs("x = exp % 1\n", "UnnecessaryModOne")[0],
-            "exp % 1 is guaranteed to be zero. Did you mean (exp & 1) or (exp % 2)"
+            "exp % 1 is zero for every whole number. Did you mean (exp & 1) or (exp % 2)"
         );
     }
 
