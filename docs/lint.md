@@ -802,7 +802,7 @@ Where these differ from CodeNarc on purpose:
 | ClosureInGString | off | a closure in a string, `"${-> x}"`, in a [Jenkins pipeline](#jenkinsfiles) or a shared library's step or class, or in the files that the option `applyToFileNames` names |
 | Instanceof | off | `instanceof` with a type not named `...Exception` (option `ignoreTypeNames`); not in test files |
 | JUnitPublicNonTestMethod | off | a public method of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` that is no test, `setUp()` or `tearDown()`, isn't static, and has none of the annotations in the option `ignoreMethodsWithAnnotations`; not in a Spock spec |
-| JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test` |
+| JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test`, nor a feature of a Spock spec with a condition in a `then:` or `expect:` block |
 | Println | off | a call of `println`, `print` or `printf`, unless the file has a method or variable of the name |
 | StatelessClass | off | a field that isn't `final`, in the classes or files that an `applyTo...` option names; without one the rule does nothing. Not in an `@Immutable` class, nor a field marked `@Inject` or `@Value` |
 | SystemErrPrint | off | a call of `System.err.print`, `println` or `printf` |
@@ -813,7 +813,7 @@ Where these differ from CodeNarc on purpose:
 - ClosureInGString looks at every pipeline that groovyfmt knows as one, not only at a file named `Jenkinsfile`.
 - CloseWithoutCloseable leaves a class or interface alone that extends or implements anything, which may be Closeable by way of another file.
 - JUnitTestMethodWithoutAssert follows calls to other methods of the file.
-- JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
+- JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. A spec, for this rule, JUnitTestMethodWithoutAssert and JUnitPublicProperty, extends a class named `...Spec` or `...Specification`, or any class not named `...TestCase` if one of its methods has a `then:` or `expect:` block and none is marked `@Test`. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
 - Println leaves a file alone that has a `println` or `print` method anywhere in it.
 
 ### Style

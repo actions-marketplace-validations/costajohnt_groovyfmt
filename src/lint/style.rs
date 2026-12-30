@@ -5,7 +5,7 @@
 use super::ast::{annotations, has_modifier, is_comment, is_path, operator, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
-    Cx, On, arguments, block_statements, is_static, is_type, members, name_of, named_types,
+    Cx, On, arguments, block_statements, is_static, is_type, members, name_of,
     type_name,
 };
 use super::{Rule, Violation, at, quoted};
@@ -766,12 +766,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
         || cx
             .options
             .is_set("JUnitPublicProperty", "applyToClassNames");
-    let is_spec = || {
-        named_types(src, n, "superclass")
-            .iter()
-            .any(|p| p.ends_with("Spec") || p.ends_with("Specification"))
-    };
-    let is_test = is_test && !is_spec();
+    let is_test = is_test && !super::spock::is_spec(src, n, &all);
     let entity = cx
         .options
         .bool("PrivateFieldCouldBeFinal", "ignoreJpaEntities")
@@ -1183,6 +1178,8 @@ mod tests {
         assert_eq!(found(rule, &class("ASpec")), [2, 3, 3]);
         assert!(found(rule, &class("A")).is_empty());
         assert!(found(rule, &class("ASpec extends Specification")).is_empty());
+        let feature = "class ATest extends ABase {\n  def a\n  def b() { expect: a }\n}\n";
+        assert!(found(rule, feature).is_empty());
         let to = "{ ignorePropertyNames = 'a,B' }";
         assert_eq!(with("A.groovy", &class("ATest"), rule, to), [3]);
     }

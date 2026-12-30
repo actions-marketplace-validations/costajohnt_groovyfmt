@@ -4,9 +4,9 @@
 use super::ast::{annotations, has_modifier, params};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, arguments, called, members, name_of, named_types, type_name};
-use super::{Rule, Violation, at, quoted};
+use super::{Rule, Violation, at, quoted, spock};
 use crate::text;
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -250,6 +250,7 @@ fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             .copied()
             .filter(|m| m.kind() == "method_declaration" && is_public(cx, *m))
     };
+    let spec = LazyCell::new(|| spock::is_spec(cx.src, n, &all));
     if is_test
         || cx
             .options
@@ -259,7 +260,10 @@ fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             let Some(body) = m.child_by_field_name("body") else {
                 continue;
             };
-            if !asserts_in(cx, body) && !expects(cx, m) {
+            if !asserts_in(cx, body)
+                && !expects(cx, m)
+                && !(*spec && spock::has_condition(cx.src, body))
+            {
                 v.push(at(
                     m.child_by_field_name("name").unwrap_or(m),
                     "JUnitTestMethodWithoutAssert",
@@ -268,16 +272,11 @@ fn class(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
             }
         }
     }
-    let spec = || {
-        named_types(cx.src, n, "superclass")
-            .iter()
-            .any(|p| p.ends_with("Spec") || p.ends_with("Specification"))
-    };
     if (is_test
         || cx
             .options
             .is_set("JUnitPublicNonTestMethod", "applyToClassNames"))
-        && !spec()
+        && !*spec
     {
         for m in methods().filter(|m| !has_modifier(*m, "static") && !is_test_method(cx, *m)) {
             let name = name_of(cx.src, m);
@@ -642,6 +641,28 @@ mod tests {
             silent(rule, &[&class(body)]);
         }
         silent(rule, &["class A { void testA() { b() } }\n"]);
+        // the conditions of a Spock feature, whatever its base is called
+        let spec = |body: &str| format!("class ATest extends ABase {{\n  void testA() {{\n{body}\n  }}\n}}\n");
+        for body in [
+            "expect:\na == 1",
+            "expect: 'b'\na == 1",
+            "when:\na()\nthen:\nthrown(E)",
+            "when: a()\nthen: 'b'\nand: 'c'\nd",
+        ] {
+            silent(rule, &[&spec(body)]);
+        }
+        for body in [
+            "a()",
+            "given:\na()\nand:\nb()",
+            "when: a()\nthen: 'b'",
+            "when: a()\nthen: 'b'\ncleanup:\nc()",
+            "b: a()",
+        ] {
+            assert_eq!(lines(&spec(body), rule), [2], "{body}");
+        }
+        // labels are comments in a JUnit class
+        let junit = "class ATest extends ATestCase {\n  void testA() { expect: a() }\n}\nclass BTest extends B {\n  @Test void a() { then: a() }\n}\nclass CTest {\n  void testA() { expect: a() }\n}\n";
+        assert_eq!(lines(junit, rule), [2, 5, 8]);
         let src = "class ATest {\n  void testA() { check() }\n  void testB() { assert a }\n}\n";
         assert_eq!(
             with(
@@ -752,8 +773,11 @@ mod tests {
                 "class A { def a() { } }\n",
                 "class ASpec extends Specification { def 'a b'() { } }\n",
                 "class ASpec extends BaseSpec { def 'a b'() { } }\n",
+                "class ATest extends ABase { def 'a b'() { expect: a }\ndef setup() { } }\n",
             ],
         );
+        let src = "class ATest extends ABase {\n  def a() { given: b }\n  def c() { d: e }\n}\nclass BTest extends ATestCase {\n  def a() { expect: b }\n}\nclass CTest extends C {\n  def a() { expect: b }\n  @Test void b() { }\n}\n";
+        assert_eq!(lines(src, rule), [2, 3, 6, 9]);
         let src = "class ATest {\n  @Fixture def a() { }\n  @Test def b() { }\n}\n";
         assert_eq!(lines(src, rule), [2]);
         assert_eq!(
