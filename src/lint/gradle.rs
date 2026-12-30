@@ -14,7 +14,7 @@
 //! https://docs.gradle.org/current/userguide/upgrading_major_version_9.html (plugin
 //! conventions removed in 9.0, "Removal of conventions").
 
-use super::ast::{Call, Lazy, Source, call, statements};
+use super::ast::{Call, Lazy, Source, call, first_named, only_named, statements};
 use super::{Edit, Rule, Violation, at, constant_value, has_interpolation, own_lines, quoted};
 use crate::text;
 use std::collections::HashSet;
@@ -483,8 +483,7 @@ fn renames_missing_file(src: &Source, n: Node, script: &Path) -> bool {
         .filter(|p| p.kind() == "closure")
         .nth(1)
         .and_then(|from| src.parent(from)?.child_by_field_name("arguments"))
-        .filter(|args| args.named_child_count() == 1)
-        .and_then(|args| args.named_child(0))
+        .and_then(only_named)
         .filter(|a| a.kind() == "string_literal")
         .map(|a| text(a, src).trim_matches(['\'', '"']));
     file.is_some_and(|f| !f.contains(['$', '*', '?', '\\']) && !script.with_file_name(f).exists())
@@ -929,7 +928,7 @@ fn has_property<'a>(src: &'a Source<'a>, n: Node<'a>) -> Option<&'a str> {
     if !matches!(text(f, src), "hasProperty" | "project.hasProperty") {
         return None;
     }
-    let arg = n.child_by_field_name("arguments")?.named_child(0)?;
+    let arg = first_named(n.child_by_field_name("arguments")?)?;
     let t = text(arg, src);
     (arg.kind() == "string_literal" && !t.contains('$')).then(|| t.trim_matches(['\'', '"']))
 }
@@ -1049,9 +1048,7 @@ fn declares(src: &Source, n: Node, declared: &mut HashSet<String>) {
                 .iter()
                 .any(|d| t.strip_suffix(d).is_some_and(|r| r.ends_with('.')))
         })
-        && let Some(a) = n
-            .child_by_field_name("arguments")
-            .and_then(|a| a.named_child(0))
+        && let Some(a) = n.child_by_field_name("arguments").and_then(first_named)
         && let Some(name) = constant_value(a, src)
     {
         declared.insert(name);
@@ -1502,10 +1499,10 @@ fn project_exec<'a>(src: &'a Source<'a>, n: Node<'a>) -> Option<(Node<'a>, &'a s
                 }
                 _ => return None,
             };
-            let only_closure_arg = n.child_by_field_name("arguments").is_some_and(|a| {
-                a.named_child_count() == 1
-                    && a.named_child(0).is_some_and(|x| x.kind() == "closure")
-            });
+            let only_closure_arg = n
+                .child_by_field_name("arguments")
+                .and_then(only_named)
+                .is_some_and(|x| x.kind() == "closure");
             (
                 name,
                 n.child_by_field_name("closure").is_some() || only_closure_arg,
@@ -1668,7 +1665,7 @@ fn task_body<'a>(
                         .is_some_and(|o| matches!(text(o, src), "tasks" | "project.tasks")))
                     && tasks.contains(&last(text(f, src)))
                     && n.child_by_field_name("arguments")
-                        .is_none_or(|a| a.named_child_count() == 0)
+                        .is_none_or(|a| first_named(a).is_none())
                     && in_scope());
             ok.then_some(body)
         }
@@ -1728,16 +1725,13 @@ fn jcenter(src: &Source, n: Node, v: &mut Vec<Violation>) {
 
 /// `task hello << { ... }`, a command whose argument is the `<<`. With a comment after the
 /// name the grammar reads two statements, `task` and `hello/*x*/ << { ... }`, so this also
-/// looks at the statement after a bare `task` on the same line.
+/// looks at the second half of that command.
 fn left_shift(src: &Source, n: Node, v: &mut Vec<Violation>) {
     let e = if n.kind() == "command_chain" {
         n.child_by_field_name("argument")
     } else {
-        src.after(n)
-            .filter(|next| {
-                next.kind() == "expression_statement"
-                    && next.start_position().row == n.end_position().row
-            })
+        src.argument(n)
+            .filter(|next| next.kind() == "expression_statement")
             .and_then(|next| next.named_child(0))
     };
     let Some(e) = e else { return };
@@ -2111,7 +2105,7 @@ fn own_method(src: &Source, name: &str) -> bool {
             .filter(|m| {
                 m.kind() == "method_declaration"
                     && m.child_by_field_name("parameters")
-                        .is_some_and(|p| p.named_child_count() > 0)
+                        .is_some_and(|p| first_named(p).is_some())
             })
             .filter_map(|m| m.child_by_field_name("name"))
             .map(|n| (text(n, src).trim_matches(['\'', '"']).to_string(), n))

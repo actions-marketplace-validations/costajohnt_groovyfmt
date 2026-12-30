@@ -750,7 +750,7 @@ fn opening<'t>(body: Node<'t>) -> Node<'t> {
     let mut c = body.walk();
     c.goto_first_child();
     let brace = c.node();
-    c.goto_next_sibling();
+    while c.goto_next_sibling() && kind::is(c.node(), kind::COMMENT) {}
     if c.node().kind() == "closure_parameters" {
         c.node()
     } else {

@@ -1,6 +1,6 @@
 //! Rules on arithmetic, random numbers and number classes.
 
-use super::super::ast::{is_comment, unparen};
+use super::super::ast::{first_named, is_comment, unparen};
 use super::super::{Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
@@ -160,7 +160,7 @@ pub(super) fn random_returned(src: &str, m: Node, v: &mut Vec<Violation>) {
     crate::preorder(body, |n| match n.kind() {
         "closure" | "lambda_expression" | "class_body" => false,
         "return_statement" => {
-            let mut stack: Vec<Node> = n.named_child(0).into_iter().collect();
+            let mut stack: Vec<Node> = first_named(n).into_iter().collect();
             while let Some(e) = stack.pop() {
                 let e = unparen(e);
                 match e.kind() {

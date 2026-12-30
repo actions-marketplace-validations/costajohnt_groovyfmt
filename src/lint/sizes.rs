@@ -3,7 +3,7 @@
 //!
 //! CyclomaticComplexity and AbcMetric count what GMetrics does, which CodeNarc asks.
 
-use super::ast::{annotations, has_modifier, operator, params, unparen};
+use super::ast::{annotations, first_named, has_modifier, named, operator, params, unparen};
 use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
 use super::pattern::spend_for;
 use super::themes::{On, is_type, name_of};
@@ -918,20 +918,20 @@ fn count(src: &str, n: Node) -> Count {
             c.ways = 1;
         }
         "for_statement" | "for_in_statement" => c.ways = 1,
-        "assert_statement" => c.conditions = single(n.named_child(0)),
+        "assert_statement" => c.conditions = single(first_named(n)),
         "switch_case" | "switch_arrow_case" => {
             let mut k = n.walk();
             c.ways = n.children_by_field_name("value", &mut k).count();
             c.conditions = c.ways;
         }
-        "switch_default" => c.conditions = usize::from(n.named_child_count() > 0),
+        "switch_default" => c.conditions = usize::from(first_named(n).is_some()),
         "try_statement" => c.conditions = 1,
         // one for each type
         "catch_clause" => {
             let of = field("parameter").and_then(|p| p.child_by_field_name("type"));
             c.ways = of
                 .filter(|t| t.kind() == "multi_type")
-                .map_or(1, |t| t.named_child_count());
+                .map_or(1, |t| named(t).len());
             c.conditions = c.ways;
         }
         _ => {}

@@ -4,7 +4,7 @@
 //! Types are judged by name, as CodeNarc does before it resolves them. Where a rule differs
 //! otherwise the function's comment says so.
 
-use super::ast::{is_path, operator, unparen, variables};
+use super::ast::{is_path, named, operator, unparen, variables};
 use super::themes::{ASSIGNMENTS, Cx, arguments, block_statements, type_name};
 use super::{
     Edit, Rule, Violation, at, has_interpolation, import_has, import_name, is_literal, quoted,
@@ -425,9 +425,9 @@ fn has_effects(array: Node) -> bool {
     crate::preorder(array, |x| {
         found |= match x.kind() {
             "dimension_expression" => {
-                let mut c = x.walk();
                 // up to six digits, which any heap has room for
-                !x.named_children(&mut c)
+                !named(x)
+                    .iter()
                     .all(|d| d.kind() == "number_literal" && d.byte_range().len() < 7)
             }
             "method_invocation" | "command_chain" | "object_creation_expression" => true,

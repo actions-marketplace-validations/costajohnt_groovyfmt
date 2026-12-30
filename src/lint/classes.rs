@@ -639,7 +639,7 @@ fn caught<'t>(cx: &Cx<'t, '_>, s: &mut State<'t>, n: Node<'t>) {
 
 /// The variable that a `throw` throws, or `NEW_DEATH`.
 fn thrown<'t>(cx: &Cx<'t, '_>, n: Node<'t>) -> Option<&'t str> {
-    let mut x = unparen(super::ast::in_parens(n)?);
+    let mut x = unparen(super::ast::first_named(n)?);
     while matches!(x.kind(), "cast_expression" | "parenthesized_type_cast") {
         x = unparen(x.child_by_field_name("value")?);
     }
@@ -1045,7 +1045,7 @@ fn holds_collection(cx: &Cx, t: Node) -> bool {
     ];
     let first = t
         .child_by_field_name("arguments")
-        .and_then(super::ast::in_parens);
+        .and_then(super::ast::first_named);
     first.is_some_and(|t| {
         let t = text(t.child_by_field_name("base").unwrap_or(t), cx.src);
         COLLECTIONS.contains(&t.strip_prefix("java.util.").unwrap_or(t))
@@ -1078,7 +1078,7 @@ fn does_nothing(cx: &Cx, m: Node) -> bool {
             };
             !void
                 && matches!(s.kind(), "expression_statement" | "return_statement")
-                && null(super::ast::in_parens(s))
+                && null(super::ast::first_named(s))
                 && statements.next().is_none()
         }
     }

@@ -4,7 +4,7 @@
 //! the file imports from another package under a JDK name (`x.Calendar`) isn't the JDK's.
 //! Where a rule differs otherwise the function's comment says so.
 
-use super::ast::{annotations, has_modifier, operator, params, unparen};
+use super::ast::{annotations, first_named, has_modifier, operator, params, unparen};
 use super::style::{lambda_parameters, parameter_name};
 use super::themes::{
     Cx, Field, OBJECT_FIELDS, arguments, block_statements, called, is_function, is_static, is_type,
@@ -724,7 +724,7 @@ pub(super) fn guarded_property(cx: &Cx, name: &str, m: Node) -> bool {
 fn accessed<'t>(src: &'t str, m: Node<'t>) -> Option<&'t str> {
     let s = m.child_by_field_name("body").and_then(only_statement)?;
     let e = if s.kind() == "return_statement" {
-        s.named_child(0)?
+        first_named(s)?
     } else {
         expression(s)
     };
@@ -994,9 +994,8 @@ pub(super) fn bindings<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
         }
         match kind {
             "closure" => {
-                let parameters = n
-                    .named_child(0)
-                    .filter(|p| p.kind() == "closure_parameters" && p.named_child_count() > 0);
+                let parameters = first_named(n)
+                    .filter(|p| p.kind() == "closure_parameters" && first_named(*p).is_some());
                 if parameters.is_none() {
                     names.declare("it");
                 }

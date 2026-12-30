@@ -14,7 +14,9 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::ast::{Call, Lazy, Source, call, is_comment, operator, statements, unparen, variables};
+use super::ast::{
+    Call, Lazy, Source, call, first_named, is_comment, operator, statements, unparen, variables,
+};
 use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
@@ -352,8 +354,7 @@ fn returns_itself(src: &Source) -> bool {
         .last();
     last.is_some_and(|n| {
         n.kind() == "return_statement"
-            && n.named_child(0)
-                .is_some_and(|x| text(unparen(x), src) == "this")
+            && first_named(n).is_some_and(|x| text(unparen(x), src) == "this")
     })
 }
 
