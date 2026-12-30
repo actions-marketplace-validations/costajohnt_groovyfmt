@@ -106,7 +106,9 @@ Exit status is 0 when every file parses, 1 when one doesn't, and 2 on errors. `-
 
 ### Nextflow
 
-`--lint` reads `*.nf` files only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints them. They are never formatted. Nextflow's typed syntax isn't Groovy, and groovyfmt doesn't read it yet:
+`--lint` reads `*.nf` files only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints them. They are never formatted.
+
+Nextflow's types aren't Groovy, and are read in `.nf` files only, also by the language server and by `--syntax --force`:
 
 ```text
 names: List<String> = ['a', 'b']
@@ -115,15 +117,15 @@ samples: Channel<Sample> { path 'fastq' }
 def isEven(n: Integer) -> Boolean { n % 2 == 0 }
 ```
 
-A file with it is skipped with a `ParseError`. npm-groovy-lint can't read most such files either, but it can some: of 661 `.nf` files in public repositories, 13 don't parse here, and npm-groovy-lint has a parse error for 9 of those and none for 4.
+The rules take such a name as declared with a type, and a class named in one as used. A fix never changes a type. `?` after a type written before the name (`Path? index`) or after `as` isn't read. A file with that is skipped with a `ParseError`.
 
-To leave such files out, name the directories to lint instead of the whole project:
+There is no setting that leaves out single files next to a `.groovylintrc.json`. To lint no `.nf` file, name the directories to lint instead of the whole project:
 
 ```console
 $ groovyfmt --lint lib/ src/main/groovy/
 ```
 
-There is no setting that leaves out single files next to a `.groovylintrc.json`. You can also convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`: no `.nf` file is searched for then, and the result says so when there are any.
+You can also convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`: no `.nf` file is searched for then, and the result says so when there are any.
 
 ## Changing less
 

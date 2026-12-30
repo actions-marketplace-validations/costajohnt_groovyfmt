@@ -10,6 +10,7 @@
 
 - `map_entry_colon` sets the spaces around the `:` of map entries and named arguments, with `normalize_spacing`: `"after"` (`key: value`, the default), `"before"`, `"both"` or `"none"`.
 - `.groovylintrc.yml` and `.groovylintrc.yaml` are read as `.groovylintrc.json` is, by `--config` and `--import-codenarc` too. A new dependency, saphyr-parser, reads the YAML. A `.groovylintrc.js` or `.cjs` still isn't read, as it is code, nor is a `.groovylintrc` without an ending, at which npm-groovy-lint 19 stops with an error.
+- Nextflow's types are read in `.nf` files: `index: Path?`, `names: List<String> = []`, `samples: Channel<Sample> { .. }`, typed parameters and `-> Boolean` after them. Such a file was skipped with a `ParseError`. No other file is read differently. See [Nextflow](docs/usage.md#nextflow).
 
 ### Changed
 

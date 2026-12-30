@@ -4527,13 +4527,50 @@ fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
             "{f}"
         );
     }
-    // Nextflow's typed syntax isn't Groovy
-    d.write(
-        "main.nf",
-        "process p {\n  input:\n  names: List<String> = ['a']\n}\n",
+}
+
+/// Nextflow's types, which aren't Groovy, are read in a `.nf` file, and nowhere else.
+#[test]
+fn nextflow_types_are_read_in_nextflow_files() {
+    let d = Dir::new("nf-types");
+    let src = "import a.B\nparams {\n    names: List<B> = ['a'];\n    index: Path?\n}\ndef f(n: Integer) -> Boolean {\n    def x: int = 1;\n    n > 0\n}\n";
+    d.write("main.nf", src);
+    d.write("a.groovy", src);
+    let npm = "{\"rules\": {\"UnnecessarySemicolon\": \"error\", \"UnusedVariable\": \"error\"}}";
+    d.write(".groovylintrc.json", npm);
+    let lint = |args: &[&str], stdin| {
+        let out = stdout(&run(&d.0, args, stdin));
+        let found = out.lines().filter(|l| l.contains(".nf:"));
+        let place = |l: &str| l.split(": ").take(2).collect::<Vec<_>>().join(" ");
+        found.map(place).collect::<Vec<_>>()
+    };
+    let want = [
+        "main.nf:3:27 UnnecessarySemicolon",
+        "main.nf:7:9 UnusedVariable",
+        "main.nf:7:19 UnnecessarySemicolon",
+    ];
+    assert_eq!(lint(&["--lint", "main.nf"], None), want);
+    let named = ["--lint", "--stdin", "--stdin-filepath", "main.nf"];
+    assert_eq!(lint(&named, Some(src)), want);
+    let o = run(
+        &d.0,
+        &["--lint", "--output-format", "json", "a.groovy"],
+        None,
     );
-    let o = run(&d.0, &["--lint", "--output-format", "json"], None);
     assert!(stdout(&o).contains("ParseError"), "{}", stdout(&o));
+    let o = run(&d.0, &["--syntax", "--force", "main.nf"], None);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(!run(&d.0, &["--syntax", "a.groovy"], None).status.success());
+    // an error is where it is in the file, in the file's words
+    d.write("b.nf", "a: B?\nx = [1 2]\n");
+    let o = run(&d.0, &["--syntax", "--force", "b.nf"], None);
+    assert!(stdout(&o).starts_with("b.nf:2:"), "{}", stdout(&o));
+    // the fixes leave the types as they are
+    run(&d.0, &["--lint", "--fix", "main.nf"], None);
+    assert_eq!(
+        d.read("main.nf"),
+        src.replace("'];", "']").replace("= 1;", "= 1")
+    );
 }
 
 /// `--lint` says once that it leaves the rules on layout to the formatter.

@@ -581,7 +581,7 @@ impl Server {
                         .collect()
                 }
                 (Err(why), _) => {
-                    let errors = syntax::check(&doc.text).0;
+                    let errors = syntax::check(&doc.path, &doc.text).0;
                     if errors.is_empty() {
                         // it parses: nested too deep, say
                         vec![diag(0, 0, 2, "lint", why)]
