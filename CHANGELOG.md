@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+**A project with a `.groovylintrc.json` that has the main rules on spaces on now gets these spaces fixed by `groovyfmt`.** Until now that took `normalize_spacing = true` in a `.groovyfmt.toml`. To keep the spaces, convert the file with `--import-codenarc` and leave the setting out.
+
+### Added
+
+- `map_entry_colon` sets the spaces around the `:` of map entries and named arguments, with `normalize_spacing`: `"after"` (`key: value`, the default), `"before"`, `"both"` or `"none"`.
+
 ### Changed
 
 - `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
+- A `.groovylintrc.json` in use turns on `normalize_spacing` where SpaceAfterComma, SpaceAroundOperator, SpaceAfterOpeningBrace, SpaceBeforeClosingBrace and SpaceBeforeOpeningBrace are on. `--import-codenarc` writes the setting instead of a comment. With fewer of them it stays a comment.
+- The options of SpaceAroundMapEntryColon become `map_entry_colon`. Turned on without options, the rule asks for `key:value`, and formatting now does that.
+- `normalize_spacing` puts the missing space after an operator that has one only before it, `x = a -b` or `s +'"'`. Groovy 2.4 to 5 read both the same. A statement that starts so (`println -1`) stays as written.
+- `--fix` for ExplicitArrayListInstantiation and ExplicitLinkedHashMapInstantiation also replaces the last value of a `?:` (`c ? x : new LinkedHashMap()`). A comment that names `@CompileStatic` or `@TypeChecked` no longer holds these and other fixes back.
 
 ### Fixed
 

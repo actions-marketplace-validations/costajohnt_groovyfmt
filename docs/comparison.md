@@ -148,7 +148,7 @@ Each tool's fixes ran on a copy of the projects, 4,571 files in all. Then each r
 
 A 0 here is about these files and not a promise. A review with small programs, written to break groovyfmt's fixes, found rare cases that no longer compiled afterwards. One was in a rule that is on by default: an empty last `default:;` of a `switch` lost its `;`. The cases it found are repaired in this version.
 
-`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default.
+`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default. After 0.34.0 the third column does that too: `normalize_spacing` is then on where the project's configuration has the main rules on spaces on.
 
 npm-groovy-lint leaves fewer reports than groovyfmt's third column. 436 of the reports it no longer has are in the files that no longer parse, which CodeNarc can't check. 473 of those that groovyfmt leaves are on spaces, while `normalize_spacing` is off. `npm-groovy-lint --fix` also applies its rules for layout and quotes when the configuration doesn't name them, as its source says.
 
@@ -203,7 +203,7 @@ Fixes can also bring a file reports it didn't have. These rules have more afterw
 | GStringExpressionWithinString | 181 | 182 | 181 |
 | SpaceAroundMapEntryColon | 0 | 0 | 44 |
 
-groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon.
+groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon. Versions after 0.34.0 do as the rule's options say.
 
 ### What the fixes change besides
 

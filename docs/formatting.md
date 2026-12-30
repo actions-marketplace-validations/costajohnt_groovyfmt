@@ -22,7 +22,7 @@ In-place writes go to a temporary file beside the original, which is then rename
 
 ## Spacing within lines
 
-With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces between tokens on each line. It never adds or removes a line break and never touches strings, GString interpolations or comments, except for the whitespace at the end of a comment's lines.
+With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces between tokens on each line. A project whose `.groovylintrc.json` turns on the main rules on spaces [has it without a setting](configuration.md#npm-groovy-lints-configuration). It never adds or removes a line break and never touches strings, GString interpolations or comments, except for the whitespace at the end of a comment's lines.
 
 ### The style
 
@@ -31,7 +31,7 @@ With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces b
 - no space inside `(…)` or `[…]`, and none inside `<…>` of a generic type (`Map<String, Integer>`)
 - no space between a call, constructor, annotation or method declaration and its `(` (`foo(x)`, `foo(x).bar()`, `new Foo()`, `@Ann(x)`, `def f(a)`), one after `if`, `for`, `while`, `switch`, `catch` and `synchronized`
 - one space before a `{`, inside a one-line `{ … }` and around `else`, `catch` and `finally` after a `}`
-- in map entries, named arguments, labels and `case x:`, no space before the `:`, and one after it in map entries and named arguments
+- in map entries, named arguments, labels and `case x:`, no space before the `:`, and one after it in map entries and named arguments. `map_entry_colon` sets which sides of the `:` of a map entry or named argument have a space: `"after"` (`key: value`, the default), `"before"` (`key :value`), `"both"` (`key : value`) or `"none"` (`key:value`)
 - no space after a prefix operator (`-x`, `!x`, `*args`) or before a postfix one (`i++`), around `::`, or before the `[` of an array type (`String[]`), and one after a cast (`(String) x`)
 - any other run of spaces becomes one
 
@@ -44,7 +44,7 @@ Some spacing is left as written because changing it could change what the code m
 - member access (`.`, `?.`, `*.`, `.&`)
 - ranges (`1..n`)
 - a subscript after a space (`a [1]`)
-- a binary operator with a space before it and none after (`a -b`, `println -1`)
+- an operator with a space before it and none after, in an operation that a statement starts with, where it could also be the sign of an argument (`println -1`, `a -b`): Groovy subtracts, but it may be meant as a call. Elsewhere it gets its space (`x = a -b`, `f(s +'"')`)
 - `<` and `>` comparisons chained like a generic type (`x as Kind<Path>[]`)
 - a closure parameter's default (`{ int b=2 -> }`)
 - Groovy 2.4's empty element (`foo(a,,b)`, `[a, , b]`): between its commas and after the last one
@@ -55,7 +55,7 @@ Some spacing is left as written because changing it could change what the code m
 Alignment is kept.
 
 - A run of two or more spaces, or a tab, stays when the token after it lines up with a token on a nearby line. A nearby line is the line above or below, or a line indented the same way within 20 lines. This covers an `=` column, map keys and values across nested values, Gradle dependency columns and trailing comments.
-- A single space before the `:` of a map key or named argument stays only when a nearby line has the `:` of a key of a different length in the same column, so that the shorter key was padded to line the colons up (`9 :` over `10:`). Keys of the same length (`access :` over `access :`, or over an `access:` that starts a column later) line up only by coincidence, so the space goes.
+- A single space before the `:` of a map key or named argument, where `map_entry_colon` wants none, stays only when a nearby line has the `:` of a key of a different length in the same column, so that the shorter key was padded to line the colons up (`9 :` over `10:`). Keys of the same length (`access :` over `access :`, or over an `access:` that starts a column later) line up only by coincidence, so the space goes.
 - In a map or argument list whose first entry is on the line of its `[` or `(` and whose other entries are on later lines, the keys are one group. Re-indenting moves the later lines and not the first, so when the first key's `:` no longer lines up with a later key's, no key in the group keeps padding before its `:` (`foo([projectId  : 1,` over `     description: 3])` becomes `foo([projectId: 1,` over `    description: 3])`), rather than the later keys staying lined up with each other and not with the first. When the first key's `:` still lines up, the group stays as written.
 - When something earlier on the line gets shorter or longer, a run before a trailing comment absorbs the difference, so the comment stays lined up with one on a nearby line that doesn't move. When the lines around it move the same way, the comment moves with them.
 - On a line laid out in columns (`[ 4,  4,  3]` over `[10,  9,  8]`), nothing before its last aligned column changes.

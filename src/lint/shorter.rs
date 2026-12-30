@@ -279,11 +279,16 @@ pub(super) struct Facts<'t> {
 }
 
 impl<'t> Facts<'t> {
-    pub fn is_static(&self, cx: &Cx) -> bool {
+    /// Whether the file says anywhere but in a comment that it is compiled statically.
+    pub fn is_static(&self, cx: &Cx<'t, '_>) -> bool {
         *self.is_static.get_or_init(|| {
-            ["CompileStatic", "TypeChecked"]
-                .iter()
-                .any(|w| cx.src.contains(w))
+            ["CompileStatic", "TypeChecked"].iter().any(|w| {
+                let count = |text: &str| text.matches(w).count();
+                cx.src.contains(w) && {
+                    let comments = cx.comments().iter();
+                    count(cx.src) > comments.map(|c| count(&cx.src[c.clone()])).sum()
+                }
+            })
         })
     }
 
