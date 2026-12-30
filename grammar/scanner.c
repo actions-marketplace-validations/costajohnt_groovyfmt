@@ -268,7 +268,8 @@ static bool finish_command_named_key(TSLexer *lexer, const bool *valid_symbols,
 }
 
 // Zero-width tokens before a statement that Groovy tells from its first names:
-// `_closure_declaration_start` before a declaration with no value, `Foo bar`, and
+// `_closure_declaration_start` before a declaration with no value for its first
+// name, `Foo bar` or `Foo a, b = 1`, and
 // `_command_call_start` before a command call whose first argument starts with a
 // name, `foo bar`, `foo bar(c) { }`, `a.foo b + c`. Without them each reads as two
 // statements, or as a method `bar` that returns `foo`. The type of a declaration
@@ -287,7 +288,11 @@ enum AfterName {
     NAME_ENDS,
     // The name's own arguments, closure, access or operator.
     NAME_GOES_ON,
-    // `,`, `=`, `->`, `:` or a third name.
+    // `,`
+    NAME_COMMA,
+    // `=`
+    NAME_VALUE,
+    // `->`, `:` or a third name.
     NAME_OTHER,
 };
 
@@ -299,7 +304,25 @@ static bool is_sign(TSLexer *lexer) {
     return lexer->lookahead != '=' && !(c == '-' && lexer->lookahead == '>');
 }
 
-static enum AfterName after_name(TSLexer *lexer) {
+// Reads the rest of a block comment, the `/` being read; false when it doesn't end, or not
+// within the budget.
+static bool finish_block_comment(TSLexer *lexer) {
+    unsigned budget = SKIP_BUDGET;
+    int32_t last = 0;
+    lexer->advance(lexer, false);
+    while (skip_step(lexer, &budget)) {
+        int32_t c = lexer->lookahead;
+        lexer->advance(lexer, false);
+        if (last == '*' && c == '/') {
+            return true;
+        }
+        last = c;
+    }
+    return false;
+}
+
+// With `type` the names before are a type and a name, and a block comment may follow.
+static enum AfterName after_name(TSLexer *lexer, bool type) {
     bool newline = false;
     for (;;) {
         while (lexer->lookahead == ' ' || lexer->lookahead == '\t'
@@ -311,6 +334,12 @@ static enum AfterName after_name(TSLexer *lexer) {
             break;
         }
         lexer->advance(lexer, false);
+        if (type && lexer->lookahead == '*') {
+            if (!finish_block_comment(lexer)) {
+                return newline ? NAME_ENDS : NAME_OTHER;
+            }
+            continue;
+        }
         if (lexer->lookahead != '/') {
             // A division, or a comment that may have more after it.
             return newline ? NAME_ENDS : lexer->lookahead == '*' ? NAME_OTHER : NAME_GOES_ON;
@@ -324,12 +353,12 @@ static enum AfterName after_name(TSLexer *lexer) {
         return NAME_ENDS;
     }
     if (c == ',') {
-        return NAME_OTHER;
+        return NAME_COMMA;
     }
     if (c == '=') {
         lexer->advance(lexer, false);
         if (lexer->lookahead != '=' && lexer->lookahead != '~') {
-            return NAME_OTHER;
+            return NAME_VALUE;
         }
         return newline ? NAME_ENDS : NAME_GOES_ON;
     }
@@ -341,7 +370,10 @@ static enum AfterName after_name(TSLexer *lexer) {
         return newline ? NAME_ENDS : NAME_GOES_ON;
     }
     if (newline) {
-        return NAME_ENDS;
+        // `Foo a, b` and then `.c()`, or `&& c`, is a call: no statement starts with these.
+        bool goes_on = c == '.' || c == '?' || c == '*' || c == '&' || c == '|' || c == '<'
+            || c == '>' || c == '%' || c == '^';
+        return type && goes_on ? NAME_OTHER : NAME_ENDS;
     }
     bool goes_on;
     if (c == ':' || c == '!') {
@@ -377,6 +409,89 @@ static bool is_statement_word(const char *word, unsigned len) {
         "volatile", "while",
     };
     return one_of(word, len, words, sizeof(words) / sizeof(words[0]));
+}
+
+// Skips spaces, line breaks and comments; false at a `/` that starts none.
+static bool skip_gap(TSLexer *lexer) {
+    for (;;) {
+        while (lexer->lookahead == ' ' || lexer->lookahead == '\t'
+               || lexer->lookahead == '\n' || lexer->lookahead == '\r') {
+            lexer->advance(lexer, false);
+        }
+        if (lexer->lookahead != '/') {
+            return true;
+        }
+        lexer->advance(lexer, false);
+        if (lexer->lookahead == '*') {
+            if (!finish_block_comment(lexer)) {
+                return false;
+            }
+        } else if (lexer->lookahead == '/') {
+            while (!lexer->eof(lexer) && lexer->lookahead != '\n' && lexer->lookahead != '\r') {
+                lexer->advance(lexer, false);
+            }
+        } else {
+            return false;
+        }
+    }
+}
+
+// Whether the `,` that comes next goes on a declaration, as in `Foo a, b` and
+// `Foo a, b = 1`. Not when a word of the list is no name, `Foo a, 1` and `Foo a, b.c`,
+// which make it a call, and not before a `->`, which makes the names a closure's
+// parameters. A value is read to the end of its line, and brackets in its strings count:
+// if they don't match, or the value goes on on the next line, it stays a call.
+static bool more_names(TSLexer *lexer) {
+    enum AfterName after = NAME_COMMA;
+    while (after == NAME_COMMA) {
+        lexer->advance(lexer, false);
+        if (!skip_gap(lexer) || !is_ident_start(lexer->lookahead)) {
+            return false;
+        }
+        char word[12];
+        unsigned len = read_word(lexer, word, sizeof(word));
+        if (is_statement_word(word, len)) {
+            return false;
+        }
+        after = after_name(lexer, true);
+    }
+    if (after != NAME_VALUE) {
+        return after == NAME_ENDS;
+    }
+    unsigned depth = 0;
+    unsigned budget = SKIP_BUDGET;
+    int32_t last = 0;
+    while (skip_step(lexer, &budget)) {
+        int32_t c = lexer->lookahead;
+        if (c == '\n' || c == '\r') {
+            break;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+            depth++;
+            nest(&budget);
+        } else if (c == ')' || c == ']' || c == '}') {
+            if (depth == 0) {
+                return true;
+            }
+            depth--;
+            budget += NEST_COST;
+        } else if (depth == 0 && (c == ';' || (last == '-' && c == '>'))) {
+            return c == ';';
+        }
+        if (c != ' ' && c != '\t') {
+            last = c;
+        }
+        lexer->advance(lexer, false);
+    }
+    if (budget == 0 || depth > 0 || is_operator_char(last) || last == ',' || last == '?'
+        || last == ':' || last == '.' || last == '/') {
+        return false;
+    }
+    if (!skip_gap(lexer) || lexer->lookahead != '-') {
+        return true;
+    }
+    lexer->advance(lexer, false);
+    return lexer->lookahead != '>';
 }
 
 // Called with the lexer just past the statement's first name, `word`, whose first
@@ -428,9 +543,6 @@ static bool finish_statement_start(TSLexer *lexer, const bool *valid_symbols, in
     if (is_statement_word(second, second_len)) {
         return false;
     }
-    // `Foo a, b` with no values stays a call: nothing tells it from the parameters
-    // in `{ Foo a, b -> }` before the `->`.
-    enum AfterName after = after_name(lexer);
     if (one_of(word, len, primitives, sizeof(primitives) / sizeof(primitives[0]))) {
         if (dotted) {
             return false;
@@ -438,6 +550,10 @@ static bool finish_statement_start(TSLexer *lexer, const bool *valid_symbols, in
         type = true;
     }
     type = type && !self;
+    enum AfterName after = after_name(lexer, type);
+    if (type && after == NAME_COMMA && more_names(lexer)) {
+        after = NAME_ENDS;
+    }
     if (after != NAME_ENDS && (type || after != NAME_GOES_ON)) {
         return false;
     }

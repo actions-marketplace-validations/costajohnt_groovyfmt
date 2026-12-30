@@ -420,22 +420,7 @@ fn def_in_variable(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if of_type.is_none() && !modified {
         return;
     }
-    // the grammar reads `String a, b` as a call, though Groovy does not
-    let mut c = n.walk();
-    let declared: Vec<_> = n
-        .named_children(&mut c)
-        .filter(|d| d.kind() == "variable_declarator")
-        .collect();
-    let has_value = n.child_by_field_name("value").is_some()
-        || declared
-            .iter()
-            .any(|d| d.child_by_field_name("value").is_some());
-    let one = declared.len() < 2;
-    let sure = modified
-        || of_type.is_some_and(|t| {
-            let plain = matches!(t.kind(), "type_identifier" | "qualified_type");
-            reads_as_type(cx.src, t) && (has_value || one || !plain)
-        });
+    let sure = modified || of_type.is_some_and(|t| reads_as_type(cx.src, t));
     v.push(Violation {
         fix: sure.then(|| without(cx.src, w)),
         ..at(w, "UnnecessaryDefInVariableDeclaration", DEF.into())
@@ -1204,14 +1189,14 @@ pub(super) mod tests {
         fixes(
             "UnnecessaryDefInVariableDeclaration",
             &[(
-                "def final a = 1\nfinal def b = 2\ndef String c = 'x'\ndef List<String> d = []\ndef int[] e = f()\ndef java.util.Date g = { def h = 1 }()\ndef Map<A, B> i\ndef int j = 1, k\ndef String l\ndef a.b.C m\n",
-                "final a = 1\nfinal b = 2\nString c = 'x'\nList<String> d = []\nint[] e = f()\njava.util.Date g = { def h = 1 }()\nMap<A, B> i\nint j = 1, k\nString l\na.b.C m\n",
+                "def final a = 1\nfinal def b = 2\ndef String c = 'x'\ndef List<String> d = []\ndef int[] e = f()\ndef java.util.Date g = { def h = 1 }()\ndef Map<A, B> i\ndef int j = 1, k\ndef String l\ndef a.b.C m\ndef String n, o\n",
+                "final a = 1\nfinal b = 2\nString c = 'x'\nList<String> d = []\nint[] e = f()\njava.util.Date g = { def h = 1 }()\nMap<A, B> i\nint j = 1, k\nString l\na.b.C m\nString n, o\n",
             )],
         );
-        // `foo x = 1` may be a call, and `String x, y` reads as one
+        // `foo x = 1` may be a call
         reports_only(
             "UnnecessaryDefInVariableDeclaration",
-            &["def foo x = 1\n", "def foo x\n", "def String x, y\n"],
+            &["def foo x = 1\n", "def foo x\n"],
         );
         silent(
             "UnnecessaryDefInVariableDeclaration",

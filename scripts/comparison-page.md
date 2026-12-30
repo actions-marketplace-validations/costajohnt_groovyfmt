@@ -157,7 +157,6 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 - It reads some files with Nextflow's typed syntax (`params { input: Path }`), for which groovyfmt has a syntax error: 4 of 661 public `.nf` files ([#396](https://github.com/costajohnt/groovyfmt/issues/396)).
 - It reads a source directory named `build`, which groovyfmt skips unless it is named.
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
-- It reports each name in a declaration such as `int m, n`. groovyfmt's UnusedVariable misses some when the declaration has a type ([#426](https://github.com/costajohnt/groovyfmt/issues/426)).
 - Its CodeNarc has {{rules of codenarc}} rules, some of them not in npm-groovy-lint's own list of {{their rules}}. groovyfmt has nothing for {{rules left out}} of these:
 {{no rule list}}
 

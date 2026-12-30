@@ -825,6 +825,8 @@ mod tests {
         let src = "def a, b = 1\ndef c = 1, d = 2\ndef e, f\ndef g,\n  h = 1\nclass A {\n  int i, j = 1\n  int k = 1, l, m = 2\n}\ndef (n, o) = [1, 2]\n";
         assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1, 7]);
         // names that have no declarator of their own (#426)
+        let src = "Foo a, b = 1\nint c, d\n";
+        assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1]);
         let src = "Object a = 1, b, c = 2\nint d = 1, e = 2\nObject f = 1, g\n";
         assert_eq!(lines(src, "ConfusingMultipleReturns"), vec![1]);
     }
