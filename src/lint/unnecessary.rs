@@ -5,7 +5,7 @@
 //! where the code means the same without the word. What was run on Groovy 2.4, 3, 4 and 5 to
 //! know that is in the tests.
 
-use super::ast::{annotations, is_path, operator, params, unparen};
+use super::ast::{annotations, is_path, on_its_own, operator, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, block_statements, members, name_of};
 use super::{Edit, Rule, Violation, at, has_interpolation, own_lines, quoted};
@@ -731,7 +731,7 @@ fn answered(src: &str, condition: Node, yes: bool) -> Option<String> {
     }
     let t = text(c, src);
     match yes {
-        true => Some(t.to_string()),
+        true => Some(on_its_own(src, c)),
         // `!!x` reads no better
         false => (c.kind() != "unary_expression").then(|| format!("!({t})")),
     }

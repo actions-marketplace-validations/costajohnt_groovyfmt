@@ -295,6 +295,79 @@ pub(super) fn in_parens(n: Node) -> Option<Node> {
     n.named_children(&mut c).find(|x| !is_comment(*x))
 }
 
+/// The lines in the code of `root` that start with what only parentheses or brackets around them
+/// make a part of the line before. First those with an operator of two operands: Groovy 2.4 doesn't
+/// compile them, while Groovy 3 and later read on. Then, only in the ranges `within` (sorted, none
+/// overlapping another), those with `+`, `-`, `(`, `[` and the like after an operand: every Groovy
+/// takes them for a statement of their own, and says nothing. A line may start with `.`, `?.`, `?`,
+/// `:` and `?:` anywhere. All of it was run on Groovy 2.4.21, 3.0.25, 4.0.24 and 5.1.5.
+pub(crate) fn loose_lines(
+    src: &str,
+    root: Node,
+    within: &[std::ops::Range<usize>],
+) -> (usize, usize) {
+    let (mut operators, mut statements) = (0, 0);
+    // for each bracket that is open, whether a line can go on in it: not in `{ }`
+    let mut open: Vec<bool> = Vec::new();
+    let mut last = root.start_byte();
+    let mut ranges = within.iter().peekable();
+    crate::preorder(root, |n| {
+        if is_comment(n) {
+            return false;
+        }
+        let starts_line = || src[last..n.start_byte()].contains('\n');
+        let loose = !open.last().is_some_and(|goes_on| *goes_on);
+        let mut in_range = |at: usize| {
+            while ranges.next_if(|r| r.end <= at).is_some() {}
+            ranges.peek().is_some_and(|r| r.start <= at)
+        };
+        if n.kind() == "closure" && loose && starts_line() && in_range(n.start_byte()) {
+            statements += 1;
+        }
+        if n.child_count() > 0 {
+            return true;
+        }
+        let t = text(n, src);
+        if t.trim().is_empty() {
+            return false;
+        }
+        if loose && starts_line() {
+            let operand = src[..last]
+                .ends_with(|c: char| c.is_alphanumeric() || "_$)]}'\"/".contains(c));
+            match t {
+                "+" | "-" | "++" | "--" | "(" | "[" => {
+                    statements += usize::from(operand && in_range(n.start_byte()));
+                }
+                "*" | "/" | "%" | "**" | "&&" | "||" | "<" | ">" | "<=>" | "=~" | "==~" | "&"
+                | "|" | "^" | "<<" | ">>" | ">>>" | ".." | "..<" | "<.." | "<..<" | "in"
+                | "!in" | "instanceof" | "!instanceof" | "as" => operators += 1,
+                _ => operators += usize::from(t.ends_with('=') && t.len() <= 4),
+            }
+        }
+        match t {
+            "(" | "[" | "?[" => open.push(true),
+            "{" | "${" => open.push(false),
+            ")" | "]" | "}" => {
+                open.pop();
+            }
+            _ => {}
+        }
+        last = n.end_byte();
+        false
+    });
+    (operators, statements)
+}
+
+/// The code of `n`, in parentheses where it has to be in some to go on over its lines.
+pub(super) fn on_its_own(src: &str, n: Node) -> String {
+    let t = text(n, src);
+    if t.contains('\n') && loose_lines(src, n, &[n.byte_range()]) != (0, 0) {
+        format!("({t})")
+    } else {
+        t.to_string()
+    }
+}
+
 pub(crate) fn is_comment(n: Node) -> bool {
     n.kind().contains("comment")
 }

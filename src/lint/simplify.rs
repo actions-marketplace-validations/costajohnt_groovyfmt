@@ -4,7 +4,7 @@
 //! A fix moves or repeats code, so none is offered for a long statement, or where a comment
 //! would be lost. What was run on Groovy 2.4, 3, 4 and 5 is in the tests.
 
-use super::ast::{is_path, operator, unparen};
+use super::ast::{is_path, on_its_own, operator, unparen};
 use super::options::RuleOptions;
 use super::shorter::{MOST_CODE, in_place, number_type};
 use super::themes::{Cx, arguments, block_statements, called};
@@ -576,11 +576,10 @@ fn could_be_ternary(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         fix: sure
             .then(|| {
                 moved(cx, n.start_byte()..end.end_byte(), || {
-                    let c = text(condition, cx.src);
                     let c = if bare {
-                        c.to_string()
+                        on_its_own(cx.src, condition)
                     } else {
-                        format!("({c})")
+                        format!("({})", text(condition, cx.src))
                     };
                     format!("return {c} ? {} : {}", text(a, cx.src), text(b, cx.src))
                 })

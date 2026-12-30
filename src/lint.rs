@@ -215,7 +215,7 @@ mod unit_tests;
 mod unnecessary;
 mod unused;
 
-pub(crate) use ast::Source;
+pub(crate) use ast::{Source, loose_lines};
 pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
 use general::{constant_value, has_interpolation, is_empty_block, is_literal, rebound, words};

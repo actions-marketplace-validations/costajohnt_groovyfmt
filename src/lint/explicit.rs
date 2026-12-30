@@ -4,7 +4,7 @@
 //! An operator calls the method, so a fix is only a matter of parentheses. What was run on
 //! Groovy 2.4, 3, 4 and 5 is in the tests.
 
-use super::ast::{operator, unparen};
+use super::ast::{on_its_own, operator, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::shorter::{MOST_CODE, is_whole};
 use super::simplify::moved;
@@ -618,7 +618,7 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
                 "putAt" => format!(
                     "{receiver}[{}] = {}",
                     text(args[0], src),
-                    text(args[1], src)
+                    on_its_own(src, args[1])
                 ),
                 _ => {
                     let whole = operands(cx, n, &call);

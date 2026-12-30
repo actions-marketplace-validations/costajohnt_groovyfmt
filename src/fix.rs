@@ -439,6 +439,16 @@ fn check(
     if same(shape(&before, &cut)) != same(shape(&after, &put)) {
         return Err("the parse tree would change shape");
     }
+    // without the parentheses around it, a line that starts with an operator may be a statement of
+    // its own, or not compile on Groovy 2.4. The trees above leave out what an edit changed
+    let in_brackets = |e: &Edit| src[e.range.clone()].contains(['(', '[']);
+    if edits.iter().any(in_brackets) {
+        let was = crate::lint::loose_lines(src, b, &cut);
+        let is = crate::lint::loose_lines(out, a, &put);
+        if is.0 > was.0 || is.1 > was.1 {
+            return Err("a line would no longer belong to the one before it");
+        }
+    }
     // the grammar reads `FOO` then `bar()` as two statements, as Groovy 2 does, but Groovy 3+
     // reads one method declaration (#211); the trees above can't see that
     if joined(src, b) < joined(out, a) {
