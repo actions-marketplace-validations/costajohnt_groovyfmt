@@ -1616,6 +1616,20 @@ fn explain_describes_one_rule() {
             stdout(&o)
         );
     }
+    // CodeNarc's name of a rule that has another here, and its category before a name
+    let ours = stdout(&run(&d.0, &["--explain", "SpockUnassertedCondition"], None));
+    assert!(ours.starts_with("SpockUnassertedCondition: "), "{ours}");
+    for name in [
+        "SpockMissingAssert",
+        "spockmissingassert",
+        "spock.SpockMissingAssert",
+    ] {
+        let theirs = stdout(&run(&d.0, &["--explain", name], None));
+        let note = "CodeNarc's SpockMissingAssert is SpockUnassertedCondition here.\n\n";
+        assert_eq!(theirs, format!("{note}{ours}"), "{name}");
+    }
+    let o = run(&d.0, &["--explain", "spock.SpockUnassertedCondition"], None);
+    assert_eq!(stdout(&o), ours);
     let o = run(&d.0, &["--explain", "Nope"], None);
     assert_eq!(o.status.code(), Some(2));
     assert!(

@@ -254,7 +254,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UseCollectMany",
         default: false,
-        description: "`collect { }.flatten()`",
+        description: "`collect { }.flatten()`, but where the closure ends in a call that gives an array, as `split(',')` does",
         why: "`collectMany { }` does it in one call. It takes away one level of lists, where `flatten()` takes away all, and the closure has to return a collection.",
         bad: "def items = orders.collect { it.items }.flatten()",
         good: "def items = orders.collectMany { it.items }",
@@ -570,7 +570,7 @@ fn call<'t>(cx: &Cx<'t, '_>, s: &mut State<'t>, n: Node<'t>, v: &mut Vec<Violati
         "flatten" if arguments(n).is_empty() => {
             let collected = on.map(unparen).filter(|on| {
                 called(cx.src, *on).is_some_and(|(_, f)| f == "collect")
-                    && arguments(*on).len() == 1
+                    && matches!(arguments(*on)[..], [f] if !gives_array(cx.src, f))
             });
             if collected.is_some() {
                 // the calls are often on a line each
@@ -611,6 +611,35 @@ fn call<'t>(cx: &Cx<'t, '_>, s: &mut State<'t>, n: Node<'t>, v: &mut Vec<Violati
             }
         }
         _ => {}
+    }
+}
+
+/// Whether the closure `f` ends in a call that gives an array, which `collectMany` can't take.
+fn gives_array(src: &str, f: Node) -> bool {
+    let body = match f.kind() {
+        "closure" => f,
+        "lambda_expression" => match f.child_by_field_name("body") {
+            Some(b) => b,
+            None => return false,
+        },
+        _ => return false,
+    };
+    let last = match body.kind() {
+        "closure" | "block" => block_statements(body).pop(),
+        _ => Some(body),
+    };
+    let value = last.and_then(|s| match s.kind() {
+        "expression_statement" | "return_statement" => s.named_child(0),
+        _ => Some(s),
+    });
+    let Some(x) = value.map(unparen) else {
+        return false;
+    };
+    match called(src, x) {
+        // `split { }` divides a collection in two lists
+        Some((Some(_), "split")) => arguments(x).iter().all(|a| a.kind() != "closure"),
+        Some((Some(_), name)) => matches!(name, "toArray" | "getBytes" | "listFiles"),
+        _ => false,
     }
 }
 
@@ -1917,6 +1946,22 @@ a.collect { it }.flatten { it }
 a.each { it }.flatten()
 a.collect { it }
   .flatten() //!
+a.collect { it.split(',') }.flatten()
+a.collect { it?.split() }.flatten()
+a.collect { it.split ',' }.flatten()
+a.collect { b -> c(); return (b.split(',')) /* d */ }.flatten()
+a.collect(b -> b.split(',')).flatten()
+a.collect(b -> { b.split(',') }).flatten()
+a.collect { it.b.toArray() }.flatten()
+a.collect { it.bytes; it.getBytes('UTF-8') }.flatten()
+a.collect { it.listFiles() }.flatten()
+a.collect { it.split(',').toList() }.flatten() //!
+a.collect { it.split(',')*.trim() }.flatten() //!
+a.collect { it.split(','); b }.flatten() //!
+a.collect { it.split { c } }.flatten() //!
+a.collect { split(it) }.flatten() //!
+a.collect { it.tokenize(',') }.flatten() //!
+a.collect { }.flatten() //!
 ",
         );
         marked(

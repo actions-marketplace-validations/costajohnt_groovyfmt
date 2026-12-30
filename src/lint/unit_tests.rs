@@ -11,7 +11,7 @@ use super::ast::{annotations, has_modifier, operator, params, unparen};
 use super::avoided::is_public;
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, arguments, block_statements, called, is_type, members, name_of};
-use super::themes::{LONGEST_NAME, named_types, type_name};
+use super::themes::{LONGEST_NAME, is_function, named_types, type_name};
 use super::{Rule, Violation, at, has_interpolation, import_has, import_name, quoted};
 use crate::text;
 use std::cell::OnceCell;
@@ -23,7 +23,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ChainedTest",
         default: false,
-        description: "a call of a method `test...()` without arguments, on nothing or on `this`, in a test class",
+        description: "a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares and that can't be a test",
         why: "A test that calls another fails with it, and runs it a second time. What they share can be a method that isn't a test.",
         bad: "class CartTest {\n    void testAdd() {\n        assert cart.add('a')\n    }\n\n    void testRemove() {\n        testAdd()\n        assert cart.remove('a')\n    }\n}",
         good: "class CartTest {\n    void testAdd() {\n        assert cart.add('a')\n    }\n\n    void testRemove() {\n        cart.add('a')\n        assert cart.remove('a')\n    }\n}",
@@ -241,6 +241,8 @@ pub(super) struct Facts {
     package: OnceCell<String>,
     /// Where each class starts and ends, by its name and in order.
     places: OnceCell<HashMap<String, Vec<(usize, usize)>>>,
+    /// The names of the file's methods `test...`: whether one of that name can be a test.
+    tests: OnceCell<HashMap<String, bool>>,
 }
 
 const JUNIT_4: &str = "org.junit.Assert";
@@ -540,13 +542,40 @@ fn equals_constant(cx: &Cx, n: Node, on: Option<Node>, name: &str, v: &mut Vec<V
 }
 
 fn chained(cx: &Cx, n: Node, name: &str, v: &mut Vec<Violation>) {
-    if arguments(n).is_empty() && looks_at(cx, "ChainedTest", in_test(cx)) {
+    if arguments(n).is_empty() && looks_at(cx, "ChainedTest", in_test(cx)) && !is_helper(cx, name) {
         v.push(at(
             n,
             "ChainedTest",
             format!("This runs the test {} in another", quoted(name)),
         ));
     }
+}
+
+/// Whether the file declares a method `name`, and none that can be a test.
+fn is_helper(cx: &Cx, name: &str) -> bool {
+    let all = cx.unit_tests().tests.get_or_init(|| {
+        let mut all = HashMap::new();
+        for m in cx.all().filter(|m| is_function(m.kind())) {
+            let name = name_of(cx.src, m).trim_matches(['\'', '"']);
+            if name.starts_with("test") {
+                *all.entry(name.to_string()).or_default() |= can_be_test(cx.src, m);
+            }
+        }
+        all
+    });
+    all.get(name) == Some(&false)
+}
+
+/// Whether JUnit or Spock can run the method: one marked as a test (`@Test`,
+/// `@ParameterizedTest`, `@TestFactory`), or one of an instance without parameters that
+/// declares no result.
+fn can_be_test(src: &str, m: Node) -> bool {
+    annotations(src, m).iter().any(|a| a.contains("Test"))
+        || !has_modifier(m, "private")
+            && !has_modifier(m, "static")
+            && params(m).is_empty()
+            && m.child_by_field_name("return_type")
+                .is_none_or(|t| matches!(text(t, src), "void" | "def"))
 }
 
 /// The last part of the name of a class: `ATest` in `A.ATest`, if it is one of a test.
@@ -988,6 +1017,46 @@ mod tests {
                 "'a test'()",
             ],
         );
+    }
+
+    #[test]
+    fn helpers_named_as_tests() {
+        let calls = |declared: &str| {
+            let src = format!(
+                "class ATest extends B {{\n  def f() {{ testA() }}\n  def g() {{ this.'test a'() }}\n  {declared}\n}}\n"
+            );
+            lines(&src, "ChainedTest")
+        };
+        for helper in [
+            "private void testA() { }",
+            "private testA() { }",
+            "static void testA() { }",
+            "def testA(int b = 1) { }",
+            "void testA(int... b) { }",
+            "Map testA() { [:] }",
+            "protected List<String> testA() { [] }",
+            "def String testA() { '' }",
+            "@Override String testA() { '' }",
+            "static testA() { }\n  String testA(b) { b }",
+        ] {
+            assert_eq!(calls(helper), [3], "{helper}");
+        }
+        assert_eq!(calls("private void 'test a'() { }"), [2]);
+        for test in [
+            "void testA() { }",
+            "def testA() { }",
+            "public testA() { }",
+            "final void testA() { }",
+            "@Test String testA() { '' }",
+            "@org.junit.Test private void testA() { }",
+            "@ParameterizedTest void testA(int b) { }",
+            "@TestFactory List testA() { [] }",
+            // the one without parameters is called
+            "void testA() { }\n  private testA(b) { }",
+            "private void testB() { }",
+        ] {
+            assert_eq!(calls(test), [2, 3], "{test}");
+        }
     }
 
     #[test]

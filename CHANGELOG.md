@@ -10,6 +10,10 @@
 - ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
 - Four reports no longer say what isn't always so. ModifiedWhileIterating adds that on a Map `m.each { m.remove(it) }` removes nothing, as `it` is an entry. ConfusingMultipleReturns doesn't call an `int` null. UnnecessaryModOne says that `x % 1` is zero for a whole number. UnnecessaryBooleanInstantiation names `Boolean.valueOf()` where the argument is no constant.
 - `--syntax` and the language server no longer report the `$` of a regular expression in `"${f('^[0-9]{11}$')}"` in some triple-quoted strings, which Groovy reads.
+- UnusedPrivateField no longer reports a field whose type's name ends in `Extension` in a class with JUnit 5's `@ExtendWith`: the extension there can find it by reflection, as Dropwizard's does (#445).
+- ChainedTest no longer reports the call of a method `test...()` that can't be a test: one that the file declares `private`, `static`, with parameters or with a result, and without `@Test` or the like (#444).
+- UseCollectMany leaves alone a closure that ends in a call of `split`, `toArray`, `getBytes` or `listFiles`. They give an array, for which `collectMany` throws (#446).
+- `--explain` knows CodeNarc's name `SpockMissingAssert`, and takes a rule's name with CodeNarc's category before it, as in `spock.SpockMissingAssert` (#447).
 
 ## 0.35.0 (2026-12-29)
 
