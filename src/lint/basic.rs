@@ -335,7 +335,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ModifiedWhileIterating",
         default: true,
-        description: "`for (x in xs)`, `xs.each { }`, `eachWithIndex` or `forEach` whose body adds to, removes from or clears `xs` (or `xs << y`), including closures of methods that run them at once (`collect`, `find`, `with`...). Not a closure that may run later, a nested walk over `xs` (it reports itself), a body declaring its own `xs`, a collection a line of the file names with `Concurrent`, `CopyOnWrite` or `synchronized`, any in a file that names Jenkins' `ExtensionList` or `AgentProtocol`, or a change after which the block ends the walk: `throw`, or in a for-in `return` or a `break` of this loop",
+        description: "`for (x in xs)`, `xs.each { }`, `eachWithIndex` or `forEach` whose body adds to, removes from or clears `xs` (or `xs << y`), including closures of methods that run them at once (`collect`, `find`, `with`...). Not a closure that may run later, a nested walk over `xs` (it reports itself), a body declaring its own `xs`, a collection a line of the file names with `Concurrent`, `CopyOnWrite` or `synchronized`, any in a file that names Jenkins' `ExtensionList`, `DescribableList` or `AgentProtocol`, or a change after which the block ends the walk: `throw`, or in a for-in `return` or a `break` of this loop",
         why: "Changing a collection while an iterator walks it makes the next step throw ConcurrentModificationException.",
         bad: "for (job in jobs) {\n    if (job.done) {\n        jobs.remove(job)\n    }\n}",
         good: "jobs.removeIf { it.done }",

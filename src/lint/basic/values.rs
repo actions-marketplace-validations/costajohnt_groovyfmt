@@ -517,7 +517,8 @@ pub(super) const RUNS_CLOSURE_NOW: &[&str] = &[
 /// lists, which a script often hands to a closure under another name (#473). Built once per file,
 /// on the first change found.
 pub(super) fn concurrent_names(src: &str) -> Option<HashSet<&str>> {
-    if src.contains("ExtensionList") || src.contains("AgentProtocol") {
+    let jenkins = ["ExtensionList", "DescribableList", "AgentProtocol"];
+    if jenkins.iter().any(|name| src.contains(name)) {
         return None;
     }
     let names = src
