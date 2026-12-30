@@ -605,9 +605,9 @@ pub fn skipped_dir(path: &Path) -> Option<&'static str> {
 }
 
 /// Whether `build`, where a build's output would be, is a directory of sources: it holds a
-/// Groovy file itself, where Gradle makes only directories, and it is in a git repository none
-/// of whose `.gitignore` files leaves a `build` out, as nearly every one does that has output
-/// there.
+/// Groovy file itself, where Gradle makes only directories, and it is in a git repository whose
+/// `.gitignore` files leave no `build` out, as nearly every one does that has output there. A
+/// repository without a `.gitignore` says nothing about it.
 fn holds_sources(build: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(build) else {
         return false;
@@ -618,33 +618,38 @@ fn holds_sources(build: &Path) -> bool {
     if !files.any(|e| is_walked_file(&e.path())) {
         return false;
     }
+    let mut told = false;
     for dir in build.ancestors().skip(1) {
-        if ignores_build(&dir.join(".gitignore")) {
-            return false;
+        match ignores_build(&dir.join(".gitignore")) {
+            Some(true) => return false,
+            Some(false) => told = true,
+            None => {}
         }
         if dir.join(".git").exists() {
-            return true;
+            return told;
         }
     }
     false
 }
 
 /// Whether the `.gitignore` at `path` names some `build` directory, whichever that is: `build/`,
-/// `/build`, `**/build/*`, `app/build`. One that can't be read may.
-fn ignores_build(path: &Path) -> bool {
+/// `/build`, `**/build/*`, `app/build`. One that can't be read may. `None` where there is none.
+fn ignores_build(path: &Path) -> Option<bool> {
     use std::io::Read;
     const MOST: u64 = 1 << 20;
     if !path.is_file() {
-        return path.symlink_metadata().is_ok();
+        return path.symlink_metadata().is_ok().then_some(true);
     }
     let mut text = Vec::new();
     let read = std::fs::File::open(path).and_then(|f| f.take(MOST).read_to_end(&mut text));
-    read.is_err()
-        || text.len() as u64 == MOST
-        || String::from_utf8_lossy(&text).lines().any(|l| {
-            let l = l.trim().trim_end_matches(['/', '*']);
-            !l.starts_with(['#', '!']) && l.rsplit('/').next() == Some("build")
-        })
+    Some(
+        read.is_err()
+            || text.len() as u64 == MOST
+            || String::from_utf8_lossy(&text).lines().any(|l| {
+                let l = l.trim().trim_end_matches(['/', '*']);
+                !l.starts_with(['#', '!']) && l.rsplit('/').next() == Some("build")
+            }),
+    )
 }
 
 /// Hidden directories a walk enters anyway: where projects keep their CI pipelines and

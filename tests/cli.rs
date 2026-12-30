@@ -2564,10 +2564,13 @@ fn a_build_directory_with_scripts_of_its_own_is_source() {
             assert_eq!(stdout(&o), "", "{ignored:?} in {at}");
         }
     }
-    // without git nothing says that it isn't
+    // one `.gitignore` is enough, but without any, or without git, nothing says it isn't output
     std::fs::remove_file(d.0.join("p/.gitignore")).unwrap();
-    std::fs::remove_file(d.0.join(".gitignore")).unwrap();
+    d.write(".gitignore", "");
     assert_eq!(stdout(&run(&d.0, &["--check"], None)), found);
+    std::fs::remove_file(d.0.join(".gitignore")).unwrap();
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
+    d.write(".gitignore", "");
     std::fs::remove_dir_all(d.0.join(".git")).unwrap();
     assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
 }

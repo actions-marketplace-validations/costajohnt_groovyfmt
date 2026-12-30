@@ -352,7 +352,8 @@ mod tests {
     fn reading_is_linear() {
         use crate::scaling::assert_scales_up_to;
         let of = |f: fn(usize) -> String| move |n: usize| drop(json(&f(n)));
-        let rows: [(&str, fn(usize) -> String); 6] = [
+        type Of = fn(usize) -> String;
+        let rows: [(&str, Of); 6] = [
             ("rules", |n| {
                 (0..n).map(|i| format!("r{i}: {{a: 1}}\n")).collect()
             }),

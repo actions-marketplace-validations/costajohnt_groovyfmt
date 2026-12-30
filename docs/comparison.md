@@ -118,7 +118,7 @@ A `void` method that returns a value doesn't compile in Groovy. Jenkins rewrites
 |---|---:|
 | A rule on lines, in a file that is not Groovy | 2 |
 
-A source directory named `build` was taken for a build's output and skipped. After 0.34.0 it is read when it holds Groovy files itself and no `.gitignore` of the repository names a `build`.
+A source directory named `build` was taken for a build's output and skipped. After 0.34.0 it is read when it holds Groovy files itself and the repository has a `.gitignore` that doesn't name a `build`.
 
 ## Severity and exit status
 

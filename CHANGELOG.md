@@ -10,7 +10,7 @@
 
 ### Changed
 
-- A directory named `build` beside a build file is searched when it holds a Groovy file itself and no `.gitignore` of its git repository names a `build`. A build's output is still skipped.
+- A directory named `build` beside a build file is searched when it holds a Groovy file itself and its git repository has a `.gitignore`, none of which names a `build`. A build's output is still skipped.
 
 ## 0.34.0 (2026-12-29)
 
