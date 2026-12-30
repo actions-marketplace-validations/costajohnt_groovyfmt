@@ -1,14 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
+- `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
+- Linting deeply nested code takes a time that grows with its size alone for `<<`, `&&`, `||`, an empty `switch` and the variables of a script (#416). StringLeftShiftDiscarded looks for the declaration of the string through 200 nodes around the statement, about 100 nested blocks.
+
 ## 0.35.1 (2026-12-30)
 
 ### Fixed
 
 - `--lint --fix` keeps the parentheses that a condition over several lines needs. `if (a` / `- b) { return 1 }` and `return 2` became `return a` / `- b ? 1 : 2`, which returns `a`; with `&&` at the start of the line the file no longer compiled on Groovy 2.4. This was so for UnnecessaryIfStatement, IfStatementCouldBeTernary, UnnecessaryTernaryExpression and the ExplicitCallTo rules, all off by default. The check that each fix goes through now drops one that leaves such a line.
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
-- A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
-- `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
-- Linting deeply nested code takes a time that grows with its size alone for `<<`, `&&`, `||`, an empty `switch` and the variables of a script (#416). StringLeftShiftDiscarded looks for the declaration of the string through 200 nodes around the statement, about 100 nested blocks.
 - JUnitTestMethodWithoutAssert no longer says of a Spock feature that it asserts nothing where a `then:` or `expect:` block has a condition. It, JUnitPublicNonTestMethod and JUnitPublicProperty now also know a spec by its feature methods, so the base class can have any name.
 - VoidMethodReturnsValue no longer reports a script that a Jenkins pipeline loads with `load`, known by the `return this` at its end. Jenkins rewrites its methods as it does a Jenkinsfile's, so there a `void` method may return a value. ClosureInGString looks at these scripts too.
 - ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
