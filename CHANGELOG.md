@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- ModifiedWhileIterating no longer reports a script that changes Jenkins' extension lists during the walk, as the well-known one that turns off the CLI does. Jenkins allows it (#473).
+
 ## 0.36.0 (2026-12-30)
 
 ### Changed
