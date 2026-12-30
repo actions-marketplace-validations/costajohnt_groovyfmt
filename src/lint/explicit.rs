@@ -366,13 +366,26 @@ fn instantiation(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         return;
     }
     // `f []` reads an index, and compiled statically `[]` is a List, not an ArrayList
-    let sure = is_whole(cx, n) && !cx.shorter().is_static(cx);
+    let sure = (is_whole(cx, n) || is_last_choice(cx, n)) && !cx.shorter().is_static(cx);
     v.push(Violation {
         fix: same
             .filter(|_| sure)
             .and_then(|same| moved(cx, n.byte_range(), || same.to_string())),
         ..at(n, rule, format!("Write this as {write}"))
     });
+}
+
+/// Whether `n` is the last value of a `?:`. The one after the `?` may not be: `c ?[] : x` reads
+/// an index.
+fn is_last_choice(cx: &Cx, n: Node) -> bool {
+    cx.parent(n).is_some_and(|p| {
+        let last = match p.kind() {
+            "ternary_expression" => "alternative",
+            "elvis_expression" => "default",
+            _ => return false,
+        };
+        p.child_by_field_name(last) == Some(n)
+    })
 }
 
 /// Whether an argument needs no parentheses beside an operator.
@@ -647,7 +660,19 @@ mod tests {
         );
         fixes(
             "ExplicitLinkedHashMapInstantiation",
-            &[("x = new LinkedHashMap()\n", "x = [:]\n")],
+            &[
+                ("x = new LinkedHashMap()\n", "x = [:]\n"),
+                // a LinkedHashMap in Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.8
+                (
+                    "Map m = (s?.z instanceof Map) ? (Map) s.z : new LinkedHashMap()\n",
+                    "Map m = (s?.z instanceof Map) ? (Map) s.z : [:]\n",
+                ),
+                ("foo a ?: new LinkedHashMap()\n", "foo a ?: [:]\n"),
+                (
+                    "// no @CompileStatic here\nx = new LinkedHashMap<A, B>() /* nor @TypeChecked */\n",
+                    "// no @CompileStatic here\nx = [:] /* nor @TypeChecked */\n",
+                ),
+            ],
         );
         reports_only(
             "ExplicitArrayListInstantiation",
@@ -656,6 +681,8 @@ mod tests {
                 "f new ArrayList()\n",
                 "x = new ArrayList().size()\n",
                 "@CompileStatic class A { def x = new ArrayList<B>() }\n",
+                "// @CompileStatic\n@CompileStatic class A { def x = new ArrayList<B>() }\n",
+                "x = c ? new ArrayList() : y\n",
                 "x = new ArrayList(/* why */)\n",
             ],
         );

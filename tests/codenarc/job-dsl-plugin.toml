@@ -1,8 +1,8 @@
 # groovyfmt --import-codenarc config/codenarc/rules-test.groovy
 # (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.3 presets)
 
-# The formatter covers some formatting rules the source enables with this setting:
-# normalize_spacing = true
+# for the rules on spaces the source turns on
+normalize_spacing = true
 
 [lint]
 UnusedImport = true

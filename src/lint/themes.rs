@@ -444,7 +444,7 @@ struct File<'t> {
     junit: OnceCell<bool>,
     immutable: OnceCell<bool>,
     /// Where each comment starts, in order.
-    comments: OnceCell<Vec<usize>>,
+    comments: OnceCell<Vec<std::ops::Range<usize>>>,
     /// The statements that always end in a `return` (`Cx::always_returns`), by id.
     returning: OnceCell<HashSet<usize>>,
     /// The variables of a script's own code, that of its closures included.
@@ -1008,18 +1008,24 @@ impl<'t> Cx<'t, '_> {
 
     /// Whether there is a comment in these bytes.
     pub fn has_comment(&self, range: std::ops::Range<usize>) -> bool {
-        let all = self.file.comments.get_or_init(|| {
+        let all = self.comments();
+        let next = all.partition_point(|c| c.start < range.start);
+        all.get(next).is_some_and(|c| c.start < range.end)
+    }
+
+    /// Where the file's comments are, in order.
+    pub fn comments(&self) -> &[std::ops::Range<usize>] {
+        self.file.comments.get_or_init(|| {
             let mut all = Vec::new();
             crate::preorder(self.tree.root(), |n| {
-                if is_comment(n) {
-                    all.push(n.start_byte());
+                let comment = is_comment(n);
+                if comment {
+                    all.push(n.byte_range());
                 }
-                true
+                !comment
             });
             all
-        });
-        let next = all.partition_point(|&c| c < range.start);
-        all.get(next).is_some_and(|&c| c < range.end)
+        })
     }
 
     /// Whether every way through the statement `s` comes to a `return` in it: an `if` with a
