@@ -1036,8 +1036,8 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
 }
 
 /// Whether the declaration `d` is an entry of a declarative pipeline's `environment { }`, one
-/// of the pipeline, a stage or a matrix. Jenkins reads `def KEY = 'a'` there as `KEY = 'a'` and
-/// never runs it, so it is no local variable. One in a closure inside is a variable.
+/// of the pipeline, a stage or a matrix. Jenkins reads `def KEY = 'a'` there as `KEY = 'a'`, so
+/// it is no local variable. One in a closure inside is a variable.
 pub(super) fn is_environment_entry(src: &str, tree: &Lazy, d: Node) -> bool {
     // the name a closure's call has, and what holds the call's statement
     let call = |closure: Node| {
