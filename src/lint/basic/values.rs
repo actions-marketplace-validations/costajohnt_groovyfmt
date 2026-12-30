@@ -735,7 +735,11 @@ pub(super) fn modified_while_iterating<'a>(
     // the loop over a Map gives its entries, and `remove` takes a key
     let entry = removed_step(src, n, h).filter(|_| method == "remove");
     let entry = entry.map_or_else(String::new, |x| {
-        format!(" (if `{name}` is a Map, `{x}` is an entry and not a key, and nothing is removed)", name = quoted(name), x = quoted(x))
+        format!(
+            " (if `{name}` is a Map, `{x}` is an entry and not a key, and nothing is removed)",
+            name = quoted(name),
+            x = quoted(x)
+        )
     });
     v.push(at(
         h,

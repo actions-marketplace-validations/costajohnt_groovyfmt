@@ -1070,8 +1070,15 @@ mod tests {
         ] {
             let found = msgs(src, "ModifiedWhileIterating");
             assert_eq!(found.len(), 1, "{src}");
-            let map = step.map(|x| format!("(if `m` is a Map, `{x}` is an entry and not a key, and nothing is removed); "));
-            assert!(map.map_or(!found[0].contains("Map"), |m| found[0].contains(&m)), "{src}{found:?}");
+            let map = step.map(|x| {
+                format!(
+                    "(if `m` is a Map, `{x}` is an entry and not a key, and nothing is removed); "
+                )
+            });
+            assert!(
+                map.map_or(!found[0].contains("Map"), |m| found[0].contains(&m)),
+                "{src}{found:?}"
+            );
         }
     }
 
