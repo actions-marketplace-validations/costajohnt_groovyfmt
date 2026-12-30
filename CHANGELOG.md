@@ -5,6 +5,7 @@
 ### Fixed
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+- A few KB of repeated signs that make no sense, such as `}-` or `{!}` over and over, no longer keep groovyfmt busy for seconds, or 64 KB of them for minutes. The parser's work after syntax errors is now limited too, by a count that is the same on every machine, and such a file is skipped with the message on too much work (#411).
 
 ## 0.35.0 (2026-12-29)
 

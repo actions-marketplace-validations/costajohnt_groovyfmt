@@ -357,8 +357,8 @@ fn position(src: &str, p: tree_sitter::Point) -> (usize, usize) {
     (p.row + 1, col + 1)
 }
 
-/// The message for a file that took more steps to parse than its size allows.
-pub const GAVE_UP: &str = "too much work for a file of its size, as thousands of chained casts, lambdas or nested calls can be";
+/// The message for a file that took more work to parse than its size allows.
+pub const GAVE_UP: &str = "too much work for a file of its size, as thousands of chained casts, lambdas, nested calls or syntax errors can be";
 
 /// The places in `tree` that did not parse, in document order: the first `MAX_REPORTED`,
 /// and how many there are in all. Nothing inside an ERROR node is reported again.
