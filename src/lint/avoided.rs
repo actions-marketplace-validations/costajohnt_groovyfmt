@@ -642,7 +642,9 @@ mod tests {
         }
         silent(rule, &["class A { void testA() { b() } }\n"]);
         // the conditions of a Spock feature, whatever its base is called
-        let spec = |body: &str| format!("class ATest extends ABase {{\n  void testA() {{\n{body}\n  }}\n}}\n");
+        let spec = |body: &str| {
+            format!("class ATest extends ABase {{\n  void testA() {{\n{body}\n  }}\n}}\n")
+        };
         for body in [
             "expect:\na == 1",
             "expect: 'b'\na == 1",

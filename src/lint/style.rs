@@ -5,8 +5,7 @@
 use super::ast::{annotations, has_modifier, is_comment, is_path, operator, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
-    Cx, On, arguments, block_statements, is_static, is_type, members, name_of,
-    type_name,
+    Cx, On, arguments, block_statements, is_static, is_type, members, name_of, type_name,
 };
 use super::{Rule, Violation, at, quoted};
 use crate::text;
