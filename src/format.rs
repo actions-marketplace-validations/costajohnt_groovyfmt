@@ -1037,6 +1037,18 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_after_the_shebang_goes() {
+        // #438: the token guard took the `#!` line without its space for another token
+        let want = "#!/usr/bin/env groovy\nif (x) {\n    f(1)\n}\n";
+        for end in [" ", "\t ", ""] {
+            let src = format!("#!/usr/bin/env groovy{end}\nif (x) {{\nf(1)\n}}\n");
+            assert_eq!(fmt(&src), want, "{end:?}");
+        }
+        assert_eq!(fmt(want), want, "idempotent");
+        assert_eq!(fmt("#!groovy \r\na()\r\n"), "#!groovy\r\na()\r\n");
+    }
+
+    #[test]
     fn token_guard_sees_whitespace_inside_strings_and_comments() {
         // the safety net that turns a formatter bug into Skipped instead of a changed file
         let toks = |s: &str| {
