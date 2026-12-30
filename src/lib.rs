@@ -96,9 +96,10 @@ pub fn parse(src: &str) -> Tree {
 }
 
 /// Whether `tree` stands in for the tree of `src`, which took more work than `parse` allows:
-/// it ends after the first character, where any other tree reaches the end of the file.
+/// it ends after the first character, where any other tree reaches the end of the file. No file
+/// of up to 500 bytes can take that much.
 pub(crate) fn gave_up(src: &str, tree: &Tree) -> bool {
-    tree.root_node().end_byte() <= 4 && src.len() > 1_000
+    tree.root_node().end_byte() <= 4 && src.len() > 500
 }
 
 /// How much work parsing a file may take. All of it is counted and none of it timed, so that a
@@ -1337,6 +1338,22 @@ mod tests {
             // it stopped soon after the limit
             assert!(lists < 2 * limits.lists, "{signs}");
             assert!(open < 2 * limits.open, "{signs}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_file_past_a_limit_is_known_for_one() {
+        // the two that make the most lists for their length
+        for signs in [";-}", "};!"] {
+            let of = |bytes: usize| {
+                let src = signs.repeat(bytes / signs.len());
+                let limits = super::Limits::of(&src);
+                let whole = super::PARSER
+                    .with_borrow_mut(|p| super::parse_within(p, &src, &limits).is_some());
+                (whole, super::gave_up(&src, &super::parse(&src)))
+            };
+            assert_eq!(of(500), (true, false), "{signs}");
+            assert_eq!(of(1_000), (false, true), "{signs}");
         }
     }
 
