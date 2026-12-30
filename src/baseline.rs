@@ -332,17 +332,17 @@ mod tests {
 
     #[test]
     fn matches_survive_unrelated_edits() {
-        let src = "import a.B\nx = 1;\n";
+        let src = "import a.B\nx.y = 1;\n";
         let b = baseline_of(src);
         assert_eq!(kept(&b, src), (vec![], 2, 0));
         // lines above, re-indented, CR LF: still the same violations
         assert_eq!(
-            kept(&b, "// new\n\nimport a.B\n   x  =  1;\r\n"),
+            kept(&b, "// new\n\nimport a.B\n   x.y  =  1;\r\n"),
             (vec![], 2, 0)
         );
         // a new violation is new
         assert_eq!(
-            kept(&b, "import a.B\nimport c.D\nx = 1;\n"),
+            kept(&b, "import a.B\nimport c.D\nx.y = 1;\n"),
             (vec![("UnusedImport", 2)], 2, 0)
         );
     }
@@ -356,13 +356,13 @@ mod tests {
 
     #[test]
     fn identical_violations_count_by_occurrence() {
-        let src = "x = 1;\nx = 1;\nx = 1;\n";
+        let src = "f(1);\nf(1);\nf(1);\n";
         let b = baseline_of(src);
         // one fixed: the baseline still holds the other two, and one entry is stale
-        assert_eq!(kept(&b, "x = 1;\nx = 1\nx = 1;\n"), (vec![], 2, 1));
+        assert_eq!(kept(&b, "f(1);\nf(1)\nf(1);\n"), (vec![], 2, 1));
         // a fourth copy is new, wherever it is
         assert_eq!(
-            kept(&b, "x = 1;\nx = 1;\nx = 1;\nx = 1;\n"),
+            kept(&b, "f(1);\nf(1);\nf(1);\nf(1);\n"),
             (vec![("UnnecessarySemicolon", 4)], 3, 0)
         );
     }

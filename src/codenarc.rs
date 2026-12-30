@@ -14,7 +14,7 @@ use crate::codenarc_data::{
 };
 use crate::format::MapColon;
 use crate::lint::pattern::Pattern;
-use crate::lint::{Severity, options};
+use crate::lint::{OTHER_NAMES, Severity, options};
 use crate::{display_path, printable, text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::{HashMap, HashSet};
@@ -126,6 +126,8 @@ const FORMATTER: &[(&str, &str)] = &[
     ("SpaceBeforeOpeningBrace", SPACING),
     ("SpaceInsideParentheses", SPACING),
 ];
+/// CodeNarc's rule that needs more than the code to run.
+const COVERAGE: &str = "CrapMetric";
 const SPACING: &str = "normalize_spacing = true";
 /// The rule on the spaces around a map entry's colon, whose options say which it wants.
 const MAP_COLON: &str = "SpaceAroundMapEntryColon";
@@ -225,8 +227,16 @@ fn priority(rule: &str, prop: &str, val: &str) -> Option<Severity> {
     }
 }
 
+/// Whether groovyfmt has CodeNarc's `rule`, by that name or another.
 fn ours(rule: &str) -> bool {
-    crate::lint::RULES.iter().any(|r| r.name == rule)
+    let name = crate::lint::our_name(rule);
+    crate::lint::RULES.iter().any(|r| r.name == name)
+}
+
+/// CodeNarc's name for a rule of groovyfmt's.
+fn theirs(rule: &str) -> &str {
+    let other = OTHER_NAMES.iter().find(|(_, ours)| *ours == rule);
+    other.map_or(rule, |(theirs, _)| theirs)
 }
 
 /// The settings a ruleset reference applies to its rules: CodeNarc applies the configs,
@@ -1227,7 +1237,7 @@ impl Import {
     fn setting(&self, rule: &str) -> (String, Vec<String>) {
         let mut all: Vec<(&BTreeMap<String, Val>, Severity)> = Vec::new();
         let repeats = options::repeats(rule);
-        for i in self.insts.iter().filter(|i| i.on && i.name == rule) {
+        for i in (self.insts.iter()).filter(|i| i.on && i.name == theirs(rule)) {
             let severity = match i.severity {
                 Some(s) if repeats => s,
                 None if repeats => Severity::Warning,
@@ -1297,7 +1307,7 @@ impl Import {
     fn severity(&self, rule: &str) -> Severity {
         self.insts
             .iter()
-            .filter(|i| i.on && i.name == rule)
+            .filter(|i| i.on && i.name == theirs(rule))
             .map(|i| i.severity.unwrap_or(Severity::Warning))
             .max()
             .unwrap_or(Severity::Warning)
@@ -1369,7 +1379,15 @@ impl Import {
             names(&|n| !ours(n) && !needs_types(n) && !formatter.iter().any(|(f, _)| *f == n));
         let (mut lint, mut left) = (String::new(), Vec::new());
         for r in crate::lint::RULES {
-            if let Some(&on) = states.get(r.name) {
+            let name = theirs(r.name);
+            if name != r.name {
+                // one of groovyfmt's own: it keeps its default unless the source has CodeNarc's on
+                if states.get(name) == Some(&true) {
+                    let (to, not) = self.setting(r.name);
+                    left.extend(not);
+                    lint += &format!("{} = {to} # {name} in CodeNarc\n", r.name);
+                }
+            } else if let Some(&on) = states.get(name) {
                 if on {
                     let (to, not) = self.setting(r.name);
                     left.extend(not);
@@ -1504,9 +1522,14 @@ impl Import {
             o += &format!("\n# {title} ({}):\n", items.len());
             o += &wrap(&items);
         };
+        let (coverage, missing) = c.missing.into_iter().partition(|n| n == COVERAGE);
         list(
             "Enabled in the source, no groovyfmt equivalent yet",
-            c.missing,
+            missing,
+        );
+        list(
+            "Enabled in the source, needs a report on test coverage, which groovyfmt doesn't read",
+            coverage,
         );
         list(
             "Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope",
@@ -2125,6 +2148,11 @@ mod tests {
         for (n, _) in FORMATTER {
             assert!(known(n), "{n}");
         }
+        assert!(known(COVERAGE) && !ours(COVERAGE));
+        for (n, other) in OTHER_NAMES {
+            assert!(known(n) && !known(other) && ours(n) && theirs(other) == *n);
+            assert!(crate::lint::RULES.iter().all(|r| r.name != *n), "{n}");
+        }
         // every general groovyfmt rule named after CodeNarc is a CodeNarc rule
         for r in crate::lint::RULES {
             let ours = ["Jenkins", "Gradle", "Spock"]
@@ -2148,6 +2176,80 @@ mod tests {
                 );
             assert_eq!(known(r.name), !ours, "{}", r.name);
         }
+    }
+
+    #[test]
+    fn a_rule_with_another_name() {
+        let d = Dir::new("names");
+        let toml = |rules: &str| {
+            let f = d.write(".groovylintrc.json", &format!("{{\"rules\": {{{rules}}}}}"));
+            import(&[f]).unwrap()
+        };
+        let line = "SpockUnassertedCondition = ";
+        // the severity npm-groovy-lint shows for it, or the one it has there
+        for (to, out) in [
+            ("\"warning\"", "true"),
+            ("\"error\"", "\"error\""),
+            ("{\"enabled\": true}", "\"info\""),
+            (
+                "{\"severity\": \"warning\", \"applyToClassNames\": \"A*\"}",
+                "{ applyToClassNames = \"A*\" }",
+            ),
+        ] {
+            let im = toml(&format!("\"spock.SpockMissingAssert\": {to}"));
+            let t = im.toml();
+            let there = format!("\n{line}{out} # SpockMissingAssert in CodeNarc\n");
+            assert!(t.contains(&there), "{t}");
+            assert!(!t.contains("no groovyfmt equivalent"), "{t}");
+            assert_eq!(im.unused(), None);
+            crate::config::Config::parse(&t).unwrap();
+        }
+        let yaml = d.write(
+            ".groovylintrc.yml",
+            "rules:\n  spock.SpockMissingAssert:\n    severity: error\n",
+        );
+        let t = import(&[yaml]).unwrap().toml();
+        let there = format!("\n{line}\"error\" # SpockMissingAssert in CodeNarc\n");
+        assert!(t.contains(&there), "{t}");
+        // off, or not there: groovyfmt's own rules keep their defaults
+        for rules in ["\"SpockMissingAssert\": \"off\"", "\"DeadCode\": \"error\""] {
+            assert!(!toml(rules).toml().contains(line));
+        }
+    }
+
+    #[test]
+    fn why_a_rule_is_not_carried_over() {
+        let typed = [
+            "ClassNotSerializable",
+            "CpsCallFromNonCpsMethod",
+            "ExpressionInCpsMethodNotSerializable",
+            "ForbiddenCallInCpsMethod",
+            "ParameterOrReturnTypeNotSerializable",
+        ];
+        let d = Dir::new("why");
+        let rules: Vec<String> = (typed.iter().chain(&[COVERAGE, "OneTopLevelClass"]))
+            .map(|r| format!("\"{r}\": \"error\""))
+            .collect();
+        let f = d.write(
+            ".groovylintrc.json",
+            &format!("{{\"rules\": {{{}}}}}", rules.join(", ")),
+        );
+        let im = import(&[f]).unwrap();
+        let t = im.toml().replace("\n#   ", " ");
+        for (why, names) in [
+            ("no groovyfmt equivalent yet (1):", "OneTopLevelClass"),
+            (
+                "needs a report on test coverage, which groovyfmt doesn't read (1):",
+                COVERAGE,
+            ),
+            (
+                "needs type information (CodeNarc compiles the code for it), out of scope (5):",
+                &typed.join(", "),
+            ),
+        ] {
+            assert!(t.contains(&format!("{why} {names}")), "{t}");
+        }
+        assert_eq!(im.unused().as_deref(), Some("7 of its rules not used"));
     }
 
     #[test]

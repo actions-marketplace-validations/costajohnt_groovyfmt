@@ -331,8 +331,6 @@ def gf_rules():
 NO_RULE = {
     'need the compiled classes of the code': 'ClassNotSerializable CpsCallFromNonCpsMethod ExpressionInCpsMethodNotSerializable ForbiddenCallInCpsMethod ParameterOrReturnTypeNotSerializable',
     'needs a report on test coverage': 'CrapMetric',
-    'are on the spaces around `//` and `/*`': 'SpaceAfterCommentDelimiter SpaceBeforeCommentDelimiter',
-    'have no equivalent yet': 'ClosureInGString NoScriptBindings',
 }
 # and one that it has under another name
 OTHER_NAME = {'SpockMissingAssert': 'SpockUnassertedCondition'}

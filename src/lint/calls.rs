@@ -815,9 +815,9 @@ mod tests {
         assert_eq!(lines(src, "LongLiteralWithLowerCaseL"), vec![1, 2]);
         assert_eq!(lines(src, "GStringAsMapKey"), vec![4, 4, 5]);
         assert_eq!(lines(src, "GStringExpressionWithinString"), vec![6, 7, 11]);
-        let v = lint("x = 1l + 2\n").unwrap();
+        let v = lint("f(1l + 2)\n").unwrap();
         let fix = v[0].fix.clone().unwrap();
-        assert_eq!((fix.range, fix.with.as_str()), (4..6, "1L"));
+        assert_eq!((fix.range, fix.with.as_str()), (2..4, "1L"));
     }
 
     #[test]

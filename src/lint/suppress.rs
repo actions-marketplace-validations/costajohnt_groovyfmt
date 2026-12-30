@@ -79,9 +79,10 @@ impl Rules {
     }
 }
 
-/// A rule's name without the category npm-groovy-lint can have in front: `basic.DeadCode`.
+/// The name a rule has here: without the category npm-groovy-lint can have in front
+/// (`basic.DeadCode`), and for one of CodeNarc's that has another name here, that one.
 fn bare(name: &str) -> &str {
-    name.rsplit('.').next().unwrap_or(name)
+    super::our_name(name.rsplit('.').next().unwrap_or(name))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -638,6 +639,43 @@ mod tests {
     }
 
     /// A rule named twice is used twice.
+    /// CodeNarc's name for a rule that has another here.
+    #[test]
+    fn a_rule_by_its_name_in_codenarc() {
+        let spec = |with: &str, on: &str| {
+            format!(
+                "class A extends Specification {{\n  {on}\n  def \"a\"() {{\n    expect:\n    if (b) {{\n      {with}\n      c == 1\n    }}\n  }}\n}}\n"
+            )
+        };
+        assert_eq!(rules(&spec("", "")), [("SpockUnassertedCondition", 7)]);
+        for name in ["SpockMissingAssert", "SpockUnassertedCondition"] {
+            for with in [
+                "// groovyfmt-ignore",
+                "// groovylint-disable-next-line",
+                "// groovylint-disable",
+                "// codenarc-disable",
+            ] {
+                assert_eq!(rules(&spec(&format!("{with} {name}"), "")), [], "{with}");
+            }
+            let on = format!("@SuppressWarnings('{name}')");
+            assert_eq!(rules(&spec("", &on)), [], "{on}");
+        }
+        assert_eq!(
+            rules(&spec(
+                "// groovylint-disable-next-line spock.SpockMissingAssert",
+                ""
+            )),
+            []
+        );
+        // one that suppresses nothing
+        let unused =
+            "// groovyfmt-ignore SpockMissingAssert\na()\n// codenarc-disable SpockMissingAssert\n";
+        assert_eq!(
+            rules(unused),
+            [("UnusedSuppression", 1), ("UnusedSuppression", 3)]
+        );
+    }
+
     #[test]
     fn a_rule_named_twice() {
         let src =

@@ -8,6 +8,7 @@
 //! uses are found by binary search over the positions of its name.
 
 use super::ast::{Lazy, annotations, has_modifier, is_method, types_around, variables};
+use super::jenkins::is_environment_entry;
 use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{Rule, Violation, at, quoted, words};
 use crate::text;
@@ -38,7 +39,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnusedVariable",
         default: true,
-        description: "a local variable whose name never appears after its declaration in its block (not a script's top-level variable, `_`, `ignored`, Spock's `E e = thrown()`, an annotated one, a template's `modelTypes = { String title }`, or a `def (a, b)` tuple)",
+        description: "a local variable whose name never appears after its declaration in its block (not a script's top-level variable, `_`, `ignored`, Spock's `E e = thrown()`, an annotated one, a template's `modelTypes = { String title }`, an entry of a Jenkins pipeline's `environment { }`, or a `def (a, b)` tuple)",
         why: "A variable nothing reads is dead code, or the sign of a typo: the code meant to use it and uses something else.",
         bad: "def total(items) {\n    def count = items.size()\n    items.sum()\n}",
         good: "def total(items) {\n    items.sum()\n}",
@@ -607,7 +608,12 @@ pub(super) fn check(
                 if let Some(&Some(end)) = scope_of.get(&d.id()) {
                     let is_read =
                         |name: &str, after| within(&idx, name, after..end).iter().any(read);
-                    local(src, is_read, d, returned.contains(&d.id()), options, v)
+                    let from = v.len();
+                    local(src, is_read, d, returned.contains(&d.id()), options, v);
+                    // asked last, for the few that would be reported
+                    if v.len() > from && is_environment_entry(src, tree, d) {
+                        v.truncate(from);
+                    }
                 }
             }
         }
@@ -685,7 +691,8 @@ pub(super) fn declarators<'a>(src: &'a str, d: Node<'a>) -> Vec<(&'a str, Node<'
 /// block, closure or switch): `is_read` says whether it does after an offset. `_`, `ignore` and `ignored` are exempt, as
 /// is Spock's `E e = thrown()`; so are tuple declarations
 /// (`def (a, b) = f()`), where an unused part is usually deliberate, and a script's
-/// top-level variables, which snippets and `evaluate`d scripts leave for the reader.
+/// top-level variables, which snippets and `evaluate`d scripts leave for the reader. The caller
+/// drops the reports of a pipeline's `environment { }` entries.
 /// `returned`: `d` is the last statement of a method or closure, so the value of its last
 /// declarator is the return value (`Foo getFoo() { Foo foo = lookup() }`), and removing it
 /// would change what is returned.
@@ -967,6 +974,46 @@ mod tests {
             let src = format!("{open}\n  String title\n}}\n");
             assert_eq!(rules(&src, "UnusedVariable"), vec![2], "{open}");
         }
+    }
+
+    /// Jenkins's parser reads `def KEY = 'a'` in `environment { }` as `KEY = 'a'`.
+    #[test]
+    fn an_entry_of_a_pipelines_environment() {
+        let env = |inside: &str| format!("environment {{\n{inside}\n}}\n");
+        let of = |src: String| rules(&src, "UnusedVariable");
+        let pipeline = |env: &str| format!("pipeline {{\nagent any\n{env}stages {{ }}\n}}\n");
+        let entries = env(
+            "def A = 'a'\nString B = 'b', C = \"${env.X}\"\nfinal String D = f()\nint E = 1\ndef F\nG = 'g'",
+        );
+        let none: Vec<usize> = vec![];
+        assert_eq!(of(pipeline(&entries)), none);
+        for stage in [
+            "stage('a') {",
+            "stage('a') { stages { stage('b') {",
+            "stage('a') { parallel { stage('b') {",
+            "stage('a') { matrix {",
+        ] {
+            let close = "}".repeat(stage.matches('{').count());
+            let src = format!("pipeline {{\nstages {{ {stage}\n{entries}{close} }}\n}}\n");
+            assert_eq!(of(src), none, "{stage}");
+        }
+        // a variable of a closure or `script` in it, or beside it
+        for inside in [
+            "A = f {\ndef x = 1\ng()\n}",
+            "script {\ndef x = 1\ng()\n}",
+            "def A = f {\ndef x = 1\ng()\n}",
+        ] {
+            assert_eq!(of(pipeline(&env(inside))), vec![5], "{inside}");
+        }
+        let beside = "stages { stage('a') { steps { script {\ndef x = 1\ng()\n} } } }\n";
+        assert_eq!(of(format!("pipeline {{\n{beside}}}\n")), vec![3]);
+        // an `environment` of something else
+        for around in ["task {", "node {", "def f() {", "pipeline { a {"] {
+            let close = "}".repeat(around.matches('{').count());
+            let src = format!("{around}\n{}{close}\n", env("def x = 1\ng()"));
+            assert_eq!(of(src), vec![3], "{around}");
+        }
+        assert_eq!(of(env("def x = 1\ng()")), vec![2]);
     }
 
     /// `case 1, name:` reads the variable, where `f(1, name: 2)` has a key.
