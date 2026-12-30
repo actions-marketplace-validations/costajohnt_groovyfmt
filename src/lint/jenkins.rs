@@ -346,7 +346,10 @@ pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
 fn returns_itself(src: &Source) -> bool {
     let root = src.root();
     let mut c = root.walk();
-    let last = root.named_children(&mut c).filter(|n| !is_comment(*n)).last();
+    let last = root
+        .named_children(&mut c)
+        .filter(|n| !is_comment(*n))
+        .last();
     last.is_some_and(|n| {
         n.kind() == "return_statement"
             && n.named_child(0)
