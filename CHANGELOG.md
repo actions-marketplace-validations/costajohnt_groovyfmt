@@ -10,6 +10,13 @@
 ### Changed
 
 - `--import-codenarc` lists `CrapMetric` on its own, as a rule that needs a report on test coverage.
+- `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
+
+### Fixed
+
+- `double e, g` and `Foo a, b = 1` are read as declarations, as Groovy 2.4 to 5 do when the type is a primitive or starts with a capital letter. They were read as calls, so `UnusedVariable`, `NoDouble` and others missed their names (#426). `foo a, b` is still a call.
+- Lint rules see every name of `double h = 1, i = 2`, `final int m = 1, n = 2` and `int[] a, b`, each with its own value. `UnusedVariable` and others looked at the first name only (#426).
+- `ModifiedWhileIterating` and `JenkinsEnvBooleanComparison` take `List xs = []` and `Map env = [:]` for a variable of its own, as they did `def xs = []`.
 
 ## 0.34.0 (2026-12-29)
 

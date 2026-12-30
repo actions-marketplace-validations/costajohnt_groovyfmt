@@ -3,7 +3,7 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator};
+use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator, variables};
 use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
@@ -540,14 +540,9 @@ impl<'t> Type<'t> {
                 is_final: has_modifier(m, "final"),
                 is_volatile: has_modifier(m, "volatile"),
             };
-            if m.child_by_field_name("name").is_some() {
-                fields.insert(name_of(src, m), field);
-            }
-            let mut c = m.walk();
-            for d in m.named_children(&mut c) {
-                if d.kind() == "variable_declarator" {
-                    let value = d.child_by_field_name("value");
-                    fields.insert(name_of(src, d), Field { value, ..field });
+            if matches!(m.kind(), "field_declaration" | "local_variable_declaration") {
+                for (name, value) in variables(m) {
+                    fields.insert(text(name, src), Field { value, ..field });
                 }
             }
         }

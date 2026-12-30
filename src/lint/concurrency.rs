@@ -909,16 +909,6 @@ impl<'t> Names<'t> {
     }
 }
 
-/// Whether Groovy takes a word before a name for a type, not for a method.
-fn is_type_name(t: &str) -> bool {
-    let last = t.rsplit('.').next().unwrap_or(t);
-    last.starts_with(char::is_uppercase)
-        || matches!(
-            t,
-            "boolean" | "byte" | "char" | "double" | "float" | "int" | "long" | "short"
-        )
-}
-
 /// NoScriptBindings, over the whole file: a name is known from its declaration to the end of
 /// the block around that.
 pub(super) fn bindings<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
@@ -934,17 +924,8 @@ pub(super) fn bindings<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
         .named_children(&mut c)
         .filter(|d| d.kind() == "local_variable_declaration")
         .filter(|d| annotations(src, *d).contains(&"Field"))
-        .flat_map(|d| {
-            let mut c = d.walk();
-            let mut names: Vec<_> = d.children_by_field_name("name", &mut c).collect();
-            names.extend(
-                super::unused::declarators(src, d)
-                    .into_iter()
-                    .map(|(_, n)| n),
-            );
-            names
-        })
-        .map(|name| text(name, src))
+        .flat_map(|d| super::unused::declarators(src, d))
+        .map(|(name, _)| name)
         .collect();
     let mut names = Names::default();
     names.open.push((usize::MAX, Vec::new(), 0));
@@ -1029,20 +1010,6 @@ pub(super) fn bindings<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
                 for field in ["index", "variable"] {
                     if let Some(name) = n.child_by_field_name(field) {
                         names.declare(text(name, src));
-                    }
-                }
-            }
-            // the grammar reads `int a, b = 1` in a block as a call of `int`
-            "command_chain" => {
-                let of = n
-                    .child_by_field_name("receiver")
-                    .map_or("", |r| text(r, src));
-                if is_type_name(of) {
-                    for a in arguments(n) {
-                        let name = a.child_by_field_name("left").unwrap_or(a);
-                        if name.kind() == "identifier" {
-                            names.declare(text(name, src));
-                        }
                     }
                 }
             }
