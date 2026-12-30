@@ -629,7 +629,7 @@ fn gives_array(src: &str, f: Node) -> bool {
         _ => Some(body),
     };
     let value = last.and_then(|s| match s.kind() {
-        "expression_statement" | "return_statement" => s.named_child(0),
+        "expression_statement" | "return_statement" => super::ast::first_named(s),
         _ => Some(s),
     });
     let Some(x) = value.map(unparen) else {
@@ -1950,6 +1950,7 @@ a.collect { it.split(',') }.flatten()
 a.collect { it?.split() }.flatten()
 a.collect { it.split ',' }.flatten()
 a.collect { b -> c(); return (b.split(',')) /* d */ }.flatten()
+a.collect { b -> return /* c */ b.split(',') }.flatten()
 a.collect(b -> b.split(',')).flatten()
 a.collect(b -> { b.split(',') }).flatten()
 a.collect { it.b.toArray() }.flatten()
