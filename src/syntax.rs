@@ -721,7 +721,7 @@ mod tests {
         );
         assert_eq!(
             checked("a = \"\"\"{\"s\": \"${f('{1}')} $(x)\"}\"\"\"\n"),
-            [format!("1:26: {dollar}")]
+            [format!("1:27: {dollar}")]
         );
         assert_eq!(
             checked("a = 'a\\d+'\nb = '''\\e'''\nc = \"x\\.y\"\nd = \"${'\\w'}\"\n"),
