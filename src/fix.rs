@@ -331,7 +331,8 @@ fn check(
     #[cfg(test)]
     CHECKS.with(|c| c.set(c.get() + 1));
     let removed: Vec<Range<usize>> = edits.iter().map(|e| e.range.clone()).collect();
-    let (before, after) = (crate::parse(src), crate::parse(out));
+    let parse = |src| crate::nextflow::parse(path, src).0;
+    let (before, after) = (parse(src), parse(out));
     if after.root_node().has_error() {
         return Err("the fixed file would not parse");
     }

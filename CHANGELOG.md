@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Nextflow's types are read in `.nf` files: `index: Path?`, `names: List<String> = []`, `samples: Channel<Sample> { .. }`, typed parameters and `-> Boolean` after them. Such a file was skipped with a `ParseError`. No other file is read differently. See [Nextflow](docs/usage.md#nextflow).
+
 ## 0.34.0 (2026-12-29)
 
 **A `.groovylintrc.json` now decides the rules and the indentation of a project without a `.groovyfmt.toml`.** Such a project used groovyfmt's defaults until now, so its lint results can change, and its formatting if that file sets an indentation other than 4. An empty `.groovyfmt.toml` in the project's root keeps the defaults.

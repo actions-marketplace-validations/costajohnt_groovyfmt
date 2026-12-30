@@ -154,7 +154,6 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 - Its fixes leave fewer reports, as the [tables above](#fixes) show. It fixes UnnecessaryToString, UnnecessaryGroovyImport, InsecureRandom and AssignmentInConditional, which groovyfmt mostly only reports.
 - It has a rule, with options, for each part of the layout, and can fix one alone. groovyfmt formats in one style with few options.
 - It fixes the layout of `.nf` files. groovyfmt lints them and doesn't format them.
-- It reads some files with Nextflow's typed syntax (`params { input: Path }`), for which groovyfmt has a syntax error: 4 of 661 public `.nf` files ([#396](https://github.com/costajohnt/groovyfmt/issues/396)).
 - It reads a source directory named `build`, which groovyfmt skips unless it is named.
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
 - It reports each name in a declaration such as `int m, n`. groovyfmt's UnusedVariable misses some when the declaration has a type ([#426](https://github.com/costajohnt/groovyfmt/issues/426)).

@@ -31,6 +31,8 @@ pub mod lsp;
 #[doc(hidden)]
 pub mod nav;
 #[doc(hidden)]
+pub mod nextflow;
+#[doc(hidden)]
 pub mod output;
 #[doc(hidden)]
 pub mod report;
@@ -1155,7 +1157,7 @@ mod tests {
             let src = format!("\u{e9} = {}1\n", link.repeat(8_000));
             let tree = super::parse(&src);
             assert!(tree.root_node().has_error(), "{link}");
-            let (errors, total) = crate::syntax::check(&src);
+            let (errors, total) = crate::syntax::check(std::path::Path::new(""), &src);
             assert_eq!(total, 1, "{link}");
             assert_eq!(errors[0].message, crate::syntax::GAVE_UP);
             let (dir, name) = (std::env::temp_dir(), std::process::id());
