@@ -972,7 +972,8 @@ fn env_identifier(s: &str) -> bool {
 /// (ModelParser.parseEnvironment). A declaration of one variable with a value, `def KEY =
 /// value` or `String KEY = value`, is one too: it is a DeclarationExpression, which is a
 /// BinaryExpression with `=`, and ModelParser reads its variable as the key (#222). One of
-/// several variables, `def A = 'a', B = 'b'`, is a declaration each (#287).
+/// several variables, `def A = 'a', B = 'b'`, is a declaration each (#287). Only the name and
+/// the value are kept: the type and `final` have no effect.
 fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
     for s in statements(body, src) {
@@ -1032,6 +1033,41 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
             v.push(at(s, "JenkinsEnvironmentEntry", msg));
         }
     }
+}
+
+/// Whether the declaration `d` is an entry of a declarative pipeline's `environment { }`, one
+/// of the pipeline, a stage or a matrix. Jenkins reads `def KEY = 'a'` there as `KEY = 'a'`, so
+/// it is no local variable. One in a closure inside is a variable.
+pub(super) fn is_environment_entry(src: &str, tree: &Lazy, d: Node) -> bool {
+    // the name a closure's call has, and what holds the call's statement
+    let call = |closure: Node| {
+        let mut c = tree.parent(closure)?;
+        if c.kind() == "argument_list" {
+            c = tree.parent(c)?;
+        }
+        let name = match c.kind() {
+            "method_invocation" => c.child_by_field_name("function")?,
+            "command_chain" => c.child_by_field_name("receiver")?,
+            _ => return None,
+        };
+        let mut around = tree.parent(c)?;
+        if around.kind() == "expression_statement" {
+            around = tree.parent(around)?;
+        }
+        Some((text(name, src), around))
+    };
+    let section = tree
+        .parent(d)
+        .filter(|c| c.kind() == "closure")
+        .and_then(call);
+    section.is_some_and(|(name, around)| {
+        name == "environment"
+            && around.kind() == "closure"
+            && (tree
+                .parent(around)
+                .is_some_and(|p| p.kind() == "pipeline_statement")
+                || call(around).is_some_and(|(name, _)| matches!(name, "stage" | "matrix")))
+    })
 }
 
 fn env_value(n: Node, src: &Source) -> bool {
