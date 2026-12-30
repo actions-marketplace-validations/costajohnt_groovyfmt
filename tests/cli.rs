@@ -2530,6 +2530,98 @@ fn a_build_package_under_src_is_source_and_gradle_output_is_not() {
 }
 
 #[test]
+fn a_build_directory_with_scripts_of_its_own_is_source() {
+    // a pipeline repository that keeps its scripts in `build`, beside a build.gradle
+    let d = Dir::new("buildsources");
+    d.write(".git/HEAD", "");
+    d.write(".gitignore", ".gradle\nbuilds/\nrebuild\n!build\n# build\n");
+    d.write("p/build.gradle", "");
+    d.write("p/build/pipeline.groovy", UGLY);
+    d.write("p/build/common/Step.groovy", UGLY);
+    // output, which has only directories
+    d.write("q/pom.xml", "");
+    d.write("q/build/tmp/T.groovy", UGLY);
+    let found = "p/build/common/Step.groovy\np/build/pipeline.groovy\n";
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), found);
+    let o = run(&d.0.join("p"), &["--check", "."], None);
+    assert_eq!(
+        stdout(&o),
+        "build/common/Step.groovy\nbuild/pipeline.groovy\n"
+    );
+    // a repository that ignores a `build` anywhere has output there
+    for ignored in [
+        "build",
+        "/build/",
+        "**/build/**",
+        "app/build/",
+        "x\r\nbuild\r\n",
+    ] {
+        for at in [".gitignore", "p/.gitignore"] {
+            d.write(".gitignore", "");
+            d.write("p/.gitignore", "");
+            d.write(at, ignored);
+            let o = run(&d.0, &["--check"], None);
+            assert_eq!(stdout(&o), "", "{ignored:?} in {at}");
+        }
+    }
+    // one `.gitignore` is enough, but without any, or without git, nothing says it isn't output
+    std::fs::remove_file(d.0.join("p/.gitignore")).unwrap();
+    d.write(".gitignore", "");
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), found);
+    std::fs::remove_file(d.0.join(".gitignore")).unwrap();
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
+    d.write(".gitignore", "");
+    std::fs::remove_dir_all(d.0.join(".git")).unwrap();
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
+}
+
+#[test]
+fn npm_groovy_lints_yaml_configuration_is_read() {
+    let d = Dir::new("npm-config-yaml");
+    d.write("A.groovy", "import a.B\nf();\n");
+    let yaml = "# ours\nextends: recommended\nrules:\n  imports.UnusedImport: off\n  UnnecessarySemicolon:\n    severity: error\n  Indentation: { spacesPerIndentLevel: 2 }\n";
+    let json = r#"{"extends": "recommended", "rules": {"imports.UnusedImport": "off", "UnnecessarySemicolon": {"severity": "error"}, "Indentation": {"spacesPerIndentLevel": 2}}}"#;
+    let table = |name: &str, text: &str| {
+        let f = d.write(name, text);
+        let o = run(&d.0, &["--import-codenarc", name], None);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let lint = run(&d.0, &["--lint"], None);
+        std::fs::remove_file(f).unwrap();
+        (
+            stdout(&o).replace(name, ""),
+            stdout(&lint),
+            stderr(&lint).replace(name, ""),
+        )
+    };
+    let of_json = table(".groovylintrc.json", json);
+    assert!(of_json.0.contains("\nindent = 2\n") && of_json.1.contains("(error)"));
+    for name in [".groovylintrc.yml", ".groovylintrc.yaml"] {
+        assert_eq!(table(name, yaml), of_json, "{name}");
+    }
+    // JSON is YAML
+    assert_eq!(table(".groovylintrc.yml", json), of_json);
+    // a rule by its options, a file by --config
+    let f = d.write("lint.yml", "rules: {UnnecessarySemicolon: info}\n");
+    let o = run(&d.0, &["--lint", "--config", "lint.yml"], None);
+    assert!(stdout(&o).contains("UnnecessarySemicolon") && !stdout(&o).contains("UnusedImport"));
+    std::fs::remove_file(f).unwrap();
+    for (bad, why) in [
+        ("rules: [", "line"),
+        (
+            "rules:\n  A: 1\n  A: 2\n",
+            "line 3: a key that is there twice",
+        ),
+        ("- a\n", "not a configuration for npm-groovy-lint"),
+        ("rules: !!js/function 'x'\n", "tag"),
+    ] {
+        d.write(".groovylintrc.yml", bad);
+        let o = run(&d.0, &["--lint"], None);
+        assert_eq!((o.status.code(), stdout(&o)), (Some(2), String::new()));
+        assert!(stderr(&o).contains(why), "{bad:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
 fn a_build_package_in_a_source_set_outside_src_is_source() {
     // #173: a shared library keeps sources in `src`, `vars` and `test/groovy`, with no
     // `src/test`; `build` packages there are source, Gradle's output beside them is not
@@ -4647,8 +4739,10 @@ fn npm_groovy_lints_configurations_that_are_not_read() {
     for (name, why) in [
         (".groovylintrc.js", "as groovyfmt doesn't run JavaScript"),
         (".groovylintrc.cjs", "as groovyfmt doesn't run JavaScript"),
-        (".groovylintrc.yml", "as groovyfmt reads only the JSON form"),
-        (".groovylintrc", "as groovyfmt reads only the JSON form"),
+        (
+            ".groovylintrc",
+            "as npm-groovy-lint 19 can't either: its name has to end in .json, .yml or .yaml",
+        ),
     ] {
         let f = d.write(name, "throw 1\n");
         let warning = format!(

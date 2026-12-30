@@ -1752,6 +1752,7 @@ mod tests {
                                 continuation,
                                 use_tabs,
                                 normalize_spacing,
+                                map_entry_colon: Default::default(),
                                 indent_after_labels: false,
                                 max_line_length: Some(limit),
                             };

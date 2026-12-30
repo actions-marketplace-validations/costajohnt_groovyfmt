@@ -1018,6 +1018,8 @@ mod tests {
             "xs.each { env -> if (env.ok == true) f() }\n",
             "xs.each { Map env -> if (env.ok == true) f() }\n",
             "env = [ok: true]\nassert env.ok == true\n",
+            "Map env = [ok: true]\nassert env.ok == true\n",
+            "Map a = f(), env = g()\nassert env.ok == true\n",
         ] {
             assert!(
                 rules(own, "JenkinsEnvBooleanComparison").is_empty(),
@@ -1045,6 +1047,9 @@ mod tests {
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![1, 2, 3, 7, 9]);
         let src = "def xs = new CopyOnWriteArrayList()\nfor (x in xs) { xs.remove(x) }\n";
         assert!(rules(src, "ModifiedWhileIterating").is_empty());
+        // a variable of the walk with the same name
+        let src = "for (x in xs) { List xs = [x]; xs.add(1) }\nfor (x in xs) { int a = 1, xs = f(); xs.add(1) }\nfor (x in xs) { List ys = []; xs.add(1) }\n";
+        assert_eq!(rules(src, "ModifiedWhileIterating"), vec![3]);
         // ended walks, closures run later, and nested walks reporting themselves
         let src = "for (x in xs) { if (x) { xs.remove(x); changed = true; break } }\nfor (x in xs) { xs.remove(x); log.info(x); return x }\nxs.each { x -> def later = { xs.clear() } }\nfor (x in xs) { def r = { xs.remove(x) } }\nxs.each { x -> button.onClick { xs.remove(x) } }\nxs.each { if (it) { xs.remove(it); return } }\nfor (x in xs) { for (y in ys) { if (y) { xs.remove(x); break } } }\nfor (x in xs) { xs.each { y -> xs.remove(y) } }\nfor (x in xs) { ys.collect { xs.add(it) } }\nxs.each { if (it) { xs.remove(it); throw new E() } }\n";
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![6, 7, 8, 9]);

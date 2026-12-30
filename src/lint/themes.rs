@@ -3,7 +3,7 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator};
+use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator, variables};
 use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
@@ -444,7 +444,7 @@ struct File<'t> {
     junit: OnceCell<bool>,
     immutable: OnceCell<bool>,
     /// Where each comment starts, in order.
-    comments: OnceCell<Vec<usize>>,
+    comments: OnceCell<Vec<std::ops::Range<usize>>>,
     /// The statements that always end in a `return` (`Cx::always_returns`), by id.
     returning: OnceCell<HashSet<usize>>,
     /// The variables of a script's own code, that of its closures included.
@@ -536,14 +536,9 @@ impl<'t> Type<'t> {
                 is_final: has_modifier(m, "final"),
                 is_volatile: has_modifier(m, "volatile"),
             };
-            if m.child_by_field_name("name").is_some() {
-                fields.insert(name_of(src, m), field);
-            }
-            let mut c = m.walk();
-            for d in m.named_children(&mut c) {
-                if d.kind() == "variable_declarator" {
-                    let value = d.child_by_field_name("value");
-                    fields.insert(name_of(src, d), Field { value, ..field });
+            if matches!(m.kind(), "field_declaration" | "local_variable_declaration") {
+                for (name, value) in variables(m) {
+                    fields.insert(text(name, src), Field { value, ..field });
                 }
             }
         }
@@ -1008,18 +1003,24 @@ impl<'t> Cx<'t, '_> {
 
     /// Whether there is a comment in these bytes.
     pub fn has_comment(&self, range: std::ops::Range<usize>) -> bool {
-        let all = self.file.comments.get_or_init(|| {
+        let all = self.comments();
+        let next = all.partition_point(|c| c.start < range.start);
+        all.get(next).is_some_and(|c| c.start < range.end)
+    }
+
+    /// Where the file's comments are, in order.
+    pub fn comments(&self) -> &[std::ops::Range<usize>] {
+        self.file.comments.get_or_init(|| {
             let mut all = Vec::new();
             crate::preorder(self.tree.root(), |n| {
-                if is_comment(n) {
-                    all.push(n.start_byte());
+                let comment = is_comment(n);
+                if comment {
+                    all.push(n.byte_range());
                 }
-                true
+                !comment
             });
             all
-        });
-        let next = all.partition_point(|&c| c < range.start);
-        all.get(next).is_some_and(|&c| c < range.end)
+        })
     }
 
     /// Whether every way through the statement `s` comes to a `return` in it: an `if` with a

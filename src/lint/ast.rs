@@ -8,6 +8,40 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
+/// The names that the declaration `d` of variables or fields declares, each with its value. A
+/// declarator holds them, or `d` itself does, for each name of `int a = 1, b = 2`. `def (a, b) = c`
+/// gives no single name a value.
+pub(crate) fn variables<'a>(d: Node<'a>) -> Vec<(Node<'a>, Option<Node<'a>>)> {
+    let mut all: Vec<(Node, Option<Node>)> = Vec::new();
+    // whether the last name is a child of `d`
+    let mut own = false;
+    let mut c = d.walk();
+    let mut more = c.goto_first_child();
+    while more {
+        let n = c.node();
+        if n.kind() == "variable_declarator" {
+            own = false;
+            let name = n.child_by_field_name("name");
+            all.extend(name.map(|name| (name, n.child_by_field_name("value"))));
+        } else {
+            match c.field_name() {
+                Some("name") => {
+                    own = true;
+                    all.push((n, None));
+                }
+                Some("value") if own => {
+                    if let Some((_, value)) = all.last_mut() {
+                        *value = Some(n);
+                    }
+                }
+                _ => {}
+            }
+        }
+        more = c.goto_next_sibling();
+    }
+    all
+}
+
 /// A statement read as a method call: `name args`, `name(args)`, `name(args) { body }`,
 /// `name { body }` or a bare `name`.
 pub(super) struct Call<'a> {

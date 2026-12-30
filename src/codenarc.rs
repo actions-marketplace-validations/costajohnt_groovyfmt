@@ -12,6 +12,8 @@
 use crate::codenarc_data::{
     CODENARC_VERSION, NPM_GROOVY_LINT_VERSION, PRESET_PROPERTIES, PRESETS, RULES, RULESETS,
 };
+use crate::format::MapColon;
+use crate::lint::pattern::Pattern;
 use crate::lint::{Severity, options};
 use crate::{display_path, printable, text};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,10 +57,8 @@ const PACKAGE_KEY: &str = "groovylintConfig";
 pub fn unread(path: &Path) -> Option<&'static str> {
     if ["js", "cjs", "mjs"].iter().any(|e| has_ext(path, e)) {
         Some("as groovyfmt doesn't run JavaScript")
-    } else if ["yml", "yaml"].iter().any(|e| has_ext(path, e))
-        || path.file_name().is_some_and(|n| n == ".groovylintrc")
-    {
-        Some("as groovyfmt reads only the JSON form")
+    } else if path.file_name().is_some_and(|n| n == ".groovylintrc") {
+        Some("as npm-groovy-lint 19 can't either: its name has to end in .json, .yml or .yaml")
     } else {
         None
     }
@@ -66,7 +66,11 @@ pub fn unread(path: &Path) -> Option<&'static str> {
 
 /// Whether `path`, not one of groovyfmt's own names, is a configuration for npm-groovy-lint.
 pub fn for_npm(path: &Path) -> bool {
-    has_ext(path, "json") || unread(path).is_some()
+    has_ext(path, "json") || is_yaml(path) || unread(path).is_some()
+}
+
+fn is_yaml(path: &Path) -> bool {
+    ["yml", "yaml"].iter().any(|e| has_ext(path, e))
 }
 
 /// The configuration npm-groovy-lint would use in `dir`, if there is one.
@@ -123,17 +127,21 @@ const FORMATTER: &[(&str, &str)] = &[
     ("SpaceInsideParentheses", SPACING),
 ];
 const SPACING: &str = "normalize_spacing = true";
-/// The rule on the spaces around a map entry's colon. Out of the box it asks for `key:value`;
-/// nearly every configuration that has it on sets it to `key: value`, which is what the
-/// formatter writes.
+/// The rule on the spaces around a map entry's colon, whose options say which it wants.
 const MAP_COLON: &str = "SpaceAroundMapEntryColon";
-const MAP_COLON_DIFFERS: &str =
-    "normalize_spacing writes `key: value`, where the source asks for `key:value`";
+/// The options that do, for before and after the colon. Both are `\S` out of the box, `key:value`.
+const COLON_SIDES: [&str; 2] = ["characterBeforeColonRegex", "characterAfterColonRegex"];
 
-/// Whether the formatter covers a rule only with `normalize_spacing`, or not even then.
-fn spaces(how: &str) -> bool {
-    how == SPACING || how == MAP_COLON_DIFFERS
-}
+/// The rules on spaces that bear on nearly every line. `normalize_spacing` is one style and has
+/// no parts, so it is set for a source that has all of these on. For one with only some, it
+/// would change spaces nobody asked it to, and it is left to the reader as a comment.
+const MAIN_SPACING: [&str; 5] = [
+    "SpaceAfterComma",
+    "SpaceAfterOpeningBrace",
+    "SpaceAroundOperator",
+    "SpaceBeforeClosingBrace",
+    "SpaceBeforeOpeningBrace",
+];
 
 /// A rule as CodeNarc would hold it after reading the configuration: CodeNarc runs each
 /// instance, so a rule is on when any instance of it is.
@@ -295,6 +303,9 @@ impl Merged {
 /// What becomes of a configuration (`Import::carry`).
 struct Carried {
     indent: Option<usize>,
+    /// Whether to set `normalize_spacing`, and `map_entry_colon` with it.
+    spacing: bool,
+    colon: MapColon,
     /// The lines of the `[lint]` table.
     lint: String,
     /// Rules that are on and that groovyfmt doesn't have, and those that need types.
@@ -479,6 +490,8 @@ impl Import {
             Err(format!("not read, {why}"))
         } else if has_ext(shown, "xml") {
             xml(src).and_then(|root| self.xml_ruleset(shown, &root))
+        } else if is_yaml(shown) {
+            crate::yaml::parse(src).and_then(|v| self.groovylintrc(shown, &v))
         } else if has_ext(shown, "json") {
             crate::json::parse(&strip_json_comments(src)).and_then(|v| match name {
                 PACKAGE => match v.get(PACKAGE_KEY) {
@@ -992,7 +1005,7 @@ impl Import {
         out
     }
 
-    /// `.groovylintrc.json`, as npm-groovy-lint reads it: `extends` presets, then `rules`,
+    /// `.groovylintrc.json`, or its YAML form, as npm-groovy-lint reads it: `extends` presets, then `rules`,
     /// where a rule is off as "off" or with `enabled: false`, `disabled: true` or
     /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`. A rule without a
     /// severity has the one npm-groovy-lint shows for it.
@@ -1010,7 +1023,7 @@ impl Import {
         v: &crate::json::Value,
     ) -> Result<Vec<Inst>, String> {
         let crate::json::Value::Obj(top) = v else {
-            return Err("not a .groovylintrc.json (not a JSON object)".into());
+            return Err("not a configuration for npm-groovy-lint (not a JSON object)".into());
         };
         let shown = printable(&display_path(file));
         if let Some(sets) = v.get("codenarcRulesets").str() {
@@ -1290,13 +1303,43 @@ impl Import {
             .unwrap_or(Severity::Warning)
     }
 
-    /// Whether the configuration asks for a space after a map entry's colon.
-    fn spaced_colon(&self) -> bool {
-        let after = self
-            .props
-            .iter()
-            .rfind(|(r, p, _)| r == MAP_COLON && p == "characterAfterColonRegex");
-        after.is_some_and(|(_, _, v)| v.contains("\\s") || v.contains(' '))
+    /// The spaces around a map entry's colon that satisfy the source's rule on them, if it is
+    /// on, and its options that say nothing about spaces.
+    fn colon(&self) -> (MapColon, Vec<String>) {
+        let usual = MapColon::default();
+        let last = self.insts.iter().rfind(|i| i.on && i.name == MAP_COLON);
+        let Some(last) = last else {
+            return (usual, Vec::new());
+        };
+        let mut left = Vec::new();
+        let mut side = |option: &str, usual: bool| {
+            let (text, regex) = match last.props.get(option) {
+                None => return false,
+                Some(Val::Code(t)) => (t, None),
+                Some(Val::Lit(t)) => (t, Pattern::new(t).ok().filter(|p| p.check().is_ok())),
+            };
+            let takes = |c: &str| regex.as_ref().is_some_and(|r| r.matches(c));
+            // the end of a key and the start of a value
+            let other = ["a", "'", "\"", ")", "1"].iter().all(|c| takes(c));
+            match (takes(" "), other) {
+                (true, true) => usual,
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => {
+                    left.push(format!("{MAP_COLON}.{option} = {}", shorten(text)));
+                    usual
+                }
+            }
+        };
+        let [before, after] = COLON_SIDES;
+        let colon = MapColon::new(side(before, usual.before), side(after, usual.after));
+        (colon, left)
+    }
+
+    /// Whether the source has the rules on that make up most of `normalize_spacing`.
+    fn spacing(&self) -> bool {
+        let states = self.states();
+        MAIN_SPACING.iter().all(|r| states.get(r) == Some(&true))
     }
 
     /// The spaces of a level that the source sets for Indentation, if `indent` can take them.
@@ -1318,10 +1361,7 @@ impl Import {
         let formatter: Vec<(&'static str, &'static str)> = FORMATTER
             .iter()
             .filter(|(n, _)| states.get(n) == Some(&true))
-            .map(|&(n, how)| match n {
-                MAP_COLON if !self.spaced_colon() => (n, MAP_COLON_DIFFERS),
-                _ => (n, how),
-            })
+            .copied()
             .collect();
         let names = |f: &dyn Fn(&str) -> bool| on().filter(|n| f(n)).map(String::from).collect();
         let typed = names(&|n| !ours(n) && needs_types(n));
@@ -1343,16 +1383,20 @@ impl Import {
         }
         // of the rules that aren't carried over, only the formatter's have a use for them
         let indent = self.indent();
+        let (colon, not) = self.colon();
+        left.extend(not);
         left.extend(
             self.props
                 .iter()
-                .filter(|(r, _, _)| r != MAP_COLON || !self.spaced_colon())
+                .filter(|(r, p, _)| r != MAP_COLON || !COLON_SIDES.contains(&p.as_str()))
                 .filter(|(r, p, _)| p != "priority" && formatter.iter().any(|(f, _)| f == r))
                 .filter(|(_, p, _)| indent.is_none() || p != "spacesPerIndentLevel")
                 .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v))),
         );
         Carried {
             indent,
+            spacing: self.spacing(),
+            colon,
             lint,
             missing,
             typed,
@@ -1370,7 +1414,14 @@ impl Import {
     pub fn unused(&self) -> Option<String> {
         let c = self.carry();
         // of the rules the formatter covers, those that take a setting which isn't made
-        let spacing = c.formatter.iter().filter(|(_, how)| spaces(how)).count();
+        let spacing = match c.spacing {
+            true => 0,
+            false => c
+                .formatter
+                .iter()
+                .filter(|(_, how)| *how == SPACING)
+                .count(),
+        };
         let rules = c.missing.len() + c.typed.len() + spacing;
         let mut parts = Vec::new();
         for (n, what) in [
@@ -1393,12 +1444,17 @@ impl Import {
         })
     }
 
-    /// The rules on layout that are on and that formatting always covers: `A, B and C`.
-    /// Those on spaces, which take a setting, are among what `unused` counts.
+    /// The rules on layout that are on and that formatting covers: `A, B and 3 rules on spaces`.
+    /// Without `spacing`, those on spaces are among what `unused` counts.
     pub fn layout(&self) -> Option<String> {
         let c = self.carry();
-        let on = c.formatter.iter().filter(|(_, how)| !spaces(how));
-        let names: Vec<&str> = on.map(|(n, _)| *n).collect();
+        let (spaces, others): (Vec<_>, Vec<_>) =
+            c.formatter.iter().partition(|(_, how)| *how == SPACING);
+        let spaces = format!("{} rules on spaces", spaces.len());
+        let mut names: Vec<&str> = others.iter().map(|(n, _)| *n).collect();
+        if c.spacing {
+            names.push(&spaces);
+        }
         let (last, others) = names.split_last()?;
         Some(match others.join(", ") {
             o if o.is_empty() => last.to_string(),
@@ -1419,10 +1475,21 @@ impl Import {
         if let Some(n) = c.indent {
             o += &format!("\nindent = {n}\n");
         }
-        // commented out, since it changes far more than the source's own tools would
         if c.formatter.iter().any(|(_, how)| *how == SPACING) {
-            o += "\n# The formatter covers some formatting rules the source enables with this setting:\n";
-            o += &format!("# {SPACING}\n");
+            let set = match c.spacing {
+                true => {
+                    o += "\n# for the rules on spaces the source turns on\n";
+                    ""
+                }
+                false => {
+                    o += "\n# This setting covers the few rules on spaces the source turns on, and changes other spaces too:\n";
+                    "# "
+                }
+            };
+            o += &format!("{set}{SPACING}\n");
+            if c.colon != MapColon::default() {
+                o += &format!("{set}map_entry_colon = \"{}\"\n", c.colon.name());
+            }
         }
         o += "\n[lint]\n";
         o += &c.lint;
@@ -2587,23 +2654,72 @@ mod tests {
         let a = import(std::slice::from_ref(&f)).unwrap().toml();
         let b = import(&[f]).unwrap().toml();
         assert_eq!(a, b);
-        assert!(a.contains("# normalize_spacing = true\n"), "{a}");
+        assert!(a.contains("\nnormalize_spacing = true\n"), "{a}");
     }
 
     #[test]
-    fn a_map_entrys_colon_is_the_formatters_when_a_space_follows() {
+    fn a_map_entrys_colon_gets_the_spaces_the_source_asks_for() {
         let d = Dir::new("colon");
-        for (after, theirs) in [("", false), (r"characterAfterColonRegex = /\s/", true)] {
+        for (options, name, left) in [
+            ("", "none", 0),
+            (r"characterAfterColonRegex = /\s/", "after", 0),
+            (r"characterAfterColonRegex = / /", "after", 0),
+            (r"characterBeforeColonRegex = /\s/", "before", 0),
+            (
+                "characterBeforeColonRegex = /\\s/\n characterAfterColonRegex = /\\s/",
+                "both",
+                0,
+            ),
+            // either will do: as without the rule
+            (
+                "characterBeforeColonRegex = /./\n characterAfterColonRegex = /.*/",
+                "after",
+                0,
+            ),
+            // neither is about spaces, or can be read
+            (
+                "characterBeforeColonRegex = /x/\n characterAfterColonRegex = X.y",
+                "after",
+                2,
+            ),
+        ] {
             let f = d.write(
                 "c.groovy",
-                &format!("ruleset {{\n    SpaceAroundMapEntryColon {{\n{after}\n    }}\n}}\n"),
+                &format!("ruleset {{\n    ruleset('rulesets/formatting.xml')\n    SpaceAroundMapEntryColon {{\n{options}\n    }}\n}}\n"),
             );
-            let t = import(&[f]).unwrap().toml().replace("\n# ", " ");
-            let list = |s: &str| t.contains(&format!("SpaceAroundMapEntryColon: {s}"));
-            assert_eq!(list(SPACING), theirs, "{t}");
-            assert_eq!(list(MAP_COLON_DIFFERS), !theirs, "{t}");
-            assert!(!t.contains("characterAfterColonRegex"), "{t}");
+            let t = import(&[f]).unwrap().toml();
+            let doc: toml::Table = t.parse().unwrap();
+            assert_eq!(doc["normalize_spacing"].as_bool(), Some(true), "{t}");
+            let colon = doc.get("map_entry_colon").and_then(|c| c.as_str());
+            assert_eq!(colon.unwrap_or("after"), name, "{t}");
+            assert_eq!(t.matches("ColonRegex").count(), left, "{t}");
         }
+    }
+
+    #[test]
+    fn a_few_rules_on_spaces_only_suggest_the_setting() {
+        let d = Dir::new("spaces");
+        let of = |rules: &str| {
+            let text = format!("{{\"extends\": \"format\", \"rules\": {{{rules}}}}}");
+            import(&[d.write(".groovylintrc.json", &text)]).unwrap()
+        };
+        let has = |i: &Import, line: &str| i.toml().lines().any(|l| l == line);
+        let all = of("");
+        assert!(has(&all, "normalize_spacing = true"), "{}", all.toml());
+        assert!(all.layout().unwrap().ends_with(" and 15 rules on spaces"));
+        let most = of("\"SpaceInsideParentheses\": \"off\", \"SpaceAfterIf\": \"off\"");
+        assert!(has(&most, "normalize_spacing = true"));
+        // it would also put spaces around operators
+        let few = of("\"SpaceAroundOperator\": \"off\", \"SpaceAroundMapEntryColon\": \"info\"");
+        assert!(has(&few, "# normalize_spacing = true"), "{}", few.toml());
+        assert!(has(&few, "# map_entry_colon = \"none\""), "{}", few.toml());
+        assert!(!few.layout().unwrap().contains("spaces"));
+        assert!(few.unused().unwrap().contains("15 of its rules"));
+        assert!(
+            !of("\"SpaceAroundOperator\": \"off\"")
+                .toml()
+                .contains("map_entry_colon")
+        );
     }
 
     #[test]
