@@ -9,7 +9,7 @@ use super::options::{Opt, Preset, RuleOptions};
 use super::shorter::{MOST_CODE, is_whole};
 use super::simplify::moved;
 use super::themes::{Cx, arguments, called, type_name};
-use super::{Rule, Violation, at};
+use super::{Rule, Violation, at, has_interpolation};
 use crate::text;
 use tree_sitter::Node;
 
@@ -547,6 +547,33 @@ fn is_left_of(cx: &Cx, n: Node, op: &str) -> bool {
         })
 }
 
+/// Whether `n` is a string without `${ }`, or a variable that is a String wherever the file
+/// declares one of its name, so that it holds a String or null.
+fn is_text(cx: &Cx, n: Node) -> bool {
+    match n.kind() {
+        "string_literal" => {
+            let t = text(n, cx.src);
+            !has_interpolation(n) && (t.starts_with('\'') || !t.contains('$'))
+        }
+        "identifier" => {
+            let name = text(n, cx.src);
+            let of_type = cx.shorter().type_of(cx, name);
+            of_type.is_some_and(|t| t == "String" && cx.is_jdk(t, "java.lang", "String"))
+                && cx.is_variable(n, name)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `==` binds tighter than what is around `n`: `n && c`, `n ? c : d`.
+fn is_condition(cx: &Cx, n: Node) -> bool {
+    cx.parent(n).is_some_and(|p| match p.kind() {
+        "binary_expression" => matches!(operator(p), "&&" | "||"),
+        "ternary_expression" => p.child_by_field_name("condition") == Some(n),
+        _ => false,
+    })
+}
+
 /// Whether the call `n` may be what a Spock interaction expects: `1 * x.plus(2) >> 7`. Any
 /// statement that only multiplies or shifts is taken for one, as the file may not show that its
 /// class is a specification.
@@ -583,12 +610,20 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
     let bare = cx.statement(n).is_some()
         || is_whole(cx, n)
         || in_parentheses(src, n)
-        || is_left_of(cx, n, op);
+        || is_left_of(cx, n, op)
+        || (op == "==" && is_condition(cx, n));
     let sure = !cx.shorter().is_static(cx)
         && !before_word(src, n)
         && !in_interaction(cx, n)
         && match name {
-            "equals" | "compareTo" | "mod" => false,
+            // two strings are equal for `==` when they are for `equals`, which fails on null
+            "equals" => {
+                on.kind() == "string_literal"
+                    && args[0].kind() == "identifier"
+                    && is_text(cx, on)
+                    && is_text(cx, args[0])
+            }
+            "compareTo" | "mod" => false,
             "getAt" | "putAt" => {
                 // `new A()[0]` makes an array, and a list as an index reads each of its own
                 let index = matches!(
@@ -621,7 +656,12 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
                     text(args[1], src)
                 ),
                 _ => {
-                    let whole = operands(cx, n, &call);
+                    let whole = if name == "equals" {
+                        // as InvertedCondition wants it
+                        format!("{} == {receiver}", text(args[0], src))
+                    } else {
+                        operands(cx, n, &call)
+                    };
                     if bare { whole } else { format!("({whole})") }
                 }
             })
@@ -848,6 +888,46 @@ mod tests {
         };
         assert_eq!(found("ExplicitCallToPlusMethod", true, &call("plus")), 0);
         assert_eq!(found("ExplicitCallToAndMethod", false, &call("and")), 1);
+    }
+
+    #[test]
+    fn equals_on_strings() {
+        let f = |t: &str, e: &str| format!("def f({t}) {{\n    {e}\n    return b\n}}\n");
+        let rule = "ExplicitCallToEqualsMethod";
+        for (e, to) in [
+            ("a = 'x'.equals(s)", "a = s == 'x'"),
+            ("if ('x'.equals(s)) { }", "if (s == 'x') { }"),
+            ("a = !'x'.equals(s)", "a = !(s == 'x')"),
+            (
+                "return 'z'.equals(s) || 'y'.equals(s) ? 1 : 2",
+                "return s == 'z' || s == 'y' ? 1 : 2",
+            ),
+            ("a = c == 'x'.equals(s)", "a = c == (s == 'x')"),
+        ] {
+            fixes(rule, &[(&f("String s", e), &f("String s", to))]);
+        }
+        for (t, e) in [
+            // equal to a GString for `==` only, to a Character too
+            ("s", "a = 'x'.equals(s)"),
+            ("Object s", "a = 'x'.equals(s)"),
+            ("String s", "a = \"${b}\".equals(s)"),
+            ("String s", "a = 'x'.equals(\"$s\")"),
+            // fails on null
+            ("String s", "a = s.equals('x')"),
+            ("String s", "a = 'x'.equals(s.t)"),
+            ("String s", "a = 'x'.equals(s.trim())"),
+            ("String s", "g { s -> 'x'.equals(s) }"),
+            ("String t", "a = 'x'.equals(s)"),
+        ] {
+            reports_only(rule, &[&f(t, e)]);
+        }
+        reports_only(
+            rule,
+            &[
+                "class A { String s\n def f() { 'x'.equals(s) } }\n",
+                "import a.String\ndef f(String s) { 'x'.equals(s) }\n",
+            ],
+        );
     }
 
     #[test]

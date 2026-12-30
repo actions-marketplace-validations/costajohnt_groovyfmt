@@ -463,6 +463,8 @@ struct File<'t> {
     unit_tests: unit_tests::Facts,
 }
 
+type Bytes = std::ops::Range<usize>;
+
 /// All that declares one name in a file: variables, parameters, fields and enum constants.
 #[derive(Default)]
 struct Declarations {
@@ -832,31 +834,38 @@ impl<'t> Cx<'t, '_> {
     /// block, loop, `catch`, closure or method around it, and nowhere else in the file. Another
     /// name can be a property, whose getter may do something each time.
     pub fn is_local(&self, n: Node, name: &str) -> bool {
+        let known = self.scope(n, name);
+        known.is_some_and(|(p, all)| p.start <= all.start && all.end <= p.end)
+    }
+
+    /// The same, where the file can declare the name elsewhere too.
+    pub fn is_variable(&self, n: Node, name: &str) -> bool {
+        self.scope(n, name).is_some()
+    }
+
+    /// The bytes of what `n` sees the variable `name` in, and of all declarations of the name.
+    fn scope(&self, n: Node, name: &str) -> Option<(Bytes, &Bytes)> {
         let all = self.file.declarations.get_or_init(|| self.declarations());
-        let Some(known) = all.get(name).filter(|d| !d.scopes.is_empty()) else {
-            return false;
-        };
+        let known = all.get(name).filter(|d| !d.scopes.is_empty())?;
         let mut at = n;
         // deeper code isn't looked at, so that each name in it doesn't go through all around it
         for _ in 0..100 {
-            let Some(p) = self.parent(at) else {
-                return false;
-            };
+            let p = self.parent(at)?;
             if known
                 .scopes
                 .get(&p.id())
                 .is_some_and(|from| *from <= n.start_byte())
             {
-                return p.start_byte() <= known.all.start && known.all.end <= p.end_byte();
+                return Some((p.byte_range(), &known.all));
             }
             if p.kind().ends_with("_declaration") && p.kind() != "local_variable_declaration"
                 || p.kind() == "class_body"
             {
-                return false;
+                return None;
             }
             at = p;
         }
-        false
+        None
     }
 
     fn declarations(&self) -> HashMap<&'t str, Declarations> {
@@ -932,73 +941,15 @@ impl<'t> Cx<'t, '_> {
     /// Whether `n` is in the `expect:` or `then:` block of a Spock feature, where an assignment
     /// among the conditions doesn't compile.
     pub fn in_conditions(&self, n: Node) -> bool {
-        let all = self.file.conditions.get_or_init(|| {
-            let mut all: Vec<std::ops::Range<usize>> = Vec::new();
-            crate::preorder(self.tree.root(), |b| {
-                if !matches!(b.kind(), "block" | "closure") {
-                    return true;
-                }
-                let mut from = None;
-                let mut add = |from: Option<usize>, end| {
-                    if let Some(from) = from
-                        && all.last().is_none_or(|last| last.end <= from)
-                    {
-                        all.push(from..end);
-                    }
-                };
-                for s in b.named_children(&mut b.walk()) {
-                    let label = s
-                        .child_by_field_name("label")
-                        .filter(|_| s.kind() == "labeled_statement");
-                    match label.map(|l| text(l, self.src)) {
-                        None | Some("and") => {}
-                        Some(label) => {
-                            add(from, s.start_byte());
-                            from = matches!(label, "expect" | "then").then(|| s.start_byte());
-                        }
-                    }
-                }
-                add(from, b.end_byte());
-                true
-            });
-            all
-        });
+        let look = || conditions(self.src, self.tree.root());
+        let all = self.file.conditions.get_or_init(look);
         let i = all.partition_point(|r| r.end <= n.start_byte());
         all.get(i).is_some_and(|r| r.start <= n.start_byte())
     }
 
-    /// Whether the value of the statement `s` is surely not what its method, closure or script
-    /// returns: another statement of the same block runs after it. Not before the `else` of a
-    /// branch without braces, nor before a `break`: the value of a `switch` is that of the
-    /// statement before the `break`.
+    /// `is_dropped`, for the node looked at.
     pub fn is_dropped(&self, s: Node) -> bool {
-        let in_block = self.parent(s).is_some_and(|p| {
-            matches!(
-                p.kind(),
-                "block" | "closure" | "source_file" | "switch_case" | "switch_default"
-            )
-        });
-        let mut next = self.after(s).filter(|_| in_block);
-        while let Some(n) = next {
-            // a script's methods, classes and imports don't run after it
-            let runs = !is_comment(n)
-                && (!n.kind().ends_with("_declaration")
-                    || matches!(
-                        n.kind(),
-                        "local_variable_declaration" | "multi_assignment_declaration"
-                    ));
-            if runs {
-                let mut s = n;
-                while s.kind() == "labeled_statement"
-                    && let Some(inner) = s.child_by_field_name("statement")
-                {
-                    s = inner;
-                }
-                return s.kind() != "break_statement";
-            }
-            next = self.after(n);
-        }
-        false
+        is_dropped(self.tree, s)
     }
 
     /// The node around `n`. Asking builds an index of the whole tree, once per file.
@@ -1324,6 +1275,74 @@ impl<'t> Cx<'t, '_> {
                 .collect()
         })
     }
+}
+
+/// The `expect:` and `then:` blocks of Spock features, and the others that can hold conditions,
+/// in order and apart.
+pub(super) fn conditions(src: &str, root: Node) -> Vec<std::ops::Range<usize>> {
+    let mut all: Vec<std::ops::Range<usize>> = Vec::new();
+    crate::preorder(root, |b| {
+        if !matches!(b.kind(), "block" | "closure") {
+            return true;
+        }
+        let mut from = None;
+        let mut add = |from: Option<usize>, end| {
+            if let Some(from) = from
+                && all.last().is_none_or(|last| last.end <= from)
+            {
+                all.push(from..end);
+            }
+        };
+        for s in b.named_children(&mut b.walk()) {
+            let label = s
+                .child_by_field_name("label")
+                .filter(|_| s.kind() == "labeled_statement");
+            match label.map(|l| text(l, src)) {
+                None | Some("and") => {}
+                Some(label) => {
+                    add(from, s.start_byte());
+                    from = matches!(label, "expect" | "then" | "filter").then(|| s.start_byte());
+                }
+            }
+        }
+        add(from, b.end_byte());
+        true
+    });
+    all
+}
+
+/// Whether the value of the statement `s` is surely not what its method, closure or script
+/// returns: another statement of the same block runs after it. Not before the `else` of a
+/// branch without braces, nor before a `break`: the value of a `switch` is that of the
+/// statement before the `break`.
+pub(super) fn is_dropped(tree: &Lazy, s: Node) -> bool {
+    let in_block = tree.parent(s).is_some_and(|p| {
+        matches!(
+            p.kind(),
+            "block" | "closure" | "source_file" | "switch_case" | "switch_default"
+        )
+    });
+    let mut next = tree.after(s).filter(|_| in_block);
+    while let Some(n) = next {
+        // a script's methods, classes and imports don't run after it
+        let runs = !is_comment(n)
+            && (!n.kind().ends_with("_declaration")
+                || matches!(
+                    n.kind(),
+                    "local_variable_declaration" | "multi_assignment_declaration"
+                ));
+        if runs {
+            let mut s = n;
+            while s.kind() == "labeled_statement"
+                && let Some(inner) = s.child_by_field_name("statement")
+            {
+                s = inner;
+            }
+            return s.kind() != "break_statement";
+        }
+        next = tree.after(n);
+    }
+    false
 }
 
 /// A type as written, less its type arguments and any spaces: `List` for `List<String>`.

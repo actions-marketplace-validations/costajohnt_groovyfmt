@@ -14,6 +14,7 @@ use super::{Rule, Violation, at, quoted, words};
 use crate::text;
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
@@ -43,7 +44,7 @@ pub(super) const RULES: &[Rule] = &[
         why: "A variable nothing reads is dead code, or the sign of a typo: the code meant to use it and uses something else.",
         bad: "def total(items) {\n    def count = items.size()\n    items.sum()\n}",
         good: "def total(items) {\n    items.sum()\n}",
-        fixable: false,
+        fixable: true,
     },
 ];
 
@@ -426,10 +427,12 @@ fn reads_fields(src: &str, options: &Options, class: Node) -> bool {
 
 /// `nodes`, `leaves` and `dynamic`: the nodes of the kinds in `KINDS`, `LEAVES` and `DYNAMIC`,
 /// in preorder.
-pub(super) fn check(
-    src: &str,
-    tree: &Lazy,
-    nodes: &[Node],
+#[allow(clippy::too_many_arguments)] // what a file is, and what the config says
+pub(super) fn check<'t>(
+    path: &Path,
+    src: &'t str,
+    tree: &Lazy<'t>,
+    nodes: &[Node<'t>],
     leaves: &[Node],
     dynamic: &[Node],
     options: &Options,
@@ -535,6 +538,7 @@ pub(super) fn check(
     };
     // of each class with a private field, whether something reads its fields
     let mut read_fields = HashMap::new();
+    let fixes = super::declared::Fixes::default();
     for d in decls {
         match d.kind() {
             "field_declaration" => {
@@ -613,6 +617,10 @@ pub(super) fn check(
                     // asked last, for the few that would be reported
                     if v.len() > from && is_environment_entry(src, tree, d) {
                         v.truncate(from);
+                    }
+                    // of `def a = 1, b = 2` neither goes
+                    if let [x] = &mut v[from..] {
+                        x.fix = fixes.unused(path, src, tree, d);
                     }
                 }
             }

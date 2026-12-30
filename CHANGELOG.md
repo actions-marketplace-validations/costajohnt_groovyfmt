@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- `--fix` fixes `UnusedVariable`, which is on by default, where nothing is lost: the declaration goes when its value is a constant, a closure, or a list or map of these, and `def x = foo()` becomes `foo()`. Any other value is only reported. See [Fixing](docs/lint.md#fixing).
+- `--fix` for `NoDef` and `VariableTypeRequired` gives a local variable the type of its value: `def x = 'a'` becomes `String x = 'a'`, when nothing of another class is assigned to it.
+- `--fix` for `ExplicitCallToEqualsMethod` writes `'a'.equals(x)` as `x == 'a'` for a String `x`, and for `UnnecessarySelfAssignment` the argument `f(x = x)` as `f(x)`.
+
 ### Fixed
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).

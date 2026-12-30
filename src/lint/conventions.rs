@@ -91,8 +91,8 @@ pub(super) const RULES: &[Rule] = &[
         description: "a variable, field, method or parameter without a type (`def`, `final x`, `static f()`); not a method whose name has a space in it",
         why: "For projects that give everything a type. `def` is common Groovy, so the rule is off by default.",
         bad: "def x = 1",
-        good: "int x = 1",
-        fixable: false,
+        good: "Integer x = 1",
+        fixable: true,
     },
     Rule {
         name: "NoWildcardImports",
@@ -109,8 +109,8 @@ pub(super) const RULES: &[Rule] = &[
         description: "a local variable without a type",
         why: "A type tells the reader and the compiler what it holds. `def` is common Groovy, so the rule is off by default.",
         bad: "def x = 1",
-        good: "int x = 1",
-        fixable: false,
+        good: "Integer x = 1",
+        fixable: true,
     },
 ];
 
@@ -200,12 +200,14 @@ pub(super) fn check<'t>(
     path: &Path,
     src: &'t str,
     options: &Options,
+    tree: &super::ast::Lazy<'t>,
     nodes: &[Node<'t>],
     kinds: &[(&'static str, u16)],
     v: &mut Vec<Violation>,
 ) {
     let main = path.file_stem().and_then(|f| f.to_str()).unwrap_or("");
     let others = options.bool("ClassJavadoc", "applyToNonMainClasses");
+    let fixes = super::declared::Fixes::default();
     let mut p = Pass { src, options, v };
     // the name and end of each class around the node, a class without a name included
     let mut classes: Vec<(&str, usize)> = Vec::new();
@@ -258,7 +260,15 @@ pub(super) fn check<'t>(
                 }
             }
             "local_variable_declaration" | "multi_assignment_declaration" | "field_declaration" => {
+                let from = p.v.len();
                 p.variables(n, kind);
+                if p.v.len() > from
+                    && let Some(fix) = fixes.typed(path, src, tree, nodes, n)
+                {
+                    for x in &mut p.v[from..] {
+                        x.fix = Some(fix.clone());
+                    }
+                }
             }
             "method_declaration" | "constructor_declaration" => {
                 let constructor = *kind == "constructor_declaration"

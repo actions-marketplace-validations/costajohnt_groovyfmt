@@ -62,6 +62,13 @@ const OTHER_KINDS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Rules whose fix leaves a declaration with a type and without `def`.
+const TYPED: &[&str] = &[
+    "NoDef",
+    "UnnecessaryDefInVariableDeclaration",
+    "VariableTypeRequired",
+];
+
 /// Fix the violations of `src`, the text of `path` (which decides the Jenkins, Gradle and
 /// Spock rules), that have a fix and that `wanted` (a rule enabled in the config, and not
 /// in the baseline) accepts; it is also given the text the violation is in. `compile` is
@@ -411,9 +418,10 @@ fn check(
         .filter(|(rule, _, _)| calls.contains(rule))
         .map(|(_, from, to)| (id(from), id(to)))
         .collect();
-    // `def int a = 1` has a node for `a = 1` that `int a = 1` does not
+    // `def a = 1` has a node for `a = 1` that `int a = 1` does not
     let declarator = calls
-        .contains(&"UnnecessaryDefInVariableDeclaration")
+        .iter()
+        .any(|r| TYPED.contains(r))
         .then(|| id("variable_declarator"));
     let same = |mut shape: Shape| {
         if let Some(out) = declarator {
@@ -884,7 +892,12 @@ mod tests {
             .filter(|r| !CALL_REWRITES.contains(&r.name) && r.name != ASSIGNMENT_REWRITE)
             // which look at what the edit is
             .filter(|r| {
-                !["ClosureAsLastMethodParameter", "ImplicitReturnStatement"].contains(&r.name)
+                ![
+                    "ClosureAsLastMethodParameter",
+                    "ImplicitReturnStatement",
+                    "UnusedVariable",
+                ]
+                .contains(&r.name)
             })
             .filter(|r| !crate::lint::is_layout(r.name))
             .map(|r| r.name)
@@ -1280,10 +1293,10 @@ mod tests {
 
     #[test]
     fn removes_groovy24_empty_elements() {
-        let src = "foo(a,,b)\ndef l = ['off', , 'heat']\ndef m = [a: 1,, b: 2]\nfoo(a, /* x */ , b)\nfoo(a,\n  ,\n  b)\nfoo(a,,b,c) { it }\n";
+        let src = "foo(a,,b)\nl = ['off', , 'heat']\nm = [a: 1,, b: 2]\nfoo(a, /* x */ , b)\nfoo(a,\n  ,\n  b)\nfoo(a,,b,c) { it }\n";
         assert_eq!(
             text(src),
-            "foo(a,b)\ndef l = ['off', 'heat']\ndef m = [a: 1, b: 2]\nfoo(a, /* x */  b)\nfoo(a,\n  b)\nfoo(a,b,c) { it }\n"
+            "foo(a,b)\nl = ['off', 'heat']\nm = [a: 1, b: 2]\nfoo(a, /* x */  b)\nfoo(a,\n  b)\nfoo(a,b,c) { it }\n"
         );
         assert_eq!(fixed(&text(src)), Fix::Nothing, "idempotent");
         // Groovy 2.4 rejects a second empty element, or one with a trailing comma, so that
@@ -1291,10 +1304,10 @@ mod tests {
         for src in [
             "foo(a,,, b)\n",
             "foo(a,,b,,c)\n",
-            "def l = [1,,2,]\n",
+            "l = [1,,2,]\n",
             "foo(a,,b,)\n",
             "foo(a, b,)\n",
-            "def l = [a, b,]\n",
+            "l = [a, b,]\n",
         ] {
             assert_eq!(fixed(src), Fix::Nothing, "{src:?}");
         }
@@ -1303,19 +1316,19 @@ mod tests {
 
     #[test]
     fn single_quotes_a_string_with_nothing_to_interpolate() {
-        let src = r#"def a = "x"
-def b = """line
+        let src = r#"a = "x"
+b = """line
 "quoted""""
-def c = "tab\t\"q\""
-def d = ""
+c = "tab\t\"q\""
+d = ""
 "#;
         assert_eq!(
             text(src),
-            r#"def a = 'x'
-def b = '''line
+            r#"a = 'x'
+b = '''line
 "quoted"'''
-def c = 'tab\t\"q\"'
-def d = ''
+c = 'tab\t\"q\"'
+d = ''
 "#
         );
         assert_eq!(fixed(&text(src)), Fix::Nothing, "idempotent");
@@ -1323,12 +1336,12 @@ def d = ''
         assert_eq!(text("x = \"a\" == \"b\"\n"), "x = 'a' == 'b'\n");
         // something to interpolate, a quote, or a `\u` escape (read before the quotes)
         for src in [
-            r#"def a = "$x""#,
-            r#"def a = "${x}""#,
-            r#"def a = "it's""#,
-            r#"def a = "\$x""#,
-            r#"def a = "'""#,
-            "def a = 'x'",
+            r#"a = "$x""#,
+            r#"a = "${x}""#,
+            r#"a = "it's""#,
+            r#"a = "\$x""#,
+            r#"a = "'""#,
+            "a = 'x'",
         ] {
             assert_eq!(fixed(src), Fix::Nothing, "{src:?}");
         }
