@@ -5,7 +5,7 @@
 //! here where the file declares it, so most of these rules fix just the cases that are sure.
 //! What was run on Groovy 2.4, 3, 4 and 5 to know that is in the tests.
 
-use super::ast::{is_comment, is_path, operator, variables};
+use super::ast::{first_named, is_comment, is_path, named, operator, variables};
 use super::general::{import_has, import_name, import_property_names};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
@@ -1215,11 +1215,7 @@ const JAVA_LANG: &[&str] = &[
 ];
 
 fn package_in_type(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    let Some(name) = n
-        .named_child_count()
-        .checked_sub(1)
-        .and_then(|i| n.named_child(u32::try_from(i).ok()?))
-    else {
+    let Some(&name) = named(n).last() else {
         return;
     };
     let before = cx.src[n.start_byte()..name.start_byte()].trim_end();
@@ -1449,7 +1445,7 @@ fn collect(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         .collect();
     let [s] = all[..] else { return };
     let x = matches!(s.kind(), "expression_statement" | "return_statement")
-        .then(|| s.named_child(0))
+        .then(|| first_named(s))
         .flatten();
     let Some(x) = x else { return };
     let (on, rest) = match x.kind() {

@@ -7,7 +7,9 @@
 //! Every occurrence is indexed once, so the rules stay linear in the file's size: a local's
 //! uses are found by binary search over the positions of its name.
 
-use super::ast::{Lazy, annotations, has_modifier, is_method, types_around, variables};
+use super::ast::{
+    Lazy, annotations, first_named, has_modifier, is_method, types_around, variables,
+};
 use super::jenkins::is_environment_entry;
 use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{Rule, Violation, at, quoted, words};
@@ -22,7 +24,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "UnusedPrivateField",
         default: true,
-        description: "a private field whose name appears nowhere else in the file, nor in another file of the project that names its class (not one with an annotation, serialVersionUID, or in a class whose annotation reads fields)",
+        description: "a private field whose name appears nowhere else in the file, nor in another file of the project that names its class (not one with an annotation, serialVersionUID, in a class whose annotation reads fields, or a `...Extension` in one with `@ExtendWith`)",
         why: "A private field nothing reads is dead state: left over from a refactoring, or a sign that the code meant to use it doesn't. A private member used only by a DSL script run with the class as its delegate (a `DelegatingScript`, a builder) looks unused here; mark it `@SuppressWarnings('UnusedPrivateField')` (or the class, for all of them), since removing it breaks the script. A method at the top level of a `.gradle` script is also its project's, which another build script can call (`rootProject.f()`), so one whose name another `.gradle` script of the project mentions is not reported.",
         bad: "class Client {\n    private int retries = 3\n    def get(url) { url.toURL().text }\n}",
         good: "class Client {\n    def get(url) { url.toURL().text }\n}",
@@ -307,9 +309,7 @@ fn dynamic_prefixes(src: &str, nodes: &[Node]) -> Vec<String> {
                 let f = n
                     .child_by_field_name("function")
                     .map_or("", |f| text(f, src));
-                let first = n
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(0));
+                let first = n.child_by_field_name("arguments").and_then(first_named);
                 if DYNAMIC_CALLS.contains(&f.rsplit('.').next().unwrap_or(""))
                     && !first.is_some_and(plain_string)
                 {
@@ -422,6 +422,14 @@ fn reads_fields(src: &str, options: &Options, class: Node) -> bool {
                     name,
                 )
         }
+    })
+}
+
+/// Whether the field `d` declares one of JUnit 5's extensions, by the name of its type.
+fn is_extension(src: &str, d: Node) -> bool {
+    d.child_by_field_name("type").is_some_and(|t| {
+        let t = t.child_by_field_name("base").unwrap_or(t);
+        text(t, src).ends_with("Extension")
     })
 }
 
@@ -555,6 +563,9 @@ pub(super) fn check<'t>(
     // of each class with a private field, whether something reads its fields
     let mut read_fields = HashMap::new();
     let fixes = super::declared::Fixes::default();
+    // of each with a private field that is an extension, whether it has `@ExtendWith`, whose
+    // extension can look for such fields
+    let mut extended = HashMap::new();
     for d in decls {
         match d.kind() {
             "field_declaration" => {
@@ -563,6 +574,10 @@ pub(super) fn check<'t>(
                         *read_fields
                             .entry(c.id())
                             .or_insert_with(|| reads_fields(src, options, *c))
+                            || is_extension(src, d)
+                                && *extended
+                                    .entry(c.id())
+                                    .or_insert_with(|| annotations(src, *c).contains(&"ExtendWith"))
                     })
                 {
                     continue;
@@ -806,7 +821,7 @@ fn spock_thrown(src: &str, value: Option<Node>) -> bool {
             && v.child_by_field_name("function")
                 .is_some_and(|f| text(f, src) == "thrown")
             && v.child_by_field_name("arguments")
-                .is_none_or(|a| a.named_child_count() == 0)
+                .is_none_or(|a| first_named(a).is_none())
     })
 }
 
@@ -889,6 +904,41 @@ mod tests {
         // for a private member they are uses
         let src = "class A {\n  private int name\n  def f(a) { a.name }\n}\n";
         assert_eq!(rules(src, "UnusedPrivateField"), vec![] as Vec<usize>);
+    }
+
+    /// The extension of `@ExtendWith` can look through the class for fields of its types.
+    #[test]
+    fn fields_that_an_extension_finds() {
+        let src = |on: &str, field: &str| format!("{on}\nclass ATest {{\n  {field}\n}}\n");
+        let field = "private static final AppExtension EXT = new AppExtension(App)";
+        for on in [
+            "@ExtendWith(Support)",
+            "@Tag('a') @ExtendWith([Support, Other])",
+            "@org.junit.jupiter.api.extension.ExtendWith(Support)",
+        ] {
+            for field in [
+                field,
+                "private AppExtension<Config> ext = a()",
+                "private final a.b.AppExtension ext",
+            ] {
+                let src = src(on, field);
+                assert!(rules(&src, "UnusedPrivateField").is_empty(), "{src}");
+            }
+            for field in [
+                "private static final App APP = new App()",
+                "private def ext = new AppExtension()",
+                "private List<AppExtension> all",
+            ] {
+                let src = src(on, field);
+                assert_eq!(rules(&src, "UnusedPrivateField"), [3], "{src}");
+            }
+        }
+        for on in ["", "@Tag('a')", "@RunWith(Support)"] {
+            assert_eq!(rules(&src(on, field), "UnusedPrivateField"), [3], "{on}");
+        }
+        // another class's
+        let src = format!("@ExtendWith(A)\nclass ATest {{\n}}\nclass B {{\n  {field}\n}}\n");
+        assert_eq!(rules(&src, "UnusedPrivateField"), [5]);
     }
 
     /// A variable isn't there yet in its own value, so the name there is something else.

@@ -5,6 +5,7 @@
 //! Types are judged by name, as CodeNarc does before it resolves them. Where groovyfmt
 //! differs from CodeNarc the function's comment says so.
 
+use super::ast::first_named;
 use super::themes::{Cx, block_statements, name_of, named_types, type_name};
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -200,9 +201,7 @@ fn return_null(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     else {
         return;
     };
-    let null = last
-        .named_child(0)
-        .is_some_and(|e| e.kind() == "null_literal");
+    let null = first_named(last).is_some_and(|e| e.kind() == "null_literal");
     // a closure's `return` in a void method is the closure's
     let void = cx
         .frame()
@@ -219,8 +218,7 @@ fn return_null(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 
 /// The Throw rules: `throw new X(...)` for a type too broad to handle.
 pub(super) fn throw(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
-    let Some(name) = n
-        .named_child(0)
+    let Some(name) = first_named(n)
         .filter(|e| e.kind() == "object_creation_expression")
         .and_then(|e| e.child_by_field_name("type"))
         .map(|t| type_name(cx.src, t))

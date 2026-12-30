@@ -2,7 +2,7 @@
 //! named after CodeNarc's that do nothing without an option. A config can have several of
 //! one rule, `IllegalRegex = [{ ... }, { ... }]` (`Options::each`).
 
-use super::ast::{annotations, has_modifier};
+use super::ast::{annotations, first_named, has_modifier};
 use super::general::{dotted, import_has, import_name};
 use super::options::{Look, Opt, Options, Preset, RuleOptions, Run};
 use super::pattern::{MORE_BREAKS, Pattern, Reach, spend_for};
@@ -591,7 +591,7 @@ fn subclasses(src: &str, nodes: &[Node], o: &Options, v: &mut Vec<Violation>) {
     }
     for &n in nodes {
         let parent = match n.kind() {
-            "superclass" => n.named_child(0),
+            "superclass" => first_named(n),
             // an anonymous class
             "object_creation_expression" if n.child_by_field_name("body").is_some() => {
                 n.child_by_field_name("type")
