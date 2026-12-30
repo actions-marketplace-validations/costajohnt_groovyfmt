@@ -265,6 +265,50 @@ pub(super) fn class(
     }
 }
 
+/// Whether the class `n` with the members `all` is a spec, for the rules on JUnit tests: its
+/// superclass is named like one, or a method has a `then:` or `expect:` block and none is marked
+/// `@Test`. A class extending a `...TestCase` is JUnit 3's, where such labels are comments.
+pub(super) fn is_spec(src: &str, n: Node, all: &[Node]) -> bool {
+    let methods = || all.iter().filter(|m| m.kind() == "method_declaration");
+    superclass(n, src).is_some_and(|s| {
+        spec_named(s)
+            || !s.ends_with("TestCase")
+                && methods().any(|m| {
+                    m.child_by_field_name("body").is_some_and(|b| {
+                        b.named_children(&mut b.walk())
+                            .any(|s| matches!(label(src, s), Some(B::Then | B::Expect)))
+                    })
+                })
+                && !methods().any(|m| super::ast::annotations(src, *m).contains(&"Test"))
+    })
+}
+
+/// Whether a `then:` or `expect:` block of the feature method with the body `body` has more in
+/// it than its description.
+pub(super) fn has_condition(src: &str, body: Node) -> bool {
+    let mut checks = false;
+    body.named_children(&mut body.walk())
+        .filter(|s| !s.kind().contains("comment"))
+        .any(|s| {
+            if s.kind() != "labeled_statement" {
+                return checks;
+            }
+            match label(src, s) {
+                Some(B::And) => {}
+                b => checks = matches!(b, Some(B::Then | B::Expect)),
+            }
+            checks
+                && s.child_by_field_name("statement")
+                    .is_some_and(|x| !is_description(x))
+        })
+}
+
+/// The block that the statement `s` starts by its label.
+fn label(src: &str, s: Node) -> Option<B> {
+    (s.kind() == "labeled_statement").then_some(())?;
+    block(text(s.child_by_field_name("label")?, src))
+}
+
 /// Whether `src` imports from Spock (`import spock.lang.Unroll`): a test class extending a
 /// base no file at hand declares is taken for a spec only then.
 fn imports_spock(src: &str) -> bool {
