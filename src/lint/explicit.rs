@@ -959,7 +959,13 @@ mod tests {
             );
         }
         // a statement that starts with the parentheses still starts there (#459)
-        for before in ["g()\n", "x = y\n", "if (c)\n  ", "f { h() }\n\t", "g() // d\n"] {
+        for before in [
+            "g()\n",
+            "x = y\n",
+            "if (c)\n  ",
+            "f { h() }\n\t",
+            "g() // d\n",
+        ] {
             let of = |s: &str| format!("{before}{s}.each {{ println it }}\n");
             fixes(rule, &[(&of("a.plus(b)"), &of("(a + b)"))]);
         }
