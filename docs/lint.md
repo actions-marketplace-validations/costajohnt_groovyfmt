@@ -384,7 +384,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 
 | Rule | Default | Flags |
 |---|---|---|
-| UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
+| UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`), or one whose type's name ends in `Extension` in a class with JUnit 5's `@ExtendWith`, as the extension there can look for such fields |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
 | UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), the model of a template (`modelTypes = { String title }`), an entry of a Jenkins pipeline's `environment { }` (`def KEY = 'v'`, which Jenkins reads as `KEY = 'v'`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
@@ -874,7 +874,7 @@ Where they differ from CodeNarc on purpose:
 | SwallowThreadDeath | off | a `catch` of ThreadDeath that doesn't throw it again |
 | SystemRunFinalizersOnExit | off | a call of `System.runFinalizersOnExit(...)` |
 | UnsafeImplementationAsMap | off | a map cast to an interface or trait of the same file, `[run: { }] as Job`, without a key for each of its methods; not in test files |
-| UseCollectMany | off | `collect { }.flatten()` |
+| UseCollectMany | off | `collect { }.flatten()`, but where the closure ends in a call of `split`, `toArray`, `getBytes` or `listFiles`: they give an array, for which `collectMany` throws |
 | UseCollectNested | off | a statement in the closure of a `collect` that calls `collect` on that closure's parameter |
 | VolatileLongOrDoubleField | off | a `volatile` field declared as `long`, `Long`, `double` or `Double` |
 
@@ -975,7 +975,7 @@ Where they differ from CodeNarc on purpose:
 | Rule | Default | Flags |
 |---|---|---|
 | JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
-| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class |
+| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares only as `private`, `static`, with parameters or with a result, and without `@Test` or the like, as it can't be a test |
 | CoupledTestCase | off | a method called on another class named `...Test`, or a `new` one, in a test class |
 | JUnitAssertAlwaysFails | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it always fails for, in a test class |
 | JUnitAssertAlwaysSucceeds | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it never fails for, in a test class |
@@ -1312,7 +1312,7 @@ npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A r
 | `// groovylint-disable-line [Rule, ...]` | its own line |
 | `// groovylint-disable-next-line [Rule, ...]` | the next line |
 
-CodeNarc's SpockMissingAssert is [SpockUnassertedCondition](#spock-specifications) here. All of these forms, `groovyfmt-ignore` included, take either name.
+CodeNarc's SpockMissingAssert is [SpockUnassertedCondition](#spock-specifications) here. All of these forms, `groovyfmt-ignore` included, take either name, as does `--explain`.
 
 CodeNarc reports an unused parameter on the line where its method starts, so a CodeNarc or npm-groovy-lint comment for that line covers all of the method's parameters.
 

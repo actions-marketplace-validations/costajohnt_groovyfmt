@@ -7,6 +7,10 @@
 - A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
 - `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
 - Linting deeply nested code takes a time that grows with its size alone for `<<`, `&&`, `||`, an empty `switch` and the variables of a script (#416). StringLeftShiftDiscarded looks for the declaration of the string through 200 nodes around the statement, about 100 nested blocks.
+- UnusedPrivateField no longer reports a field whose type's name ends in `Extension` in a class with JUnit 5's `@ExtendWith`: the extension there can find it by reflection, as Dropwizard's does (#445).
+- ChainedTest no longer reports the call of a method `test...()` that can't be a test: one that the file declares `private`, `static`, with parameters or with a result, and without `@Test` or the like (#444).
+- UseCollectMany leaves alone a closure that ends in a call of `split`, `toArray`, `getBytes` or `listFiles`. They give an array, for which `collectMany` throws (#446).
+- `--explain` knows CodeNarc's name `SpockMissingAssert`, and takes a rule's name with CodeNarc's category before it, as in `spock.SpockMissingAssert` (#447).
 
 ## 0.35.1 (2026-12-30)
 
