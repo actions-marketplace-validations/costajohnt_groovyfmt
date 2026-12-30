@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.35.0 (2026-12-29)
 
-**A project with a `.groovylintrc.json` that has the main rules on spaces on now gets these spaces fixed by `groovyfmt`.** Until now that took `normalize_spacing = true` in a `.groovyfmt.toml`. To keep the spaces, convert the file with `--import-codenarc` and leave the setting out.
+**A project with npm-groovy-lint's configuration can see more changes from `groovyfmt` and more reports from `groovyfmt --check` and `--lint`:**
 
-**A project with a `.groovylintrc.yml` or `.groovylintrc.yaml` is now linted by its rules.** Until now groovyfmt used its defaults there, with a warning.
+- Where the main rules on spaces are on, formatting now fixes the spaces within lines, as `normalize_spacing = true` does. To keep them, convert the file with `--import-codenarc` and leave that setting out.
+- `.nf` files are formatted, except for their `script:`, `shell:` and `stub:` sections.
+- A `.groovylintrc.yml` or `.groovylintrc.yaml` now decides the rules. Until now such a project got groovyfmt's defaults, with a warning.
 
 ### Added
 
@@ -16,14 +18,14 @@
 
 ### Changed
 
-- `--import-codenarc` lists `CrapMetric` on its own, as a rule that needs a report on test coverage.
-- `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
 - A `.groovylintrc.json` in use turns on `normalize_spacing` where SpaceAfterComma, SpaceAroundOperator, SpaceAfterOpeningBrace, SpaceBeforeClosingBrace and SpaceBeforeOpeningBrace are on. `--import-codenarc` writes the setting instead of a comment. With fewer of them it stays a comment.
 - The options of SpaceAroundMapEntryColon become `map_entry_colon`. Turned on without options, the rule asks for `key:value`, and formatting now does that.
 - `normalize_spacing` puts the missing space after an operator that has one only before it, `x = a -b` or `s +'"'`. Groovy 2.4 to 5 read both the same. A statement that starts so (`println -1`) stays as written.
 - `--fix` for ExplicitArrayListInstantiation and ExplicitLinkedHashMapInstantiation also replaces the last value of a `?:` (`c ? x : new LinkedHashMap()`). A comment that names `@CompileStatic` or `@TypeChecked` no longer holds these and other fixes back.
 - A directory named `build` beside a build file is searched when it holds a Groovy file itself and its git repository has a `.gitignore`, none of which names a `build`. A build's output is still skipped.
-- `.nf` files are formatted where npm-groovy-lint's configuration is in use, as that tool does, and where one is named on the command line. **`groovyfmt` and `--check` can so change or flag files they left out before.** `script:`, `shell:` and `stub:` sections stay as they are, and so does the deeper indentation below a label. See [Nextflow](docs/usage.md#nextflow).
+- `.nf` files are formatted where npm-groovy-lint's configuration is in use, as that tool does, and where one is named on the command line. `script:`, `shell:` and `stub:` sections stay as they are, and so does the deeper indentation below a label. See [Nextflow](docs/usage.md#nextflow).
+- `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
+- `--import-codenarc` lists `CrapMetric` on its own, as a rule that needs a report on test coverage.
 
 ### Fixed
 
