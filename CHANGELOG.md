@@ -5,6 +5,7 @@
 ### Fixed
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+- `--syntax` and the language server no longer report the `$` of a regular expression in `"${f('^[0-9]{11}$')}"` in some triple-quoted strings, which Groovy reads.
 
 ## 0.35.0 (2026-12-29)
 

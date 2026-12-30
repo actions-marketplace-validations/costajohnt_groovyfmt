@@ -316,25 +316,30 @@ fn at(n: Node, message: &str) -> (Range<usize>, String) {
 /// (`"""{"a": "${f('$.x')}"}"""`, after a `"` in a triple-quoted string) its code is text too.
 #[derive(Default)]
 struct GStrings {
-    scanned: usize,       // up to where the two below are known
-    open: Option<usize>,  // the last `${`
-    close: Option<usize>, // the last `}`
+    scanned: usize, // up to where `open` is known
+    // for each `{` without its `}`, where the `${` is that it starts or stands in, 0 for none
+    open: Vec<usize>,
 }
 
 impl GStrings {
     /// `up`: the nodes at `i`, the smallest first.
     fn text_at<'a>(&mut self, src: &str, i: usize, mut up: impl Iterator<Item = Node<'a>>) -> bool {
-        let new = &src[self.scanned..i];
-        self.open = new.rfind("${").map(|o| self.scanned + o).or(self.open);
-        self.close = new.rfind('}').map(|o| self.scanned + o).or(self.close);
+        for (at, c) in src[self.scanned..i].match_indices(['{', '}']) {
+            let at = self.scanned + at;
+            if c == "}" {
+                self.open.pop();
+            } else if src[..at].ends_with('$') {
+                self.open.push(at - 1);
+            } else {
+                self.open.push(self.open.last().copied().unwrap_or(0));
+            }
+        }
         self.scanned = i;
         up.next().is_some_and(|n| n.kind() == "string_fragment")
             && up.next().is_some_and(|s| {
                 s.kind() == "string_literal"
                     && src[s.start_byte()..].starts_with('"')
-                    && self
-                        .open
-                        .is_none_or(|o| o < s.start_byte() || self.close > Some(o))
+                    && self.open.last().is_none_or(|&o| o <= s.start_byte())
             })
     }
 }
@@ -652,6 +657,12 @@ mod tests {
             };
             crate::scaling::assert_scales_up_to(line, run, 1_000, 256_000, 4, 8);
         }
+        // or behind braces that nothing closes
+        let run = |n: usize| {
+            let src = format!("x = \"\"\"{}\"\"\"\n", "{ $( ".repeat(n));
+            std::hint::black_box(check(Path::new(""), &src));
+        };
+        crate::scaling::assert_scales_up_to("open braces", run, 1_000, 256_000, 4, 8);
         // or in strings nested in each other
         let run = |n: usize| {
             let src = format!("x = {}1{}\n", "\"${".repeat(n), "} $( \"".repeat(n));
@@ -702,6 +713,15 @@ mod tests {
         assert_eq!(
             checked("a = \"\"\"{\"s\": \"${f('$.x', '\\d')}\"}\"\"\"\n"),
             Vec::<String>::new()
+        );
+        // the braces of a regular expression don't end it
+        assert_eq!(
+            checked("a = \"\"\"{\"s\": \"${f('^[0-9]{11}$', '\\d{2}\\d')}\"}\"\"\"\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            checked("a = \"\"\"{\"s\": \"${f('{1}')} $(x)\"}\"\"\"\n"),
+            [format!("1:26: {dollar}")]
         );
         assert_eq!(
             checked("a = 'a\\d+'\nb = '''\\e'''\nc = \"x\\.y\"\nd = \"${'\\w'}\"\n"),
