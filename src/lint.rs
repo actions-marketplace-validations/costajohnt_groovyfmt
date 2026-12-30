@@ -126,6 +126,15 @@ const PARTS: &[&[Rule]] = &[
     unit_tests::RULES,
 ];
 
+/// CodeNarc's rules that have another name here, with that name.
+pub const OTHER_NAMES: &[(&str, &str)] = &[("SpockMissingAssert", "SpockUnassertedCondition")];
+
+/// The name that CodeNarc's rule `name` has here.
+pub(crate) fn our_name(name: &str) -> &str {
+    let other = OTHER_NAMES.iter().find(|(theirs, _)| *theirs == name);
+    other.map_or(name, |(_, ours)| ours)
+}
+
 /// The presets `[lint] extends` takes. What each holds is worked out from the rule table
 /// (`in_preset`), never listed, so a new rule is in the right ones by its `default` and name.
 pub const PRESETS: &[&str] = &["recommended", "all", "gradle", "jenkins", "spock"];
@@ -288,7 +297,7 @@ pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
     if braces::adds_braces(rule) {
         return Some((Vec::new(), braces::added(&e.with)));
     }
-    conventions::rewritten(rule, src, e)
+    conventions::rewritten(rule, src, e).or_else(|| layout::rewritten(rule, src, e))
 }
 
 type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
@@ -655,6 +664,7 @@ pub(crate) fn example_path(rule: &str, other: &'static str) -> &'static str {
         "GrailsPublicControllerMethod" | "GrailsServletContextReference" => {
             "grails-app/controllers/BookController.groovy"
         }
+        "ClosureInGString" => "Jenkinsfile",
         _ if rule.starts_with("GrailsD") => "grails-app/domain/Book.groovy",
         _ if rule.starts_with("Jenkins") => "Jenkinsfile",
         _ if rule.starts_with("Gradle") => "build.gradle",
@@ -690,7 +700,7 @@ mod tests {
 
     #[test]
     fn nesting_too_deep_to_lint_is_refused() {
-        let nested = |n: usize| format!("x = {}1{}\n", "[".repeat(n), "]".repeat(n));
+        let nested = |n: usize| format!("x.y = {}1{}\n", "[".repeat(n), "]".repeat(n));
         let v = lint(&nested(1_000)).unwrap();
         assert!(v.iter().all(|v| v.rule == "LineLength"));
         assert_eq!(lint(&nested(6_000)), Err("nesting too deep to lint"));

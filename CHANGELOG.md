@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Four more CodeNarc rules, all off by default: `ClosureInGString`, `NoScriptBindings`, `SpaceAfterCommentDelimiter` and `SpaceBeforeCommentDelimiter`. `--fix` adds the space for the two on comments. Of CodeNarc 3.7.0's rules only the five that need compiled classes and `CrapMetric` are left.
+- CodeNarc's `SpockMissingAssert` is known by that name. `--import-codenarc` and a `.groovylintrc.json` that turn it on set `SpockUnassertedCondition`, groovyfmt's rule for the same mistake, with the severity they give it. Suppression comments and `@SuppressWarnings` take either name.
+
+### Changed
+
+- `--import-codenarc` lists `CrapMetric` on its own, as a rule that needs a report on test coverage.
+
 ## 0.34.0 (2026-12-29)
 
 **A `.groovylintrc.json` now decides the rules and the indentation of a project without a `.groovyfmt.toml`.** Such a project used groovyfmt's defaults until now, so its lint results can change, and its formatting if that file sets an indentation other than 4. An empty `.groovyfmt.toml` in the project's root keeps the defaults.

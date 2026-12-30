@@ -151,6 +151,7 @@ const EXCEPTIONS: On = On::theme(exceptions::RULES);
 const SECURITY: On = On::theme(security::RULES);
 const LOGGING: On = On::theme(logging::RULES);
 const NEW_THREADS: On = On::of(&["ThreadGroup", "ThisReferenceEscapesConstructor"]);
+const SCRIPT_BINDINGS: On = On::of(&["NoScriptBindings"]);
 const LOCKED_METHODS: On = On::of(&["SynchronizedMethod", "SynchronizedReadObjectMethod"]);
 /// The rules on fields that aren't static.
 pub(super) const OBJECT_FIELDS: On = On::of(&["VolatileArrayField", "ThreadLocalNotStaticFinal"]);
@@ -217,6 +218,8 @@ pub(super) const BRACES: On = On::theme(braces::RULES);
 /// The rules of `conventions`, which have a pass of their own too.
 pub(super) const CONVENTIONS: On = On::theme(conventions::RULES);
 pub(super) const DUPLICATES: On = On::theme(duplicates::RULES);
+pub(super) const COMMENTS: On =
+    On::of(&["SpaceAfterCommentDelimiter", "SpaceBeforeCommentDelimiter"]);
 pub(super) const LAYOUT_NODES: On = On::of(&[
     "BlockEndsWithBlankLine",
     "BlockStartsWithBlankLine",
@@ -442,6 +445,7 @@ struct File<'t> {
     seen: RefCell<HashSet<(usize, &'static str)>>,
     /// Whether the file imports something of JUnit 4 or later, and an `Immutable`.
     junit: OnceCell<bool>,
+    pipeline: OnceCell<bool>,
     immutable: OnceCell<bool>,
     /// Where each comment starts, in order.
     comments: OnceCell<Vec<usize>>,
@@ -610,7 +614,7 @@ pub(super) fn is_type(kind: &str) -> bool {
     )
 }
 
-fn is_function(kind: &str) -> bool {
+pub(super) fn is_function(kind: &str) -> bool {
     matches!(kind, "method_declaration" | "constructor_declaration")
 }
 
@@ -755,6 +759,12 @@ impl<'t> Cx<'t, '_> {
 
     pub fn root(&self) -> Node<'t> {
         self.tree.root()
+    }
+
+    /// Whether Jenkins runs the file as a pipeline (`jenkins::is_pipeline`).
+    pub fn is_pipeline(&self) -> bool {
+        let look = || super::jenkins::is_pipeline(self.path, self.tree);
+        *self.file.pipeline.get_or_init(look)
     }
 
     pub fn is_gradle(&self) -> bool {
@@ -1693,6 +1703,9 @@ pub(super) fn check<'t>(
     }
     if on.any(STYLE) {
         style::file(&cx, v);
+    }
+    if on.any(SCRIPT_BINDINGS) {
+        concurrency::bindings(&cx, v);
     }
     if on.any(CLASSES) {
         classes::file(&cx, v);

@@ -4,15 +4,18 @@
 //! the file imports from another package under a JDK name (`x.Calendar`) isn't the JDK's.
 //! Where a rule differs otherwise the function's comment says so.
 
-use super::ast::{annotations, has_modifier, params, unparen};
+use super::ast::{annotations, has_modifier, operator, params, unparen};
+use super::style::{lambda_parameters, parameter_name};
 use super::themes::{
-    Cx, Field, OBJECT_FIELDS, arguments, block_statements, called, is_static, members, name_of,
-    type_name,
+    Cx, Field, OBJECT_FIELDS, arguments, block_statements, called, is_function, is_static, is_type,
+    members, name_of, type_name,
 };
 use super::{Rule, Violation, at, quoted};
 use crate::text;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
+
+const BINDINGS: &str = "NoScriptBindings";
 
 pub(super) const RULES: &[Rule] = &[
     // Concurrency (src/lint/concurrency.rs)
@@ -59,6 +62,15 @@ pub(super) const RULES: &[Rule] = &[
         why: "Two threads that take the same two locks in opposite orders wait for each other for ever.",
         bad: "synchronized (a) {\n    synchronized (b) {\n        move()\n    }\n}",
         good: "synchronized (lock) {\n    move()\n}",
+        fixable: false,
+    },
+    Rule {
+        name: BINDINGS,
+        default: false,
+        description: "an assignment to a name that a script declares nowhere, which makes it a variable of the script's binding; not in a class, a Gradle script or the `environment` of a pipeline",
+        why: "A variable without `def` or a type is shared by the whole script, its methods and closures included. Two closures that run at the same time, such as the branches of `parallel`, overwrite each other's value.",
+        bad: "names.each { name ->\n    label = name.trim()\n    deploy(label)\n}",
+        good: "names.each { name ->\n    def label = name.trim()\n    deploy(label)\n}",
         fixable: false,
     },
     Rule {
@@ -862,9 +874,298 @@ pub(super) fn properties(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
+/// The variables that the code around a place declares.
+#[derive(Default)]
+struct Names<'t> {
+    /// For each open scope where it ends, what it declares, and the outermost scope its code
+    /// sees: a method doesn't see the variables of the script around it.
+    open: Vec<(usize, Vec<&'t str>, usize)>,
+    /// The open scopes that declare each name, innermost last.
+    of: HashMap<&'t str, Vec<usize>>,
+}
+
+impl<'t> Names<'t> {
+    fn close(&mut self) {
+        let (_, names, _) = self.open.pop().unwrap_or_default();
+        for name in names {
+            self.of.get_mut(name).and_then(Vec::pop);
+        }
+    }
+
+    fn declare(&mut self, name: &'t str) {
+        let scope = self.open.len().saturating_sub(1);
+        if let Some((_, names, _)) = self.open.last_mut() {
+            names.push(name);
+            self.of.entry(name).or_default().push(scope);
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        let seen = self.open.last().map_or(0, |s| s.2);
+        self.of
+            .get(name)
+            .and_then(|scopes| scopes.last())
+            .is_some_and(|scope| *scope >= seen)
+    }
+}
+
+/// Whether Groovy takes a word before a name for a type, not for a method.
+fn is_type_name(t: &str) -> bool {
+    let last = t.rsplit('.').next().unwrap_or(t);
+    last.starts_with(char::is_uppercase)
+        || matches!(
+            t,
+            "boolean" | "byte" | "char" | "double" | "float" | "int" | "long" | "short"
+        )
+}
+
+/// NoScriptBindings, over the whole file: a name is known from its declaration to the end of
+/// the block around that.
+pub(super) fn bindings<'t>(cx: &Cx<'t, '_>, v: &mut Vec<Violation>) {
+    // a Gradle script sets properties of the project
+    if cx.is_gradle() {
+        return;
+    }
+    let src = cx.src;
+    let root = cx.root();
+    // the script's fields, which its methods see too
+    let mut c = root.walk();
+    let fields: HashSet<&str> = root
+        .named_children(&mut c)
+        .filter(|d| d.kind() == "local_variable_declaration")
+        .filter(|d| annotations(src, *d).contains(&"Field"))
+        .flat_map(|d| {
+            let mut c = d.walk();
+            let mut names: Vec<_> = d.children_by_field_name("name", &mut c).collect();
+            names.extend(
+                super::unused::declarators(src, d)
+                    .into_iter()
+                    .map(|(_, n)| n),
+            );
+            names
+        })
+        .map(|name| text(name, src))
+        .collect();
+    let mut names = Names::default();
+    names.open.push((usize::MAX, Vec::new(), 0));
+    // where the pipeline around the node ends
+    let mut pipeline = 0;
+    crate::preorder(root, |n| {
+        while names
+            .open
+            .last()
+            .is_some_and(|(end, ..)| *end <= n.start_byte())
+        {
+            names.close();
+        }
+        let kind = n.kind();
+        if is_type(kind) || matches!(kind, "class_body" | "annotation") {
+            return false;
+        }
+        match kind {
+            "pipeline_statement" => pipeline = n.end_byte(),
+            // `environment { A = 'b' }` sets environment variables
+            "command_chain" | "method_invocation"
+                if n.start_byte() < pipeline
+                    && called(src, n).is_some_and(|c| c.0.is_none() && c.1 == "environment") =>
+            {
+                return false;
+            }
+            "assignment_expression" if operator(n) == "=" => {
+                let left = n.child_by_field_name("left");
+                if let Some(left) = left.filter(|l| l.kind() == "identifier") {
+                    let name = text(left, src);
+                    if !names.has(name) && !fields.contains(name) {
+                        v.push(at(
+                            left,
+                            BINDINGS,
+                            format!(
+                                "{} isn't declared, so it is a variable of the whole script; declare it with `def` or a type",
+                                quoted(name)
+                            ),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+        let method = is_function(kind);
+        if method
+            || matches!(
+                kind,
+                "block"
+                    | "closure"
+                    | "lambda_expression"
+                    | "gstring_brace_interpolation"
+                    | "for_statement"
+                    | "for_in_statement"
+                    | "try_statement"
+                    | "catch_clause"
+                    | "switch_case"
+                    | "switch_default"
+            )
+        {
+            let seen = match names.open.last() {
+                Some((_, _, seen)) if !method => *seen,
+                _ => names.open.len(),
+            };
+            names.open.push((n.end_byte(), Vec::new(), seen));
+        }
+        match kind {
+            "closure" => {
+                let parameters = n
+                    .named_child(0)
+                    .filter(|p| p.kind() == "closure_parameters" && p.named_child_count() > 0);
+                if parameters.is_none() {
+                    names.declare("it");
+                }
+            }
+            "lambda_expression" => {
+                for p in lambda_parameters(n) {
+                    names.declare(parameter_name(src, p));
+                }
+            }
+            "for_in_statement" => {
+                for field in ["index", "variable"] {
+                    if let Some(name) = n.child_by_field_name(field) {
+                        names.declare(text(name, src));
+                    }
+                }
+            }
+            // the grammar reads `int a, b = 1` in a block as a call of `int`
+            "command_chain" => {
+                let of = n
+                    .child_by_field_name("receiver")
+                    .map_or("", |r| text(r, src));
+                if is_type_name(of) {
+                    for a in arguments(n) {
+                        let name = a.child_by_field_name("left").unwrap_or(a);
+                        if name.kind() == "identifier" {
+                            names.declare(text(name, src));
+                        }
+                    }
+                }
+            }
+            "variable_declarator"
+            | "local_variable_declaration"
+            | "resource"
+            | "catch_formal_parameter"
+            | "formal_parameter"
+            | "closure_parameter" => {
+                // `int a = 1, b = 2` has both names itself
+                for name in n.children_by_field_name("name", &mut n.walk()) {
+                    names.declare(text(name, src));
+                }
+            }
+            _ => {}
+        }
+        true
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use crate::lint::themes::tests::{lines, lines_in};
+
+    #[test]
+    fn variables_a_script_does_not_declare() {
+        let at = |src: &str| lines(src, "NoScriptBindings");
+        assert_eq!(at("a = 1\n"), [1]);
+        assert_eq!(at("def f() {\n  a = 1\n}\n"), [2]);
+        assert_eq!(at("f {\n  a = b = 1\n}\n"), [2, 2]);
+        // up to the end of the block, and not before
+        assert_eq!(
+            at("a = 1\ndef a = 2\na = 3\nif (a) {\n  int b, c = 1\n  c = b = 2\n}\nb = 3\n"),
+            [1, 8]
+        );
+        assert_eq!(
+            at(
+                "while (d) {\n  int a = 1, b = 2\n  def c = 3, e = 4\n  a = b = c = e = 5\n}\n@Field int f = 1, g = 2\ndef h() { g = 3 }\n"
+            ),
+            [0; 0]
+        );
+        // a method doesn't see the script's variables, but its fields
+        assert_eq!(
+            at(
+                "def a = 1\n@Field int b\n@groovy.transform.Field\ndef c = 2\ndef f(d) {\n  a = 2\n  b = 3\n  c = 4\n  d = 5\n  { -> d = 6 }\n}\nd = 7\na = 8\n"
+            ),
+            [6, 12]
+        );
+        // the variables of loops, `try`, `catch`, closures and lambdas
+        for src in [
+            "for (a in b) {\n  a = 1\n}\n",
+            "for (int a, c in b) {\n  a = c = 1\n}\n",
+            "for (int a = 0; a < 3; a++) a = 1\n",
+            "try (def a = b()) {\n  a = 1\n}\n",
+            "try { } catch (A | B a) {\n  a = 1\n}\n",
+            "def (a, b) = [1, 2]\na = b = 1\n",
+            "f { a, int b = 1 -> a = b = 1 }\n",
+            "f { it = 1 }\nf { -> it = 1 }\n",
+            "f((a, b) -> a = b)\nf(a -> { a = 1 })\n",
+            "def x = \"${a -> a = 1}\"\n",
+        ] {
+            assert_eq!(at(src), [0; 0], "{src}");
+        }
+        assert_eq!(at("for (a in b) { }\na = 1\n"), [2]);
+        assert_eq!(at("f { a -> it = a }\n"), [1]);
+        assert_eq!(
+            at(
+                "switch (a) {\n  case 1:\n    def b\n    b = 1\n    break\n  default:\n    b = 2\n}\n"
+            ),
+            [7]
+        );
+        // not variables, and code of classes
+        for src in [
+            "a.b = 1\na[1] = 2\nthis.c = 3\n",
+            "a += 1\n",
+            "(a, b) = [1, 2]\n",
+            "class A {\n  int b\n  def f() { b = c = 1 }\n}\nA.f()\n",
+            "def a = new A() {\n  def f() { b = 1 }\n}\n",
+            "@A(b = 1) def c\n",
+        ] {
+            assert_eq!(at(src), [0; 0], "{src}");
+        }
+        let there =
+            crate::lint::themes::tests::lines_in("build.gradle", "a = 1\n", "NoScriptBindings");
+        assert_eq!(there, [0; 0]);
+    }
+
+    #[test]
+    fn environment_variables_of_a_pipeline() {
+        assert_eq!(
+            lines(
+                "pipeline {\n  environment { A = 'b' }\n  stages { stage('c') {\n    environment { D = 'e' }\n    steps { script { f = 1 } }\n  } }\n}\nenvironment { g = 1 }\n",
+                "NoScriptBindings"
+            ),
+            [5, 8]
+        );
+    }
+
+    #[test]
+    fn script_variables_are_looked_up_in_linear_time() {
+        let scales = |what: &str, make: &dyn Fn(usize) -> String| {
+            let run = |n: usize| {
+                std::hint::black_box(lines(&make(n), "NoScriptBindings"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 125, 2_000, 4, 8);
+        };
+        scales("names", &|n| {
+            (0..n)
+                .map(|i| format!("def a{i} = 1\na{i} = 2\nb{i} = 3\n"))
+                .collect()
+        });
+        scales("one name", &|n| {
+            "def a = 1\na = 2\nf { a -> a = 3 }\n".repeat(n)
+        });
+        scales("closures in closures", &|n| {
+            let n = n / 4;
+            format!("{}b = 1{}\n", "f { a = 1\n".repeat(n), " }".repeat(n))
+        });
+        scales("one declaration", &|n| {
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            format!("@Field def {}\na1 = 2\n", names.join(", "))
+        });
+    }
 
     #[test]
     fn loops_that_only_sleep() {

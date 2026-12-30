@@ -1,6 +1,6 @@
 # Lint
 
-`groovyfmt --lint` has 413 rules, 87 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
+`groovyfmt --lint` has 417 rules, 87 of them on by default. `groovyfmt --rules` lists them with their state under the config that applies, and `groovyfmt --explain <Rule>` prints a rule's description, why it matters, flagged code and a fixed version, whether `--lint --fix` fixes it, and the `.groovyfmt.toml` lines to turn it off (or on).
 
 The general rules are named after their [CodeNarc](https://codenarc.org/) equivalents, so existing configurations map across. The Jenkins, Gradle and Spock rules catch, in milliseconds, mistakes those tools otherwise report only when a build runs.
 
@@ -454,6 +454,7 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 | InconsistentPropertyLocking | on | a getter with `@WithReadLock` or `@WithWriteLock` whose setter has neither and only sets the field, or the other way round; not on a `volatile` field |
 | InconsistentPropertySynchronization | on | a `synchronized` (or `@Synchronized`) getter whose setter isn't and only sets the field, or the other way round, the ones Groovy generates for a property included; not on a `volatile` field |
 | NestedSynchronization | off | a `synchronized` block inside another |
+| NoScriptBindings | off | an assignment to a name that a script declares nowhere, which makes it a variable of the script's binding: not a local variable, a parameter or a `@Field`, and not in a class, a Gradle script or the `environment` of a pipeline |
 | StaticCalendarField | off | a static `Calendar` field, or one set from `Calendar.getInstance()` |
 | StaticConnection | off | a static `java.sql.Connection` field |
 | StaticDateFormatField | on | a static field set from `DateFormat.getDateInstance()` and the like, or a `DateFormat` one set from `new SimpleDateFormat(...)`, outside test files, and not where the file takes a lock around it or has a `main` method |
@@ -476,6 +477,7 @@ The Catch rules report each type of a multi-catch. Unlike CodeNarc, ReturnNullFr
 
 Where these differ from CodeNarc on purpose:
 
+- NoScriptBindings leaves alone what CodeNarc reports and is no variable of the script's binding: a parameter of a method or closure, a script's `@Field`, the variables of `for (a in b)`, `try (...)` and `catch`, the variables in the `environment { }` of a pipeline, and Gradle scripts, where `version = '1.0'` sets a property of the project.
 - A field set from `new SimpleDateFormat(...)` and declared as `DateFormat` gets one report, from StaticDateFormatField, not two.
 - DoubleCheckedLocking leaves a `volatile` field alone.
 - The InconsistentProperty rules also look at a private field with its own getter and setter, and report only a pair of which both are there.
@@ -797,6 +799,7 @@ Where these differ from CodeNarc on purpose:
 | Rule | Default | Flags |
 |---|---|---|
 | CloseWithoutCloseable | off | a `void close()` that isn't private, in a class that extends and implements nothing |
+| ClosureInGString | off | a closure in a string, `"${-> x}"`, in a [Jenkins pipeline](#jenkinsfiles) or a shared library's step or class, or in the files that the option `applyToFileNames` names |
 | Instanceof | off | `instanceof` with a type not named `...Exception` (option `ignoreTypeNames`); not in test files |
 | JUnitPublicNonTestMethod | off | a public method of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` that is no test, `setUp()` or `tearDown()`, isn't static, and has none of the annotations in the option `ignoreMethodsWithAnnotations`; not in a Spock spec |
 | JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test` |
@@ -807,6 +810,7 @@ Where these differ from CodeNarc on purpose:
 
 Where these differ from CodeNarc on purpose:
 
+- ClosureInGString looks at every pipeline that groovyfmt knows as one, not only at a file named `Jenkinsfile`.
 - CloseWithoutCloseable leaves a class or interface alone that extends or implements anything, which may be Closeable by way of another file.
 - JUnitTestMethodWithoutAssert follows calls to other methods of the file.
 - JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
@@ -1021,11 +1025,14 @@ Where these differ from CodeNarc on purpose:
 | MissingBlankLineAfterPackage | off | no blank line after the `package` line. Fixable |
 | MissingBlankLineBeforeAnnotatedField | off | a field with an annotation on a line above it, and no blank line (or comment) before that; not the first member of its class. Fixable |
 | NoTabCharacter | off | a tab anywhere in the file, reported once, at the first |
+| SpaceAfterCommentDelimiter | off | a comment whose text starts right after its `//`, `/*` or `/**`: `//text`, and not `//-----`. Fixable, but for commented-out code |
+| SpaceBeforeCommentDelimiter | off | a comment right after code, `f()// text`. Fixable |
 | TrailingComma | off | a list or map of several lines and more than one element, with its `]` on a line of its own and no comma after the last element. Fixable |
 
 Which of CodeNarc's rules on layout are here, and which are the formatter's:
 
 - A rule on the spaces within a line, on indentation, or on what formatting always does belongs to the formatter: running it is the fix. Those have no lint rule. `--import-codenarc` lists them with the setting that covers each ([migrating from CodeNarc](#migrating-from-codenarc)).
+- The two rules on the spaces around a `//` or `/*` are lint rules: formatting leaves both spaces as written, with `normalize_spacing` too.
 - A rule on where a line breaks, or on a single blank line, is a lint rule, since formatting leaves both as written. So is a rule that adds or removes a token.
 - No layout rule asks for what formatting takes away. After `--lint --fix`, formatting may still have to indent the new lines; then neither changes anything more, whichever ran first. With `max_line_length`, formatting can break a list over several lines, which TrailingComma then wants a comma in; the next `--lint --fix` adds it, and formatting keeps it.
 
@@ -1036,6 +1043,7 @@ Where these differ from CodeNarc on purpose:
 - ClassStartsWithBlankLine and ClassEndsWithBlankLine don't ask for blank lines in a class with nothing in it, and find some that CodeNarc misses since it goes by where the class starts.
 - BlankLineBeforePackage reports a run of blank lines once.
 - The Block rules also look after a brace with a comment beside it, and at a block whose header takes several lines.
+- The two rules on comments look at comments, where CodeNarc looks for `//` and `/*` in the text. So they also report a comment that CodeNarc leaves out, on a line with a quote or a `/` in it or at the start of the file, and nothing in a string or in the middle of a comment. As in CodeNarc, `//` after a `:` or a `$` isn't reported, since it is mostly part of a URL.
 - TrailingComma asks for a comma only where the `]` is on a line after the last element, for maps as for lists, and doesn't take a comma after the `]` (`[..],`) for one before it.
 
 ### Braces
@@ -1195,6 +1203,7 @@ These apply in classes whose superclass is `Specification` or ends in `Spec` or 
 - `LongLiteralWithLowerCaseL` (when turned on): the `l` becomes `L`
 - the [braces](#braces) rules (when turned on): braces around the statement, or the brace moves
 - the [layout](#layout) rules (when turned on): the blank line is added or removed, and the comma added. Every token stays as it was but that comma. ClassStartsWithBlankLine and ClassEndsWithBlankLine are only reported where a member shares the line of the brace. For `ClosureStatementOnOpeningLineOfMultipleLineClosure` the statements go on lines of their own, indented as the file is
+- `SpaceBeforeCommentDelimiter` and `SpaceAfterCommentDelimiter` (when turned on): a space is added, and the comment's text stays the same. Not after a `//` or `/*` with what may be code that is commented out (a call, a `=`, a brace or bracket, or a first word such as `def` or `return`), nor on the other lines of a run of `//` lines that has some, nor for `//noinspection`, `//region` and `//endregion`, which IntelliJ writes that way. These are only reported
 - the rules on [unnecessary code](#unnecessary-code) (when turned on): the word or statement is removed, or the condition rewritten, where the code does the same without it on Groovy 2.4 to 5. No fix is offered where a comment would be lost, where it would rewrite a condition of over 1,000 characters, nor in these cases:
   - `UnnecessaryPublicModifier`, `UnnecessaryDefInMethodDeclaration` and `UnnecessaryDefInVariableDeclaration`: what is left would start with a type that Groovy could read as a call, `foo bar() { }` in a script, or have a name in quotes after a type, which groovyfmt's parser cannot read. For `def String x` without a value, groovyfmt's own parser can't tell. A `public` that is all that declares a method becomes `def`
   - `UnnecessaryReturnKeyword`: the value starts with `{`, `/` or `$`, or on another line, or is a call like `f { }`, without a receiver or parentheses, which groovyfmt's parser reads in another way as a statement; or the method is `void`, where a Jenkins pipeline returns the value but Groovy otherwise doesn't compile it
@@ -1301,6 +1310,8 @@ npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A r
 | `// groovylint-disable-line [Rule, ...]` | its own line |
 | `// groovylint-disable-next-line [Rule, ...]` | the next line |
 
+CodeNarc's SpockMissingAssert is [SpockUnassertedCondition](#spock-specifications) here. All of these forms, `groovyfmt-ignore` included, take either name.
+
 CodeNarc reports an unused parameter on the line where its method starts, so a CodeNarc or npm-groovy-lint comment for that line covers all of the method's parameters.
 
 A report is suppressed by the line it starts on. Suppressed reports are left out everywhere: the text, `github`, JSON and SARIF output, the exit status, `--lint --fix` (which doesn't fix them) and the language server.
@@ -1395,6 +1406,8 @@ It reads these formats:
 
 Excludes and includes take CodeNarc's wildcards (`Empty*`) and comma-separated lists. Each groovyfmt rule named after a CodeNarc rule comes out true or false as the configuration says. A rule the configuration doesn't enable comes out false, since CodeNarc wouldn't run it. groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, VoidMethodReturnsValue, UnescapedDollar and NegatedInCheck keep their defaults. From a `codenarc.properties` alone, only the rules it names are set.
 
+CodeNarc's SpockMissingAssert has another name here, SpockUnassertedCondition. A configuration that turns it on sets SpockUnassertedCondition, with its severity and properties, and a comment on that line says so. One that doesn't leaves SpockUnassertedCondition at its default, as the other Spock rules.
+
 The properties a configuration sets on a rule become its [options](#options) (`UnusedVariable = { ignoreVariableNames = "a,b" }`), those of npm-groovy-lint's presets included. In a Groovy ruleset, a string, several joined with `+`, a number and a boolean are read. Where a configuration has the same rule more than once with different properties, CodeNarc runs each; so does groovyfmt for the rules that can have [several settings](#options). For the others it takes the last, and says so.
 
 A severity the configuration sets is carried over: npm-groovy-lint's `error`, `warning` and `info`, its presets' included, and CodeNarc's `priority` 1, 2 and 3, which npm-groovy-lint maps to the same three. A warning is written as `true`. A rule that npm-groovy-lint's configuration gives no severity has the one npm-groovy-lint shows for it, CodeNarc's own priority: `UnusedImport` is an info. In a CodeNarc configuration such a rule is a warning, as in groovyfmt's defaults. groovyfmt's own rules, which CodeNarc doesn't have, are warnings too. `fail_on` isn't set, since npm-groovy-lint takes its `--failon` on the command line. Both tools have the same default, `info`, so any report fails the run, and `--fail-on warning` counts what `--failon warning` does.
@@ -1402,6 +1415,7 @@ A severity the configuration sets is carried over: npm-groovy-lint's `error`, `w
 The report after the table lists, of the rules the configuration enables:
 
 - the rules groovyfmt has no equivalent for yet
+- CrapMetric, which needs a report on test coverage
 - the rules that need type information, which CodeNarc runs only on compiled code (its enhanced rules, the Jenkins CPS rules and a few others; not MissingOverrideAnnotation, which groovyfmt has for what [one file shows](#classes-and-members)). They are out of scope for a tool that reads one file at a time. JUnitAssertEqualsConstantActualValue is carried over, as the imports of a file tell groovyfmt [enough](#junit-tests).
 - the formatting rules the formatter covers, each with what covers it. Four need no setting: Indentation (`indent`, `continuation_indent`, `use_tabs`), TrailingWhitespace, ConsecutiveBlankLines and FileEndsWithoutNewline. Eighteen spacing rules need `normalize_spacing = true`, which leaves some spacing as written ([formatting](formatting.md#left-as-written)): SpaceAfterCatch, SpaceAfterClosingBrace, SpaceAfterComma, SpaceAfterFor, SpaceAfterIf, SpaceAfterMethodCallName, SpaceAfterMethodDeclarationName, SpaceAfterNotOperator, SpaceAfterOpeningBrace, SpaceAfterSemicolon, SpaceAfterSwitch, SpaceAfterWhile, SpaceAroundClosureArrow, SpaceAroundMapEntryColon, SpaceAroundOperator, SpaceBeforeClosingBrace, SpaceBeforeOpeningBrace and SpaceInsideParentheses. `indent` is set from Indentation's `spacesPerIndentLevel`, if that is a whole number from 1 to 16. `normalize_spacing` is suggested as a comment above `[lint]`, since it changes how files are formatted. SpaceAroundMapEntryColon asks for `key:value` unless it is configured, and the formatter writes `key: value`, as most configurations of the rule ask; where the source doesn't, the list says so. CodeNarc's other formatting rules count as having no equivalent.
 - the properties of the rules carried over that groovyfmt can't take, with why: it has no such option, the value is code (a variable of a Groovy ruleset) or the regular expression uses something it [doesn't support](#options)

@@ -78,6 +78,7 @@ DoubleCheckedLocking = true
 InconsistentPropertyLocking = true
 InconsistentPropertySynchronization = true
 NestedSynchronization = true
+NoScriptBindings = true
 StaticCalendarField = true
 StaticConnection = true
 StaticDateFormatField = true
@@ -188,6 +189,8 @@ MissingBlankLineAfterImports = true
 MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
+SpaceAfterCommentDelimiter = false
+SpaceBeforeCommentDelimiter = false
 TrailingComma = true
 BracesForClass = true
 BracesForForLoop = true
@@ -282,6 +285,7 @@ ExplicitLinkedListInstantiation = true
 ExplicitStackInstantiation = true
 ExplicitTreeSetInstantiation = true
 CloseWithoutCloseable = true
+ClosureInGString = false
 Instanceof = true
 JUnitPublicNonTestMethod = true
 JUnitTestMethodWithoutAssert = true
@@ -377,8 +381,11 @@ UseAssertTrueInsteadOfAssertEquals = true
 UseAssertTrueInsteadOfNegation = true
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (3):
-#   CrapMetric, NoScriptBindings, OneTopLevelClass
+# Enabled in the source, no groovyfmt equivalent yet (1):
+#   OneTopLevelClass
+
+# Enabled in the source, needs a report on test coverage, which groovyfmt doesn't read (1):
+#   CrapMetric
 
 # Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope (1):
 #   NonSerializableFieldInSerializableClass

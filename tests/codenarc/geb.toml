@@ -78,6 +78,7 @@ DoubleCheckedLocking = false
 InconsistentPropertyLocking = false
 InconsistentPropertySynchronization = false
 NestedSynchronization = false
+NoScriptBindings = false
 StaticCalendarField = false
 StaticConnection = false
 StaticDateFormatField = false
@@ -188,6 +189,8 @@ MissingBlankLineAfterImports = { doNotApplyToFileNames = "ManualsMenuModule.groo
 MissingBlankLineAfterPackage = true
 MissingBlankLineBeforeAnnotatedField = true
 NoTabCharacter = true
+SpaceAfterCommentDelimiter = true
+SpaceBeforeCommentDelimiter = true
 TrailingComma = false
 BracesForClass = true
 BracesForForLoop = true
@@ -282,6 +285,7 @@ ExplicitLinkedListInstantiation = false
 ExplicitStackInstantiation = true
 ExplicitTreeSetInstantiation = true
 CloseWithoutCloseable = false
+ClosureInGString = false
 Instanceof = false
 JUnitPublicNonTestMethod = false
 JUnitTestMethodWithoutAssert = false
@@ -377,8 +381,8 @@ UseAssertTrueInsteadOfAssertEquals = false
 UseAssertTrueInsteadOfNegation = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
 
-# Enabled in the source, no groovyfmt equivalent yet (3):
-#   OneTopLevelClass, SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter
+# Enabled in the source, no groovyfmt equivalent yet (1):
+#   OneTopLevelClass
 
 # Formatting rules groovyfmt's formatter covers (20):
 #   ConsecutiveBlankLines: runs of blank lines always collapse to one

@@ -10,6 +10,8 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
+const LAZY: &str = "ClosureInGString";
+
 pub(super) const RULES: &[Rule] = &[
     // Things to avoid (src/lint/avoided.rs)
     Rule {
@@ -19,6 +21,15 @@ pub(super) const RULES: &[Rule] = &[
         why: "A class that says it is Closeable works with `withCloseable { }`, try-with-resources and tools that look for resources left open.",
         bad: "class Pool {\n    void close() {\n        clear()\n    }\n}",
         good: "class Pool implements Closeable {\n    void close() {\n        clear()\n    }\n}",
+        fixable: false,
+    },
+    Rule {
+        name: LAZY,
+        default: false,
+        description: "a closure in a string of a Jenkins pipeline, `\"${-> x}\"`",
+        why: "Jenkins rewrites the closures of a pipeline so that it can stop and go on. The string calls the closure from code that isn't rewritten, and the build fails there.",
+        bad: "def version = '1.0'\necho \"Building ${-> version}\"",
+        good: "def version = '1.0'\necho \"Building ${version}\"",
         fixable: false,
     },
     Rule {
@@ -144,6 +155,7 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
     match kind {
         "method_invocation" | "command_chain" => print(cx, n, v),
         "instanceof_expression" => instanceof(cx, n, v),
+        "gstring_brace_interpolation" => closure_in_string(cx, n, v),
         k if super::themes::is_type(k) => class(cx, n, v),
         _ => {}
     }
@@ -183,6 +195,21 @@ fn own_print(cx: &Cx) -> bool {
     ["println", "print"]
         .iter()
         .any(|m| cx.has_method(m) || cx.sees_declaration(m))
+}
+
+/// ClosureInGString, in a pipeline or in the files that the option names.
+fn closure_in_string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
+    // `${-> x}` has its parameters here, `${{ x }}` a closure
+    let closure = n
+        .named_child(0)
+        .is_some_and(|k| matches!(k.kind(), "closure" | "closure_parameters"));
+    if closure && (cx.options.is_set(LAZY, "applyToFileNames") || cx.is_pipeline()) {
+        v.push(at(
+            n,
+            LAZY,
+            "A closure in a string fails in a Jenkins pipeline; use the value itself".into(),
+        ));
+    }
 }
 
 fn instanceof(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
@@ -446,9 +473,23 @@ pub(super) fn state(
 
 #[cfg(test)]
 mod tests {
+    use super::LAZY;
     use crate::lint::options::tests::lines as with;
     use crate::lint::themes::tests::{lines, lines_in, walk};
     use crate::lint::unnecessary::tests::{reports_only, silent};
+
+    #[test]
+    fn closures_in_strings_of_a_pipeline() {
+        let src = "a = \"${-> x} ${x}\"\nb = \"\"\"${{ x }}\n${{ -> x }}\"\"\"\nc = /${w -> w << x}/\nd = \"${x.collect { it }}\"\ne = { -> x }\n";
+        for name in ["Jenkinsfile", "Jenkinsfile.release", "vars/build.groovy"] {
+            assert_eq!(lines_in(name, src, LAZY), [1, 2, 3, 4], "{name}");
+        }
+        assert_eq!(lines_in("A.groovy", src, LAZY), [0; 0]);
+        assert_eq!(
+            lines_in("A.groovy", &format!("node {{\n{src}}}\n"), LAZY),
+            [2, 3, 4, 5]
+        );
+    }
 
     #[test]
     fn printing() {

@@ -313,13 +313,11 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 - It reads a source directory named `build`, which groovyfmt skips unless it is named.
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
 - It reports each name in a declaration such as `int m, n`. groovyfmt's UnusedVariable misses some when the declaration has a type ([#426](https://github.com/costajohnt/groovyfmt/issues/426)).
-- Its CodeNarc has 402 rules, some of them not in npm-groovy-lint's own list of 390. groovyfmt has nothing for 10 of these:
+- Its CodeNarc has 402 rules, some of them not in npm-groovy-lint's own list of 390. groovyfmt has nothing for 6 of these:
   - 5 need the compiled classes of the code: ClassNotSerializable, CpsCallFromNonCpsMethod, ExpressionInCpsMethodNotSerializable, ForbiddenCallInCpsMethod, ParameterOrReturnTypeNotSerializable
   - 1 needs a report on test coverage: CrapMetric
-  - 2 are on the spaces around `//` and `/*`: SpaceAfterCommentDelimiter, SpaceBeforeCommentDelimiter
-  - 2 have no equivalent yet: ClosureInGString, NoScriptBindings
 
-groovyfmt has 413 rules, its own included. A rule of the same name can differ in what it reports, as [above](#left-out-or-added-on-purpose). One that needs the type of an expression from another file or a library can't be exact in groovyfmt, and reports less.
+groovyfmt has 417 rules, its own included. A rule of the same name can differ in what it reports, as [above](#left-out-or-added-on-purpose). One that needs the type of an expression from another file or a library can't be exact in groovyfmt, and reports less.
 
 ## How this was made
 
