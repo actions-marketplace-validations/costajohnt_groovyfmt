@@ -41,6 +41,7 @@ mod spacing;
 pub mod syntax;
 #[doc(hidden)]
 pub mod walk;
+mod work;
 #[doc(hidden)]
 pub mod wrap;
 mod yaml;
@@ -59,19 +60,21 @@ unsafe extern "C" {
 
 // SAFETY: tree_sitter_groovy is the entry point of grammar/parser.c, compiled by build.rs. It
 // takes no arguments and returns a pointer to the grammar's static TSLanguage, which is what
-// from_raw requires. The only unsafe code in groovyfmt outside its tests.
+// from_raw requires. Outside the tests, the only other unsafe code is in `work`.
 const GROOVY: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_groovy) };
 
+// one parser per thread, reused: a file is parsed two to four times
+thread_local! {
+    static PARSER: std::cell::RefCell<Parser> = std::cell::RefCell::new({
+        work::count();
+        let mut p = Parser::new();
+        p.set_language(&GROOVY.into())
+            .expect("grammar ABI mismatch");
+        p
+    });
+}
+
 pub fn parse(src: &str) -> Tree {
-    // one parser per thread, reused: a file is parsed two to four times
-    thread_local! {
-        static PARSER: std::cell::RefCell<Parser> = std::cell::RefCell::new({
-            let mut p = Parser::new();
-            p.set_language(&GROOVY.into())
-                .expect("grammar ABI mismatch");
-            p
-        });
-    }
     // The grammar's lexer reads a NUL byte as the end of input, so a string holding one, which
     // Groovy 2.4, 3 and 4 accept, didn't parse (#184). A copy with each NUL as U+0001, also one
     // byte and taken by the same rules, is parsed instead, so every node's range is the same
@@ -82,7 +85,7 @@ pub fn parse(src: &str) -> Tree {
         std::borrow::Cow::Borrowed(src)
     };
     PARSER.with_borrow_mut(|p| {
-        parse_within(p, &src, STEPS + STEPS_PER_BYTE * src.len()).unwrap_or_else(|| {
+        parse_within(p, &src, &Limits::of(&src)).unwrap_or_else(|| {
             // A tree that is one ERROR over the first character, so that callers treat the
             // file as any other that doesn't parse and no range splits a character (`gave_up`)
             let first = src.chars().next().map_or(1, char::len_utf8);
@@ -92,41 +95,76 @@ pub fn parse(src: &str) -> Tree {
     })
 }
 
-/// Whether `tree` stands in for the tree of `src`, which took more steps than `parse` allows:
-/// it ends after the first character, where any other tree reaches the end of the file.
+/// Whether `tree` stands in for the tree of `src`, which took more work than `parse` allows:
+/// it ends after the first character, where any other tree reaches the end of the file. No file
+/// of up to 500 bytes can take that much.
 pub(crate) fn gave_up(src: &str, tree: &Tree) -> bool {
-    tree.root_node().end_byte() <= 4 && src.len() > 1_000
+    tree.root_node().end_byte() <= 4 && src.len() > 500
 }
 
-/// The parser steps a file may take: `STEPS`, and `STEPS_PER_BYTE` more for each of its bytes.
-/// Where two readings of the code stay open, the parser can redo work that grows with the
-/// nesting, so chained casts or lambdas (`(a) -> (a) -> ...`) took quadratic time: hours for a
-/// 1 MB file (#312). Of 55,000 real files none needs over 2.4 steps per byte. Steps are counted
-/// and not timed, so that a file parses, or doesn't, the same way on every machine.
-const STEPS: usize = 1_000_000;
-const STEPS_PER_BYTE: usize = 5;
+/// How much work parsing a file may take. All of it is counted and none of it timed, so that a
+/// file parses, or doesn't, the same way on every machine.
+struct Limits {
+    /// Where two readings of the code stay open, the parser can redo work that grows with the
+    /// nesting, so chained casts or lambdas (`(a) -> (a) -> ...`) took quadratic time: hours for
+    /// a 1 MB file (#312). Of 55,000 real files none needs over 2.4 steps per byte.
+    steps: usize,
+    /// Lists of nodes made (`work::lists`). A step is a small one only where the code parses. At
+    /// each syntax error the parser tries to close everything still open, a node each, so 4 KB
+    /// of `}-` took seconds in 14,000 steps (#411). Of 39,550 real files none needs over 7,000.
+    lists: usize,
+    /// What syntax errors leave open (`work::open`), for the work after them that takes little
+    /// memory at first. The readings they leave are compared at the end of the file, in one step
+    /// that no limit can stop once it has begun and that took 1.7 GB for 8 KB of `{!}`, about
+    /// 100 bytes for each one counted here. And at each error the parser looks back over those
+    /// before (`%$<`). In those files it stays under 4,000.
+    open: usize,
+}
 
-/// `src` parsed in at most `limit` steps, or None.
-fn parse_within(p: &mut Parser, src: &str, limit: usize) -> Option<Tree> {
+impl Limits {
+    fn of(src: &str) -> Self {
+        Limits {
+            steps: 1_000_000 + 5 * src.len(),
+            lists: 1_000_000 + src.len(),
+            open: 2_000_000,
+        }
+    }
+}
+
+/// `src` parsed within `limits`, or None.
+fn parse_within(p: &mut Parser, src: &str, limits: &Limits) -> Option<Tree> {
+    work::reset();
+    let over = || work::lists() > limits.lists || work::open() > limits.open;
     // tree-sitter calls back once per 100 steps (OP_COUNT_PER_PARSER_CALLBACK_CHECK)
-    let mut left = limit / 100;
+    let mut left = limits.steps / 100;
     let mut count = |_: &tree_sitter::ParseState| {
-        if left == 0 {
+        if left == 0 || over() {
             return std::ops::ControlFlow::Break(());
         }
         left -= 1;
         std::ops::ControlFlow::Continue(())
     };
     let options = tree_sitter::ParseOptions::new().progress_callback(&mut count);
+    // With much code open, 100 steps can hold dozens of errors that take a second each. So then
+    // the parser gets its text in pieces of a token or two, and past a limit it is told that the
+    // text ends. A piece holds at least one whole character.
     let bytes = src.as_bytes();
-    let tree = p.parse_with_options(
-        &mut |i, _| bytes.get(i..).unwrap_or_default(),
-        None,
-        Some(options),
-    );
-    if tree.is_none() {
+    let mut cut = false;
+    let mut read = |from: usize, _| {
+        cut |= over();
+        let most = match work::nodes() {
+            _ if cut => 0,
+            0..5_000 => 32_768,
+            _ => 4,
+        };
+        let rest = bytes.get(from..).unwrap_or_default();
+        &rest[..most.min(rest.len())]
+    };
+    let tree = p.parse_with_options(&mut read, None, Some(options));
+    if cut || tree.is_none() {
         // else the next parse would resume this one
         p.reset();
+        return None;
     }
     tree
 }
@@ -1282,6 +1320,79 @@ mod tests {
         }
         // and the parser starts afresh on the next file
         assert!(!super::parse("x = 1\n").root_node().has_error());
+    }
+
+    #[test]
+    fn a_file_of_endless_errors_does_not_parse() {
+        // (#411) Two that run into the limit on lists, and two into the one on what errors
+        // leave open, with few lists by then. If those fail after an update of tree-sitter,
+        // look at the sizes in work.rs.
+        for (signs, by_lists) in [("}-", true), (",+", true), ("{!}", false), ("%$<", false)] {
+            let src = signs.repeat(65_536 / signs.len());
+            let (errors, total) = crate::syntax::check(std::path::Path::new(""), &src);
+            assert_eq!((total, errors[0].line), (1, 1), "{signs}");
+            assert_eq!(errors[0].message, crate::syntax::GAVE_UP, "{signs}");
+            assert!(crate::lint::lint(&src).is_err(), "{signs}");
+            let limits = super::Limits::of(&src);
+            let (lists, open) = work(&src);
+            assert_eq!(lists > limits.lists, by_lists, "{signs}");
+            assert_eq!(open > limits.open, !by_lists, "{signs}");
+            // it stopped soon after the limit
+            assert!(lists < 2 * limits.lists, "{signs}");
+            assert!(open < 2 * limits.open, "{signs}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_file_past_a_limit_is_known_for_one() {
+        // the two that make the most lists for their length
+        for signs in [";-}", "};!"] {
+            let of = |bytes: usize| {
+                let src = signs.repeat(bytes / signs.len());
+                let limits = super::Limits::of(&src);
+                let whole = super::PARSER
+                    .with_borrow_mut(|p| super::parse_within(p, &src, &limits).is_some());
+                (whole, super::gave_up(&src, &super::parse(&src)))
+            };
+            assert_eq!(of(500), (true, false), "{signs}");
+            assert_eq!(of(1_000), (false, true), "{signs}");
+        }
+    }
+
+    /// The lists and what errors leave open, of one parse of `src`.
+    fn work(src: &str) -> (usize, usize) {
+        super::PARSER.with_borrow_mut(|p| super::parse_within(p, src, &super::Limits::of(src)));
+        (crate::work::lists(), crate::work::open())
+    }
+
+    #[test]
+    fn a_file_with_many_errors_keeps_their_positions() {
+        let method = "  def f(int a) {\n    if (a) { return [a: 1, b: \"${a}\"] }\n    g(a)\n  }\n";
+        // one error in a long file, and one in each of 2,000 methods
+        let methods = method.repeat(2_000);
+        let one = format!("class A {{\n{methods}  def x = = 1\n{methods}}}\n");
+        let each = format!("class A {{\n{}}}\n", methods.replace("g(a)", "g(a"));
+        for (src, line) in [(one, 8_002), (each, 4)] {
+            let (errors, _) = crate::syntax::check(std::path::Path::new(""), &src);
+            assert!(errors[0].line.abs_diff(line) <= 1, "{}", errors[0].line);
+            let limits = super::Limits::of(&src);
+            let (lists, open) = work(&src);
+            assert!(lists * 10 < limits.lists, "{lists}");
+            assert!(open * 5 < limits.open, "{open}");
+        }
+        // code without an error leaves nothing open
+        assert_eq!(work(&method.repeat(100)).1, 0);
+    }
+
+    #[test]
+    fn work_is_the_same_whatever_was_parsed_before() {
+        let src = "{!}".repeat(500);
+        let first = std::thread::scope(|s| s.spawn(|| work(&src).1).join().unwrap());
+        assert!(first > 0);
+        for before in ["foo { a(1) }\n", "}-", "(", "{!}"] {
+            work(&before.repeat(1_000));
+            assert_eq!(work(&src).1, first, "{before}");
+        }
     }
 
     #[test]

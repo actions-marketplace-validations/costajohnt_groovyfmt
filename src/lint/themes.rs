@@ -1737,6 +1737,7 @@ pub(super) mod tests {
     /// What the walk of these rules alone finds in `src`, for measuring it: some of the
     /// other rules are slow on code nested hundreds deep.
     pub fn walk(src: &str) -> Vec<Violation> {
+        crate::work::count();
         let mut p = tree_sitter::Parser::new();
         p.set_language(&crate::GROOVY.into()).unwrap();
         let tree = p.parse(src, None).unwrap();

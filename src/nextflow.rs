@@ -41,8 +41,9 @@ pub fn parse(path: &Path, src: &str) -> (Tree, Types) {
 /// `parse`, for the text of a `.nf` file.
 pub fn parse_script(src: &str) -> (Tree, Types) {
     let tree = crate::parse(src);
+    // a file with thousands of types may be too much work before they are blanked, and not after
     let groovy = !tree.root_node().has_error();
-    if groovy && !ternary(&tree, src) || crate::gave_up(src, &tree) {
+    if groovy && !ternary(&tree, src) {
         return (tree, Types::default());
     }
     let types = Types(types(src));
