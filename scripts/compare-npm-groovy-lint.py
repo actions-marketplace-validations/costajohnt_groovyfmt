@@ -657,7 +657,8 @@ def fix(p):
     os.makedirs(at('gfs') + '/.git', exist_ok=True)
     toml = subprocess.run([A.groovyfmt, '--import-codenarc', config(p)], capture_output=True, text=True, check=True).stdout
     with open(at('gfs') + '/.groovyfmt.toml', 'w') as o:
-        o.write('normalize_spacing = true\n' + toml)
+        # a converted configuration has it itself where the project's rules on spaces are on
+        o.write(toml if re.search(r'(?m)^normalize_spacing', toml) else 'normalize_spacing = true\n' + toml)
     r = subprocess.run([A.groovyfmt, '.'], cwd=f'{at("gfs")}/{p[2]}', capture_output=True, text=True, errors='replace')
     if r.returncode > 1:
         print(r.stderr[-500:])

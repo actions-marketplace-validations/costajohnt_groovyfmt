@@ -397,7 +397,7 @@ pub fn lint_file(path: &Path, src: &str) -> Result<Vec<Violation>, &'static str>
 /// `lint_file`, with `base` telling whether a superclass declared elsewhere is a Spock spec
 /// and caching the Gradle files around a build script (`Projects::spec_base`).
 pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation>, &'static str> {
-    let tree = crate::parse(src);
+    let (tree, types) = crate::nextflow::parse(path, src);
     if tree.root_node().has_error() {
         return Err("parse error");
     }
@@ -514,6 +514,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     if base.themes.any(themes::GENERIC) {
         generic::check(base.themes, &nodes, &mut run, &mut v);
     }
+    types.correct(src, &mut v);
     suppress::apply(src, &source, &directives, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();

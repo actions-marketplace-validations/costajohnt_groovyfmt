@@ -36,6 +36,8 @@ pub struct Style {
     pub use_tabs: bool,
     /// Also normalize the spaces between tokens within a line (see `spacing`).
     pub normalize_spacing: bool,
+    /// The spaces around the `:` of a map entry, with `normalize_spacing`.
+    pub map_entry_colon: MapColon,
     /// Wrap lines longer than this many columns where that is safe (see `wrap`); `None`
     /// never adds a line break.
     pub max_line_length: Option<usize>,
@@ -49,8 +51,50 @@ impl Default for Style {
             indent_after_labels: false,
             use_tabs: false,
             normalize_spacing: false,
+            map_entry_colon: MapColon::default(),
             max_line_length: None,
         }
+    }
+}
+
+/// Which sides of the `:` of a map entry or named argument have a space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapColon {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl Default for MapColon {
+    /// `key: value`
+    fn default() -> Self {
+        MapColon {
+            before: false,
+            after: true,
+        }
+    }
+}
+
+impl MapColon {
+    /// The names of `map_entry_colon`.
+    const NAMES: [(&'static str, MapColon); 4] = [
+        ("after", MapColon::new(false, true)),
+        ("before", MapColon::new(true, false)),
+        ("both", MapColon::new(true, true)),
+        ("none", MapColon::new(false, false)),
+    ];
+
+    pub const fn new(before: bool, after: bool) -> MapColon {
+        MapColon { before, after }
+    }
+
+    pub fn from_name(name: &str) -> Option<MapColon> {
+        let of = Self::NAMES.iter().find(|(n, _)| *n == name);
+        of.map(|(_, c)| *c)
+    }
+
+    pub fn name(self) -> &'static str {
+        let of = Self::NAMES.iter().find(|(_, c)| *c == self);
+        of.map_or("after", |(n, _)| n)
     }
 }
 
@@ -306,7 +350,7 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
         line_start = line_end + 1;
     }
     if style.normalize_spacing {
-        if !crate::spacing::respace(src, tree, &mut out, &bodies, tab) {
+        if !crate::spacing::respace(src, tree, &mut out, &bodies, tab, style.map_entry_colon) {
             return Err("spacing did not settle");
         }
     } else if shifted.iter().any(Option::is_some) {

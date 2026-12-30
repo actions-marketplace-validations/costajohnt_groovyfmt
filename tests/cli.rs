@@ -2530,6 +2530,98 @@ fn a_build_package_under_src_is_source_and_gradle_output_is_not() {
 }
 
 #[test]
+fn a_build_directory_with_scripts_of_its_own_is_source() {
+    // a pipeline repository that keeps its scripts in `build`, beside a build.gradle
+    let d = Dir::new("buildsources");
+    d.write(".git/HEAD", "");
+    d.write(".gitignore", ".gradle\nbuilds/\nrebuild\n!build\n# build\n");
+    d.write("p/build.gradle", "");
+    d.write("p/build/pipeline.groovy", UGLY);
+    d.write("p/build/common/Step.groovy", UGLY);
+    // output, which has only directories
+    d.write("q/pom.xml", "");
+    d.write("q/build/tmp/T.groovy", UGLY);
+    let found = "p/build/common/Step.groovy\np/build/pipeline.groovy\n";
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), found);
+    let o = run(&d.0.join("p"), &["--check", "."], None);
+    assert_eq!(
+        stdout(&o),
+        "build/common/Step.groovy\nbuild/pipeline.groovy\n"
+    );
+    // a repository that ignores a `build` anywhere has output there
+    for ignored in [
+        "build",
+        "/build/",
+        "**/build/**",
+        "app/build/",
+        "x\r\nbuild\r\n",
+    ] {
+        for at in [".gitignore", "p/.gitignore"] {
+            d.write(".gitignore", "");
+            d.write("p/.gitignore", "");
+            d.write(at, ignored);
+            let o = run(&d.0, &["--check"], None);
+            assert_eq!(stdout(&o), "", "{ignored:?} in {at}");
+        }
+    }
+    // one `.gitignore` is enough, but without any, or without git, nothing says it isn't output
+    std::fs::remove_file(d.0.join("p/.gitignore")).unwrap();
+    d.write(".gitignore", "");
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), found);
+    std::fs::remove_file(d.0.join(".gitignore")).unwrap();
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
+    d.write(".gitignore", "");
+    std::fs::remove_dir_all(d.0.join(".git")).unwrap();
+    assert_eq!(stdout(&run(&d.0, &["--check"], None)), "");
+}
+
+#[test]
+fn npm_groovy_lints_yaml_configuration_is_read() {
+    let d = Dir::new("npm-config-yaml");
+    d.write("A.groovy", "import a.B\nf();\n");
+    let yaml = "# ours\nextends: recommended\nrules:\n  imports.UnusedImport: off\n  UnnecessarySemicolon:\n    severity: error\n  Indentation: { spacesPerIndentLevel: 2 }\n";
+    let json = r#"{"extends": "recommended", "rules": {"imports.UnusedImport": "off", "UnnecessarySemicolon": {"severity": "error"}, "Indentation": {"spacesPerIndentLevel": 2}}}"#;
+    let table = |name: &str, text: &str| {
+        let f = d.write(name, text);
+        let o = run(&d.0, &["--import-codenarc", name], None);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let lint = run(&d.0, &["--lint"], None);
+        std::fs::remove_file(f).unwrap();
+        (
+            stdout(&o).replace(name, ""),
+            stdout(&lint),
+            stderr(&lint).replace(name, ""),
+        )
+    };
+    let of_json = table(".groovylintrc.json", json);
+    assert!(of_json.0.contains("\nindent = 2\n") && of_json.1.contains("(error)"));
+    for name in [".groovylintrc.yml", ".groovylintrc.yaml"] {
+        assert_eq!(table(name, yaml), of_json, "{name}");
+    }
+    // JSON is YAML
+    assert_eq!(table(".groovylintrc.yml", json), of_json);
+    // a rule by its options, a file by --config
+    let f = d.write("lint.yml", "rules: {UnnecessarySemicolon: info}\n");
+    let o = run(&d.0, &["--lint", "--config", "lint.yml"], None);
+    assert!(stdout(&o).contains("UnnecessarySemicolon") && !stdout(&o).contains("UnusedImport"));
+    std::fs::remove_file(f).unwrap();
+    for (bad, why) in [
+        ("rules: [", "line"),
+        (
+            "rules:\n  A: 1\n  A: 2\n",
+            "line 3: a key that is there twice",
+        ),
+        ("- a\n", "not a configuration for npm-groovy-lint"),
+        ("rules: !!js/function 'x'\n", "tag"),
+    ] {
+        d.write(".groovylintrc.yml", bad);
+        let o = run(&d.0, &["--lint"], None);
+        assert_eq!((o.status.code(), stdout(&o)), (Some(2), String::new()));
+        assert!(stderr(&o).contains(why), "{bad:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
 fn a_build_package_in_a_source_set_outside_src_is_source() {
     // #173: a shared library keeps sources in `src`, `vars` and `test/groovy`, with no
     // `src/test`; `build` packages there are source, Gradle's output beside them is not
@@ -4435,13 +4527,50 @@ fn nextflow_files_are_linted_with_npm_groovy_lints_configuration() {
             "{f}"
         );
     }
-    // Nextflow's typed syntax isn't Groovy
-    d.write(
-        "main.nf",
-        "process p {\n  input:\n  names: List<String> = ['a']\n}\n",
+}
+
+/// Nextflow's types, which aren't Groovy, are read in a `.nf` file, and nowhere else.
+#[test]
+fn nextflow_types_are_read_in_nextflow_files() {
+    let d = Dir::new("nf-types");
+    let src = "import a.B\nparams {\n    names: List<B> = ['a'];\n    index: Path?\n}\ndef f(n: Integer) -> Boolean {\n    def x: int = 1;\n    n > 0\n}\n";
+    d.write("main.nf", src);
+    d.write("a.groovy", src);
+    let npm = "{\"rules\": {\"UnnecessarySemicolon\": \"error\", \"UnusedVariable\": \"error\"}}";
+    d.write(".groovylintrc.json", npm);
+    let lint = |args: &[&str], stdin| {
+        let out = stdout(&run(&d.0, args, stdin));
+        let found = out.lines().filter(|l| l.contains(".nf:"));
+        let place = |l: &str| l.split(": ").take(2).collect::<Vec<_>>().join(" ");
+        found.map(place).collect::<Vec<_>>()
+    };
+    let want = [
+        "main.nf:3:27 UnnecessarySemicolon",
+        "main.nf:7:9 UnusedVariable",
+        "main.nf:7:19 UnnecessarySemicolon",
+    ];
+    assert_eq!(lint(&["--lint", "main.nf"], None), want);
+    let named = ["--lint", "--stdin", "--stdin-filepath", "main.nf"];
+    assert_eq!(lint(&named, Some(src)), want);
+    let o = run(
+        &d.0,
+        &["--lint", "--output-format", "json", "a.groovy"],
+        None,
     );
-    let o = run(&d.0, &["--lint", "--output-format", "json"], None);
     assert!(stdout(&o).contains("ParseError"), "{}", stdout(&o));
+    let o = run(&d.0, &["--syntax", "--force", "main.nf"], None);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(!run(&d.0, &["--syntax", "a.groovy"], None).status.success());
+    // an error is where it is in the file, in the file's words
+    d.write("b.nf", "a: B?\nx = [1 2]\n");
+    let o = run(&d.0, &["--syntax", "--force", "b.nf"], None);
+    assert!(stdout(&o).starts_with("b.nf:2:"), "{}", stdout(&o));
+    // the fixes leave the types as they are
+    run(&d.0, &["--lint", "--fix", "main.nf"], None);
+    assert_eq!(
+        d.read("main.nf"),
+        src.replace("'];", "']").replace("= 1;", "= 1")
+    );
 }
 
 /// `--lint` says once that it leaves the rules on layout to the formatter.
@@ -4610,8 +4739,10 @@ fn npm_groovy_lints_configurations_that_are_not_read() {
     for (name, why) in [
         (".groovylintrc.js", "as groovyfmt doesn't run JavaScript"),
         (".groovylintrc.cjs", "as groovyfmt doesn't run JavaScript"),
-        (".groovylintrc.yml", "as groovyfmt reads only the JSON form"),
-        (".groovylintrc", "as groovyfmt reads only the JSON form"),
+        (
+            ".groovylintrc",
+            "as npm-groovy-lint 19 can't either: its name has to end in .json, .yml or .yaml",
+        ),
     ] {
         let f = d.write(name, "throw 1\n");
         let warning = format!(

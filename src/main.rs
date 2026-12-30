@@ -839,7 +839,8 @@ fn stdin(res: &mut Resolver, a: &Args) -> i32 {
             } else {
                 eprintln!("groovyfmt: {name}: not formatted: {why}");
             }
-            report_syntax(&name, &syntax::check(&src), github, to_stderr);
+            let at = path.unwrap_or(Path::new(""));
+            report_syntax(&name, &syntax::check(at, &src), github, to_stderr);
             std::process::exit(2);
         }
     };
@@ -864,7 +865,7 @@ fn fmt(files: &[PathBuf], links: &HashMap<PathBuf, PathBuf>, cfgs: &Configs, a: 
         let fallback = groovyfmt::wrap::take_fallback();
         let r = match formatted {
             Outcome::Unchanged => Ok(None),
-            Outcome::Skipped(why) => Err((why, diag_if(want_diag, &src))),
+            Outcome::Skipped(why) => Err((why, diag_if(want_diag, p, &src))),
             Outcome::Formatted(out) if check => {
                 Ok(Some((Ok(()), a.diff.then(|| patch_for(p, &src, &out)))))
             }
@@ -1017,7 +1018,7 @@ fn lint_files(
         };
         let violations = match lint::run(name, real, &src, cfg, &projects) {
             Ok(vs) => vs,
-            Err(why) => return Ok(Err((why, diag_if(want_diag, &src)))),
+            Err(why) => return Ok(Err((why, diag_if(want_diag, name, &src)))),
         };
         // with too much work for the patterns, a report with a fix can be missing here
         let refused = lint::refused();
@@ -1278,7 +1279,9 @@ fn lint_files(
 /// `--syntax`: parse only, and report every file that doesn't parse cleanly.
 fn syntax(files: &[PathBuf], a: &Args) -> i32 {
     let t = Instant::now();
-    let results = par_map(files, |p| read(p).map(|src| src.map(|s| syntax::check(&s))));
+    let results = par_map(files, |p| {
+        read(p).map(|src| src.map(|s| syntax::check(p, &s)))
+    });
     let mut out = Out::new(a.format, a.verbose || a.strict);
     let mut bad = 0usize;
     for (path, r) in files.iter().zip(results) {
@@ -1472,7 +1475,7 @@ fn suggest_style(files: &[PathBuf], cfgs: &Configs) -> i32 {
 fn errors(files: &[PathBuf]) -> i32 {
     let rows = par_map(files, |p| {
         let Ok(src) = read(p)? else { return Ok(None) };
-        let tree = groovyfmt::parse(&src);
+        let tree = groovyfmt::nextflow::parse(p, &src).0;
         let Some((e, parent)) = groovyfmt::first_error(&tree) else {
             return Ok(None);
         };
@@ -1500,7 +1503,7 @@ fn errors(files: &[PathBuf]) -> i32 {
 fn tree(files: &[PathBuf]) -> i32 {
     for f in files {
         match read(f) {
-            Ok(Ok(src)) => say(&groovyfmt::parse(&src).root_node().to_sexp()),
+            Ok(Ok(src)) => say(&groovyfmt::nextflow::parse(f, &src).0.root_node().to_sexp()),
             Ok(Err(why)) => eprintln!("groovyfmt: {}: {why}", shown(f)),
             Err(e) => eprintln!("groovyfmt: {e}"),
         }

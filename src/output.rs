@@ -69,10 +69,10 @@ pub fn shown(p: &Path) -> String {
 /// Where a file failed to parse: the first places, and how many there are in all.
 pub type Diag = (Vec<SyntaxError>, usize);
 
-/// `diag` for a skipped file whose reasons are listed (`-v`, `--strict`), else nothing.
-pub fn diag_if(listed: bool, src: &str) -> Diag {
+/// The places in `src`, the text of `path`, a skipped file whose reasons are listed (`-v`, `--strict`), else nothing.
+pub fn diag_if(listed: bool, path: &Path, src: &str) -> Diag {
     if listed {
-        syntax::check(src)
+        syntax::check(path, src)
     } else {
         Diag::default()
     }

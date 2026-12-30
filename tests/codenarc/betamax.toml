@@ -1,8 +1,9 @@
 # groovyfmt --import-codenarc config/codenarc/codenarc.xml
 # (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.3 presets)
 
-# The formatter covers some formatting rules the source enables with this setting:
-# normalize_spacing = true
+# for the rules on spaces the source turns on
+normalize_spacing = true
+map_entry_colon = "none"
 
 [lint]
 UnusedImport = true
@@ -408,7 +409,7 @@ UseAssertTrueInsteadOfNegation = true
 #   SpaceAfterSwitch: normalize_spacing = true
 #   SpaceAfterWhile: normalize_spacing = true
 #   SpaceAroundClosureArrow: normalize_spacing = true
-#   SpaceAroundMapEntryColon: normalize_spacing writes `key: value`, where the source asks for `key:value`
+#   SpaceAroundMapEntryColon: normalize_spacing = true
 #   SpaceAroundOperator: normalize_spacing = true
 #   SpaceBeforeClosingBrace: normalize_spacing = true
 #   SpaceBeforeOpeningBrace: normalize_spacing = true
