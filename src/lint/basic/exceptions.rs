@@ -1,8 +1,8 @@
 //! Rules on `throw`, `catch` and `finally`, and code a jump leaves unreachable.
 
 use super::super::ast::{
-    Lazy, annotations, is_comment, is_jump, is_method, next_statement, prev_statement, same_frame,
-    unparen,
+    Lazy, annotations, first_named, is_comment, is_jump, is_method, next_statement, prev_statement,
+    same_frame, unparen,
 };
 use super::super::{Violation, at, quoted};
 use crate::text;
@@ -191,7 +191,7 @@ pub(super) fn exception_like(name: &str) -> bool {
 /// MissingNewInThrowStatement: `throw RuntimeException('x')`, which calls a method that
 /// doesn't exist instead of creating the exception.
 pub(super) fn missing_new(src: &str, n: Node, v: &mut Vec<Violation>) {
-    let Some(e) = n.named_child(0).map(unparen) else {
+    let Some(e) = first_named(n).map(unparen) else {
         return;
     };
     // `throw RuntimeException('x')`, or `throw RuntimeException`, which throws a Class

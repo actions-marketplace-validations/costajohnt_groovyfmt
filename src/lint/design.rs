@@ -4,7 +4,7 @@
 //! Types are judged by name, as CodeNarc does before it resolves them. Where a rule differs
 //! otherwise the function's comment says so.
 
-use super::ast::{annotations, has_modifier, params, unparen};
+use super::ast::{annotations, first_named, has_modifier, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{CLASS_SHAPE, CONFUSING_NAMES, Cx, members, name_of, named_types, type_name};
 use super::unused::{index, uses};
@@ -547,7 +547,7 @@ pub(super) fn assignment(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// What a returned expression can be, through parentheses and `a ? b : c`.
 fn results<'t>(ret: &Node<'t>) -> Vec<Node<'t>> {
     let mut out = Vec::new();
-    let mut stack: Vec<Node> = ret.named_child(0).into_iter().collect();
+    let mut stack: Vec<Node> = first_named(*ret).into_iter().collect();
     while let Some(e) = stack.pop().map(unparen) {
         if e.kind() == "ternary_expression" {
             stack.extend(e.child_by_field_name("consequence"));

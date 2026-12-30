@@ -3,7 +3,7 @@
 
 use super::has_interpolation;
 use crate::text;
-use std::cell::{LazyCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tree_sitter::Node;
@@ -82,13 +82,11 @@ pub(super) fn call<'a>(n: Node<'a>, src: &'a Source<'a>) -> Option<Call<'a>> {
                     } else {
                         this_qualified(f, src)?
                     };
-                    if let Some(a) = e.child_by_field_name("arguments") {
-                        let mut c = a.walk();
-                        args.extend(
-                            a.named_children(&mut c)
-                                .filter(|x| !x.kind().contains("comment")),
-                        );
-                    }
+                    args.extend(
+                        e.child_by_field_name("arguments")
+                            .into_iter()
+                            .flat_map(named),
+                    );
                     args.extend(e.child_by_field_name("closure"));
                     f
                 }
@@ -124,9 +122,10 @@ pub(super) fn this_qualified<'a>(n: Node<'a>, src: &str) -> Option<Node<'a>> {
 /// and the ones beside it, which tree-sitter finds from the root down each time.
 ///
 /// Also the statements that are one command. The grammar reads a chain of commands, `a b c d`
-/// for `a(b).c(d)`, as a statement for each name, and `label foo/* */(x)` as two: the second
-/// is the statement right after a bare identifier, on the same line. They pair up from the
-/// left: in `a b c d`, `b` is the second half of a command and takes no argument.
+/// for `a(b).c(d)`, as a statement for each name, and `label foo/* */(x)` and `label /* */ x`
+/// as two: the second is the statement right after a bare identifier, on the same line, comments
+/// aside. They pair up from the left: in `a b c d`, `b` is the second half of a command and takes
+/// no argument.
 pub(crate) struct Source<'a> {
     text: &'a str,
     root: Node<'a>,
@@ -140,11 +139,46 @@ pub(crate) struct Source<'a> {
 type Names = Rc<HashMap<String, Vec<usize>>>;
 
 /// A `Source` made for the first check that needs it: most files have nothing to ask it.
-pub(crate) type Lazy<'a> = LazyCell<Source<'a>, Box<dyn FnOnce() -> Source<'a> + 'a>>;
+pub(crate) struct Lazy<'a> {
+    text: &'a str,
+    root: Node<'a>,
+    source: OnceCell<Source<'a>>,
+    /// How many nodes `up` has looked for from the root
+    climbed: Cell<u32>,
+}
 
 /// `Source::new`, when it's needed.
 pub(super) fn lazy<'a>(text: &'a str, root: Node<'a>) -> Lazy<'a> {
-    LazyCell::new(Box::new(move || Source::new(text, root)))
+    Lazy {
+        text,
+        root,
+        source: OnceCell::new(),
+        climbed: Cell::new(0),
+    }
+}
+
+impl<'a> Lazy<'a> {
+    /// The node around `n`, for a check that asks for nothing else. tree-sitter's `parent()`
+    /// walks down from the root, which is as slow as the code is deep, while a `Source` takes
+    /// a look at every node of the file. So the first few nodes are looked for from the root,
+    /// and a file with more of them gets its `Source`.
+    pub fn up(&self, n: Node<'a>) -> Option<Node<'a>> {
+        const FEW: u32 = 32;
+        if self.source.get().is_none() && self.climbed.get() < FEW {
+            self.climbed.set(self.climbed.get() + 1);
+            return n.parent();
+        }
+        self.parent(n)
+    }
+}
+
+impl<'a> std::ops::Deref for Lazy<'a> {
+    type Target = Source<'a>;
+
+    fn deref(&self) -> &Source<'a> {
+        self.source
+            .get_or_init(|| Source::new(self.text, self.root))
+    }
 }
 
 struct Place<'a> {
@@ -161,19 +195,26 @@ impl<'a> Source<'a> {
     /// `root` is of the tree of `text`; only named nodes of that tree can be asked about.
     pub fn new(text: &'a str, root: Node<'a>) -> Source<'a> {
         let mut places: HashMap<usize, Place> = HashMap::new();
-        // the nodes around the one at hand, each with the last named node seen in it
-        let mut around: Vec<(Node, Option<Node>)> = Vec::new();
+        // the nodes around the one at hand, each with the last named node seen in it, and
+        // whether it is a statement that can take the next one as its argument
+        let mut around: Vec<(Node, Option<Node>, bool)> = Vec::new();
         crate::preorder_depth(root, |n, depth| {
             around.truncate(depth);
             if n.is_named() {
                 let parent = around.last().map(|p| p.0);
                 let before = around.last_mut().and_then(|p| p.1.replace(n));
-                let mut second = false;
                 if let Some(b) = before
                     && let Some(place) = places.get_mut(&b.id())
                 {
                     place.after = Some(n);
-                    second = !place.second && takes(b, n);
+                }
+                let mut second = false;
+                if let Some((_, _, open)) = around.last_mut() {
+                    let beside = before.is_some_and(|b| *open && on_one_line(b, n));
+                    if !beside || !is_comment(n) {
+                        second = beside;
+                        *open = !second && is_bare_name(n);
+                    }
                 }
                 let place = Place {
                     node: n,
@@ -184,7 +225,7 @@ impl<'a> Source<'a> {
                 };
                 places.insert(n.id(), place);
             }
-            around.push((n, None));
+            around.push((n, None, false));
             true
         });
         Source {
@@ -219,8 +260,8 @@ impl<'a> Source<'a> {
     }
 
     /// The statement that is the argument of the bare identifier `n`.
-    fn argument(&self, n: Node) -> Option<Node<'a>> {
-        self.after(n).filter(|a| self.is_argument(*a))
+    pub fn argument(&self, n: Node) -> Option<Node<'a>> {
+        next_statement(self, n).filter(|a| self.is_argument(*a))
     }
 
     fn is_argument(&self, n: Node) -> bool {
@@ -253,13 +294,14 @@ impl<'a> Source<'a> {
     }
 }
 
-/// Whether the statement `n` is a bare identifier and `next`, the node after it, is on its
-/// line: the two halves of a command, if `n` isn't one itself.
-fn takes(n: Node, next: Node) -> bool {
-    n.kind() == "expression_statement"
-        && next.start_position().row == n.end_position().row
-        && !is_comment(next)
-        && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
+/// Whether `next` starts on the line that `n` ends on.
+fn on_one_line(n: Node, next: Node) -> bool {
+    next.start_position().row == n.end_position().row
+}
+
+/// Whether the statement `n` is an identifier and no more, as the first half of a command is.
+fn is_bare_name(n: Node) -> bool {
+    n.kind() == "expression_statement" && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
 }
 
 impl std::ops::Deref for Source<'_> {
@@ -282,17 +324,39 @@ pub(super) fn statements<'a>(body: Node<'a>, src: &Source) -> Vec<Node<'a>> {
 /// Without wrapping parentheses.
 pub(super) fn unparen(mut n: Node) -> Node {
     while n.kind() == "parenthesized_expression"
-        && let Some(c) = in_parens(n)
+        && let Some(c) = first_named(n)
     {
         n = c;
     }
     n
 }
 
-/// What the parentheses `n` are around, which a comment can come before.
-pub(super) fn in_parens(n: Node) -> Option<Node> {
+/// The first named child of `n` that is no comment: what parentheses are around, what a
+/// `return` or `throw` is of, the first argument of a list. The grammar puts a comment anywhere
+/// after a node's first token, so that `named_child(0)` can be one, but not in a node that starts
+/// with that child: an `expression_statement` never starts with a comment.
+pub(super) fn first_named(n: Node) -> Option<Node> {
+    let first = n.named_child(0)?;
+    if !is_comment(first) {
+        return Some(first);
+    }
     let mut c = n.walk();
     n.named_children(&mut c).find(|x| !is_comment(*x))
+}
+
+/// The named children of `n`, without comments.
+pub(super) fn named(n: Node) -> Vec<Node> {
+    let mut c = n.walk();
+    n.named_children(&mut c)
+        .filter(|x| !is_comment(*x))
+        .collect()
+}
+
+/// The one named child of `n`, comments aside: `None` when there are more.
+pub(super) fn only_named(n: Node) -> Option<Node> {
+    let mut c = n.walk();
+    let mut all = n.named_children(&mut c).filter(|x| !is_comment(*x));
+    all.next().filter(|_| all.next().is_none())
 }
 
 pub(crate) fn is_comment(n: Node) -> bool {
@@ -486,10 +550,10 @@ pub(super) fn call_args(n: Node) -> Option<Node> {
 }
 
 /// The node above `n`, past any parentheses.
-pub(super) fn parent_past_parens(n: Node) -> Option<Node> {
-    let mut up = n.parent();
+pub(super) fn parent_past_parens<'a>(tree: &Lazy<'a>, n: Node<'a>) -> Option<Node<'a>> {
+    let mut up = tree.up(n);
     while let Some(p) = up.filter(|p| p.kind() == "parenthesized_expression") {
-        up = p.parent();
+        up = tree.up(p);
     }
     up
 }

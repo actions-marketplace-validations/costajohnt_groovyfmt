@@ -7,7 +7,7 @@
 //! `WhereBlockRewriter.splitRow` does it: on every `|` and `||`, through parentheses, since
 //! Groovy's AST has none.
 
-use super::ast::{Lazy, in_parens, unparen};
+use super::ast::{Lazy, first_named, named, unparen};
 use super::{Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
 use std::borrow::Cow;
@@ -119,8 +119,8 @@ fn name(b: B) -> &'static str {
 pub(super) fn superclass<'a>(class: Node, src: &'a str) -> Option<&'a str> {
     let t = class
         .children(&mut class.walk())
-        .find(|c| c.kind() == "superclass")?
-        .named_child(0)?;
+        .find(|c| c.kind() == "superclass")
+        .and_then(first_named)?;
     let name = text(t, src).split('<').next()?.rsplit('.').next()?.trim();
     (!name.is_empty()).then_some(name)
 }
@@ -505,7 +505,7 @@ fn is_condition(e: Node, src: &str, reads: impl Fn() -> bool) -> bool {
         let op = || e.child_by_field_name("operator").map(|o| text(o, src));
         let known = match e.kind() {
             "parenthesized_expression" => {
-                let inner = in_parens(e);
+                let inner = first_named(e);
                 todo.extend(inner);
                 inner.is_some()
             }
@@ -550,7 +550,7 @@ fn is_property_read(mut e: Node) -> bool {
     loop {
         e = match e.kind() {
             "field_access" | "safe_navigation_expression" | "parenthesized_expression" => {
-                match e.child_by_field_name("object").or_else(|| in_parens(e)) {
+                match e.child_by_field_name("object").or_else(|| first_named(e)) {
                     Some(o) => o,
                     None => return false,
                 }
@@ -615,7 +615,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
     if !PREDICATES.contains(&m)
         || e.child_by_field_name("closure").is_some()
         || e.kind() == "command_chain"
-            && (e.named_child_count() != 2
+            && (named(e).len() != 2
                 || e.child_by_field_name("argument")
                     .is_none_or(|a| a.kind() == "closure"))
     {
@@ -636,7 +636,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
                 f.child_by_field_name("object")
             }
             "field_access" | "safe_navigation_expression" => n.child_by_field_name("object"),
-            "parenthesized_expression" => in_parens(n),
+            "parenthesized_expression" => first_named(n),
             _ => None,
         };
     }

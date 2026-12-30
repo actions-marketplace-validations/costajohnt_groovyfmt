@@ -5,6 +5,9 @@
 ### Fixed
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+- A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
+- `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
+- Linting deeply nested code takes a time that grows with its size alone for `<<`, `&&`, `||`, an empty `switch` and the variables of a script (#416). StringLeftShiftDiscarded looks for the declaration of the string through 200 nodes around the statement, about 100 nested blocks.
 
 ## 0.35.0 (2026-12-29)
 

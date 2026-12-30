@@ -7,7 +7,9 @@
 //! Every occurrence is indexed once, so the rules stay linear in the file's size: a local's
 //! uses are found by binary search over the positions of its name.
 
-use super::ast::{Lazy, annotations, has_modifier, is_method, types_around, variables};
+use super::ast::{
+    Lazy, annotations, first_named, has_modifier, is_method, types_around, variables,
+};
 use super::jenkins::is_environment_entry;
 use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{Rule, Violation, at, quoted, words};
@@ -306,9 +308,7 @@ fn dynamic_prefixes(src: &str, nodes: &[Node]) -> Vec<String> {
                 let f = n
                     .child_by_field_name("function")
                     .map_or("", |f| text(f, src));
-                let first = n
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(0));
+                let first = n.child_by_field_name("arguments").and_then(first_named);
                 if DYNAMIC_CALLS.contains(&f.rsplit('.').next().unwrap_or(""))
                     && !first.is_some_and(plain_string)
                 {
@@ -781,7 +781,7 @@ fn spock_thrown(src: &str, value: Option<Node>) -> bool {
             && v.child_by_field_name("function")
                 .is_some_and(|f| text(f, src) == "thrown")
             && v.child_by_field_name("arguments")
-                .is_none_or(|a| a.named_child_count() == 0)
+                .is_none_or(|a| first_named(a).is_none())
     })
 }
 

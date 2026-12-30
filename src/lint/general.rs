@@ -2,7 +2,7 @@
 //! conditions, duplicate keys and cases, GStrings and semicolons, and the helpers on
 //! imports and GStrings other modules and `--fix` share.
 
-use super::ast::Lazy;
+use super::ast::{Lazy, only_named};
 use super::options::{Opt, Options, Preset, RuleOptions};
 use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, quoted, unused};
 use crate::text;
@@ -1164,9 +1164,8 @@ fn comparison_with_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>)
 pub(super) fn equals_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     if let Some(f) = n.child_by_field_name("function")
         && let Some(args) = n.child_by_field_name("arguments")
-        && args.named_child_count() == 1
         && n.child_by_field_name("closure").is_none()
-        && let (Some(l), Some(r)) = (f.child_by_field_name("object"), args.named_child(0))
+        && let (Some(l), Some(r)) = (f.child_by_field_name("object"), only_named(args))
     {
         compared(src, tree, n, l, r, v);
     }

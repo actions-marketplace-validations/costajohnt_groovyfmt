@@ -1,8 +1,8 @@
 //! Rules on comparisons and conditions: constant, contradictory, repeated or misread ones.
 
 use super::super::ast::{
-    Lazy, call_args, called_method, in_parens, is_path, operator, parent_past_parens, plain_quoted,
-    unparen,
+    Lazy, call_args, called_method, first_named, is_comment, is_path, named, only_named, operator,
+    parent_past_parens, plain_quoted, unparen,
 };
 use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use crate::text;
@@ -60,7 +60,7 @@ pub(super) fn constant_value(src: &str, n: Node) -> bool {
             // a map key `a:` is a string
             "identifier" => key == Some(x),
             "field_access" => matches!(text(x, src), "Boolean.TRUE" | "Boolean.FALSE"),
-            _ => !x.is_named() || x.kind() == "string_fragment",
+            _ => !x.is_named() || x.kind() == "string_fragment" || is_comment(x),
         };
         ok && x.kind() != "field_access" && x.kind() != "string_literal"
     });
@@ -107,9 +107,8 @@ pub(super) fn constant_equals(src: &str, n: Node, v: &mut Vec<Violation>) {
         .child_by_field_name("arguments")
         .filter(|a| a.kind() == "argument_list");
     if let (Some(o), Some(a)) = (f.child_by_field_name("object"), args)
-        && a.named_child_count() == 1
         && constant_value(src, o)
-        && a.named_child(0).is_some_and(|x| constant_value(src, x))
+        && only_named(a).is_some_and(|x| constant_value(src, x))
     {
         v.push(at(
             n,
@@ -149,7 +148,7 @@ pub(super) fn dereferenced(n: Node) -> Option<Node> {
         n = match n.kind() {
             "unary_expression" => n.child_by_field_name("operand")?,
             "binary_expression" => n.child_by_field_name("left")?,
-            "parenthesized_expression" => in_parens(n)?,
+            "parenthesized_expression" => first_named(n)?,
             "method_invocation" => {
                 let f = n.child_by_field_name("function")?;
                 if f.kind() != "field_access" {
@@ -355,10 +354,10 @@ pub(super) fn plain_subject(mut n: Node) -> bool {
 
 /// ContradictoryComparison: in a chain of `||`, two `x != a` with different constants (always
 /// true); in a chain of `&&`, two `x == a` (never true). Reported once, on the whole chain.
-pub(super) fn contradictory(src: &str, n: Node, v: &mut Vec<Violation>) {
+pub(super) fn contradictory<'a>(src: &str, tree: &Lazy<'a>, n: Node<'a>, v: &mut Vec<Violation>) {
     let op = operator(n);
     let same_op = |b: Node| b.kind() == "binary_expression" && operator(b) == op;
-    if parent_past_parens(n).is_some_and(same_op) {
+    if parent_past_parens(tree, n).is_some_and(same_op) {
         return;
     }
     // `x == 1 && (x = 2) && x == 2` can be true
@@ -438,7 +437,7 @@ pub(super) fn size_check(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>
     let is_size = |m: Node| {
         let m = unparen(m);
         m.kind() == "method_invocation"
-            && call_args(m).is_some_and(|a| a.named_child_count() == 0)
+            && call_args(m).is_some_and(|a| first_named(a).is_none())
             && matches!(called_method(src, m), Some("size" | "length"))
     };
     let zero = |z: Node| comparison_constant(src, z).is_some_and(|c| c == "n0");
@@ -499,9 +498,7 @@ pub(super) fn size_check(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>
 /// letters: no Unicode case mapping turns a letter into an ASCII one of the other case.
 pub(super) fn case_converted(src: &str, n: Node, v: &mut Vec<Violation>) {
     let (a, b) = if n.kind() == "method_invocation" {
-        let arg = call_args(n)
-            .filter(|a| a.named_child_count() == 1)
-            .and_then(|a| a.named_child(0));
+        let arg = call_args(n).and_then(only_named);
         let object = n
             .child_by_field_name("function")
             .and_then(|f| f.child_by_field_name("object"));
@@ -520,9 +517,7 @@ pub(super) fn case_converted(src: &str, n: Node, v: &mut Vec<Violation>) {
     };
     let convert = |m: Node| {
         let m = unparen(m);
-        if m.kind() != "method_invocation"
-            || !call_args(m).is_some_and(|a| a.named_child_count() <= 1)
-        {
+        if m.kind() != "method_invocation" || !call_args(m).is_some_and(|a| named(a).len() <= 1) {
             return None;
         }
         called_method(src, m).filter(|f| matches!(*f, "toLowerCase" | "toUpperCase"))

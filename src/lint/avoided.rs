@@ -1,7 +1,7 @@
 //! The rules on what a project may not want in its code: printing, `instanceof`, state in a
 //! class meant to have none, and tests that test nothing.
 
-use super::ast::{annotations, has_modifier, params};
+use super::ast::{annotations, first_named, has_modifier, params};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, arguments, called, members, name_of, named_types, type_name};
 use super::{Rule, Violation, at, quoted};
@@ -200,9 +200,8 @@ fn own_print(cx: &Cx) -> bool {
 /// ClosureInGString, in a pipeline or in the files that the option names.
 fn closure_in_string(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     // `${-> x}` has its parameters here, `${{ x }}` a closure
-    let closure = n
-        .named_child(0)
-        .is_some_and(|k| matches!(k.kind(), "closure" | "closure_parameters"));
+    let closure =
+        first_named(n).is_some_and(|k| matches!(k.kind(), "closure" | "closure_parameters"));
     if closure && (cx.options.is_set(LAZY, "applyToFileNames") || cx.is_pipeline()) {
         v.push(at(
             n,
@@ -216,10 +215,14 @@ fn instanceof(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let Some(t) = n.child_by_field_name("type") else {
         return;
     };
-    let negated = n.child_by_field_name("value").is_some_and(|x| {
-        cx.src[x.end_byte()..t.start_byte()]
-            .trim_start()
-            .starts_with('!')
+    // `a !instanceof B`, whose operator is no node to the grammar: it is between the others, which
+    // can be comments
+    let mut c = n.walk();
+    let mut end = n.start_byte();
+    let negated = n.named_children(&mut c).any(|k| {
+        let before = cx.src[end..k.start_byte()].trim_start();
+        end = k.end_byte();
+        before.starts_with('!')
     });
     if negated || cx.in_test_file() || t.byte_range().len() > 200 {
         return;

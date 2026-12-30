@@ -622,7 +622,7 @@ fn assertion(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     if !cx.options.bool(RULE, "checkAssertStatements") {
         return;
     }
-    let Some(x) = super::ast::in_parens(n).map(unparen) else {
+    let Some(x) = super::ast::first_named(n).map(unparen) else {
         return;
     };
     if x.kind() != "binary_expression" || operator(x) != "==" {
@@ -687,7 +687,7 @@ fn literal(src: &str, n: Node) -> Option<Literal> {
         }
         "string_literal" if has_interpolation(n) => return None,
         "string_literal" => !matches!(t, "''" | "\"\"" | "''''''" | "\"\"\"\"\"\""),
-        "list_literal" | "map_literal" => super::ast::in_parens(n).is_some(),
+        "list_literal" | "map_literal" => super::ast::first_named(n).is_some(),
         _ => return None,
     };
     Some(if is_true {

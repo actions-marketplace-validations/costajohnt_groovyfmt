@@ -3,7 +3,7 @@
 //! declarations, closures and loops around the current node on a stack. A rule reads that
 //! stack instead of climbing parents, which costs tree-sitter a walk from the root each time.
 
-use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, operator, variables};
+use super::ast::{Head, Lazy, annotations, has_modifier, is_comment, named, operator, variables};
 use super::options::Options;
 use super::{
     Rule, Violation, avoided, braces, calls, classes, concurrency, conventions, design, duplicates,
@@ -511,12 +511,8 @@ impl<'t> Type<'t> {
         })
     }
 
-    /// The script that `n` is in, whose fields are the variables marked `@Field`.
-    fn script(src: &'t str, n: Node<'t>) -> Type<'t> {
-        let mut root = n;
-        while let Some(p) = root.parent() {
-            root = p;
-        }
+    /// The script with the root node `root`, whose fields are the variables marked `@Field`.
+    fn script(src: &'t str, root: Node<'t>) -> Type<'t> {
         let mut c = root.walk();
         let members = root.named_children(&mut c).collect();
         Type::of(src, members, false, |m| {
@@ -594,8 +590,7 @@ pub(super) fn closure_parameters<'t>(src: &'t str, closure: Node<'t>) -> Vec<&'t
         .named_children(&mut c)
         .find(|k| k.kind() == "closure_parameters");
     let Some(ps) = list else { return vec!["it"] };
-    let mut c = ps.walk();
-    ps.named_children(&mut c).map(|p| name_of(src, p)).collect()
+    named(ps).into_iter().map(|p| name_of(src, p)).collect()
 }
 
 pub(super) fn is_type(kind: &str) -> bool {
@@ -1170,7 +1165,10 @@ impl<'t> Cx<'t, '_> {
         if self.classes().next().is_some() {
             return None; // a class doesn't see the variables of the script it is in
         }
-        let script = self.file.script.get_or_init(|| Type::script(self.src, at));
+        let script = self
+            .file
+            .script
+            .get_or_init(|| Type::script(self.src, self.root()));
         if script.member_at(at).is_some_and(|m| self.declares(m, name)) {
             return None;
         }
@@ -1447,23 +1445,18 @@ pub(super) fn arguments<'t>(n: Node<'t>) -> Vec<Node<'t>> {
         return n.children_by_field_name("argument", &mut c).collect();
     }
     let mut out = Vec::new();
-    if let Some(a) = n.child_by_field_name("arguments") {
-        let mut c = a.walk();
-        out.extend(
-            a.named_children(&mut c)
-                .filter(|x| !x.kind().contains("comment")),
-        );
-    }
+    out.extend(
+        n.child_by_field_name("arguments")
+            .into_iter()
+            .flat_map(named),
+    );
     out.extend(n.child_by_field_name("closure"));
     out
 }
 
 /// The statements of a block, without comments.
 pub(super) fn block_statements<'t>(b: Node<'t>) -> Vec<Node<'t>> {
-    let mut c = b.walk();
-    b.named_children(&mut c)
-        .filter(|s| !s.kind().contains("comment"))
-        .collect()
+    named(b)
 }
 
 /// Whether a field is a constant or a variable of the class, not of its instances.

@@ -10,7 +10,7 @@ mod exceptions;
 mod numbers;
 mod values;
 
-use super::ast::{Lazy, is_method, types_around};
+use super::ast::{Lazy, first_named, is_method, types_around};
 use super::{Rule, Violation, at, is_empty_block, quoted};
 use crate::text;
 use conditions::{
@@ -536,7 +536,7 @@ pub(super) fn check<'a>(
             }
             "finally_clause" => finally(tree, n, v),
             "switch_block" if n.named_child_count() == 0 => v.push(at(
-                n.parent().unwrap_or(n),
+                tree.up(n).unwrap_or(n),
                 "EmptySwitchStatement",
                 "The switch statement is empty; remove it or add the cases it should handle".into(),
             )),
@@ -594,7 +594,7 @@ pub(super) fn check<'a>(
             "membership_expression" => in_not(src, n, v),
             "field_declaration" => random_field(src, n, v),
             "assert_statement" => {
-                if n.named_child(0).is_some_and(|c| constant_truth(src, c)) {
+                if first_named(n).is_some_and(|c| constant_truth(src, c)) {
                     v.push(at(
                         n,
                         "ConstantAssertExpression",
@@ -622,7 +622,7 @@ pub(super) fn check<'a>(
                 "<<" => string_left_shift(src, tree, n, v),
                 "||" | "&&" => {
                     broken_null_check(src, n, v);
-                    contradictory(src, n, v);
+                    contradictory(src, tree, n, v);
                 }
                 _ => {}
             },

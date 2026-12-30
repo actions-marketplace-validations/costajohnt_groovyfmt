@@ -5,7 +5,7 @@
 //! where the code means the same without the word. What was run on Groovy 2.4, 3, 4 and 5 to
 //! know that is in the tests.
 
-use super::ast::{annotations, is_path, operator, params, unparen};
+use super::ast::{annotations, first_named, is_path, named, operator, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, block_statements, members, name_of};
 use super::{Edit, Rule, Violation, at, has_interpolation, own_lines, quoted};
@@ -216,7 +216,7 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
         "unary_expression" if operator(n) == "!" => {
             null_check(cx, n.child_by_field_name("operand"), v);
         }
-        "assert_statement" => null_check(cx, n.named_child(0), v),
+        "assert_statement" => null_check(cx, first_named(n), v),
         "binary_expression" => null_check_before_instanceof(cx, n, v),
         _ => {}
     }
@@ -564,7 +564,7 @@ fn overriding(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     // `return super.f()` too, so that taking the `return` away isn't a new report
     let call = matches!(s.kind(), "expression_statement" | "return_statement")
-        .then(|| s.named_child(0))
+        .then(|| first_named(s))
         .flatten()
         .filter(|c| c.kind() == "method_invocation" && c.child_by_field_name("closure").is_none());
     let Some(call) = call else { return };
@@ -590,7 +590,7 @@ fn overriding(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let plain =
         |p: &Node| p.child_by_field_name("default").is_none() && annotations(src, *p).is_empty();
     if args.len() == ps.len()
-        && all.is_some_and(|a| a.named_child_count() == ps.len())
+        && all.is_some_and(|a| named(a).len() == ps.len())
         && ps.iter().all(plain)
         && ps
             .iter()
@@ -619,7 +619,7 @@ fn catches(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         let body = clause.child_by_field_name("body").map(block_statements);
         body.is_some_and(|b| {
             matches!(b[..], [s] if s.kind() == "throw_statement"
-                && s.named_child(0).map(|e| text(e, cx.src)) == name)
+                && first_named(s).map(|e| text(e, cx.src)) == name)
         })
     };
     if clauses.is_empty() || !clauses.iter().all(|&i| rethrows(parts[i])) {
@@ -650,7 +650,7 @@ fn catches(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// `return` without a value, but the value of the statement before it would then be returned.
 fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
     let last = last_statement(body).filter(|s| s.kind() == "return_statement");
-    let Some((s, x)) = last.and_then(|s| Some((s, s.named_child(0)?))) else {
+    let Some((s, x)) = last.and_then(|s| Some((s, first_named(s)?))) else {
         return;
     };
     if matches!(x.kind(), "closure" | "lambda_expression") {
@@ -704,7 +704,7 @@ fn answer(src: &str, s: Node) -> Option<(bool, bool)> {
         _ => s,
     };
     let returns = s.kind() == "return_statement";
-    let x = s.named_child(0).filter(|x| {
+    let x = first_named(s).filter(|x| {
         x.kind() == "boolean_literal" && (returns || s.kind() == "expression_statement")
     })?;
     Some((text(x, src) == "true", returns))

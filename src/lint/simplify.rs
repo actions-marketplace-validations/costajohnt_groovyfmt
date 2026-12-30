@@ -4,7 +4,7 @@
 //! A fix moves or repeats code, so none is offered for a long statement, or where a comment
 //! would be lost. What was run on Groovy 2.4, 3, 4 and 5 is in the tests.
 
-use super::ast::{is_path, operator, unparen};
+use super::ast::{first_named, is_path, operator, unparen};
 use super::options::RuleOptions;
 use super::shorter::{MOST_CODE, in_place, number_type};
 use super::themes::{Cx, arguments, block_statements, called};
@@ -503,7 +503,7 @@ fn returned(s: Node, answer: bool) -> Option<Node> {
         },
         _ => s,
     };
-    s.named_child(0).filter(|x| {
+    first_named(s).filter(|x| {
         (s.kind() == "return_statement" || (answer && s.kind() == "expression_statement"))
             && matches!(
                 x.kind(),
