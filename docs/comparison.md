@@ -9,7 +9,7 @@ groovyfmt 0.34.0 and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java 21.0.13.1, Nod
 A project can switch if it can do without what is in the second point. [Where npm-groovy-lint is better](#where-npm-groovy-lint-is-better) has the whole list.
 
 - **What stays:** 89% of npm-groovy-lint's 12,704 reports. groovyfmt makes 6,657 of them on the same line and with the same severity. For 4,657 more, which are on layout, `groovyfmt --check` fails. The [first table](#reports) has the rest, of which 650 are errors of npm-groovy-lint or CodeNarc.
-- **What goes:** npm-groovy-lint compiles each file and reports what doesn't compile. groovyfmt reports only errors in the syntax. It doesn't run rules written in Groovy and doesn't read a `.groovylintrc.js` or `.groovylintrc.yml`. Of npm-groovy-lint's 390 rules none is missing: 368 have a groovyfmt rule of the same name, and the formatter covers 22 on layout.
+- **What goes:** npm-groovy-lint compiles each file and reports what doesn't compile. groovyfmt reports only errors in the syntax. It doesn't run rules written in Groovy and doesn't read a `.groovylintrc.js`. Version 0.34.0 doesn't read a `.groovylintrc.yml` either, later ones do. Of npm-groovy-lint's 390 rules none is missing: 368 have a groovyfmt rule of the same name, and the formatter covers 22 on layout.
 - **Fixes:** npm-groovy-lint fixes more. 6,168 reports are left after its `--fix`, and 6,927 after groovyfmt's and formatting. After npm-groovy-lint's fixes 11 of 4,571 files no longer parse, after groovyfmt's none.
 - **Time:** linting all projects one after another took groovyfmt 0.84 s, and npm-groovy-lint 151 s with its server already running. See [time and memory](#time-and-memory).
 
@@ -118,7 +118,7 @@ A `void` method that returns a value doesn't compile in Groovy. Jenkins rewrites
 |---|---:|
 | A rule on lines, in a file that is not Groovy | 2 |
 
-A source directory named `build` is taken for a build's output and skipped. It is read when it is named: `groovyfmt --lint build`.
+A source directory named `build` was taken for a build's output and skipped. After 0.34.0 it is read when it holds Groovy files itself and the repository has a `.gitignore` that doesn't name a `build`.
 
 ## Severity and exit status
 
@@ -148,7 +148,7 @@ Each tool's fixes ran on a copy of the projects, 4,571 files in all. Then each r
 
 A 0 here is about these files and not a promise. A review with small programs, written to break groovyfmt's fixes, found rare cases that no longer compiled afterwards. One was in a rule that is on by default: an empty last `default:;` of a `switch` lost its `;`. The cases it found are repaired in this version.
 
-`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default.
+`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default. After 0.34.0 the third column does that too: `normalize_spacing` is then on where the project's configuration has the main rules on spaces on.
 
 npm-groovy-lint leaves fewer reports than groovyfmt's third column. 436 of the reports it no longer has are in the files that no longer parse, which CodeNarc can't check. 473 of those that groovyfmt leaves are on spaces, while `normalize_spacing` is off. `npm-groovy-lint --fix` also applies its rules for layout and quotes when the configuration doesn't name them, as its source says.
 
@@ -203,7 +203,7 @@ Fixes can also bring a file reports it didn't have. These rules have more afterw
 | GStringExpressionWithinString | 181 | 182 | 181 |
 | SpaceAroundMapEntryColon | 0 | 0 | 44 |
 
-groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon.
+groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon. Versions after 0.34.0 do as the rule's options say.
 
 ### What the fixes change besides
 
@@ -305,12 +305,10 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 ## Where npm-groovy-lint is better
 
 - It compiles the code, so it can report a class that doesn't exist, or a wrong type in code with `@CompileStatic`. groovyfmt never does. In these projects npm-groovy-lint had 554 such reports that groovyfmt lacks, and we found [none that was an error of the project](#codenarc-or-npm-groovy-lint-is-wrong).
-- It runs rules written in Groovy, and reads its configuration from JavaScript and YAML too. groovyfmt runs no code of a project and reads only the JSON forms. It warns when it leaves out one of the others.
+- It runs rules written in Groovy, and reads its configuration from JavaScript too. groovyfmt runs no code of a project and reads only JSON and, after 0.34.0, YAML. It warns when it leaves out one of the others.
 - Its fixes leave fewer reports, as the [tables above](#fixes) show. It fixes UnnecessaryToString, UnnecessaryGroovyImport, InsecureRandom and AssignmentInConditional, which groovyfmt mostly only reports.
 - It has a rule, with options, for each part of the layout, and can fix one alone. groovyfmt formats in one style with few options.
 - It fixes the layout of `.nf` files. groovyfmt lints them and doesn't format them.
-- It reads some files with Nextflow's typed syntax (`params { input: Path }`), for which groovyfmt has a syntax error: 4 of 661 public `.nf` files ([#396](https://github.com/costajohnt/groovyfmt/issues/396)).
-- It reads a source directory named `build`, which groovyfmt skips unless it is named.
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
 - Its CodeNarc has 402 rules, some of them not in npm-groovy-lint's own list of 390. groovyfmt has nothing for 10 of these:
   - 5 need the compiled classes of the code: ClassNotSerializable, CpsCallFromNonCpsMethod, ExpressionInCpsMethodNotSerializable, ForbiddenCallInCpsMethod, ParameterOrReturnTypeNotSerializable

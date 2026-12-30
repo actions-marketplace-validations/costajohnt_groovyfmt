@@ -6,6 +6,7 @@
 use crate::Locator;
 use crate::text;
 use std::ops::Range;
+use std::path::Path;
 use tree_sitter::{Node, Tree};
 
 /// Places reported per file; the rest are only counted.
@@ -21,10 +22,10 @@ pub struct SyntaxError {
     pub message: String,
 }
 
-/// `errors` for source text, and the places that parse but that Groovy 2.4, 3 and 4 all
+/// `errors` for `src`, the text of the file at `path`, and the places that parse but that Groovy 2.4, 3 and 4 all
 /// reject (`rejected`).
-pub fn check(src: &str) -> (Vec<SyntaxError>, usize) {
-    let tree = crate::parse(src);
+pub fn check(path: &Path, src: &str) -> (Vec<SyntaxError>, usize) {
+    let (tree, _) = crate::nextflow::parse(path, src);
     let (mut found, mut total) = errors(src, &tree);
     let mut extra = rejected(src, &tree);
     total += extra.len();
@@ -617,7 +618,7 @@ mod tests {
     }
 
     fn checked(src: &str) -> Vec<String> {
-        check(src)
+        check(Path::new(""), src)
             .0
             .iter()
             .map(|e| format!("{}:{}: {}", e.line, e.col, e.message))
@@ -636,7 +637,7 @@ mod tests {
         ] {
             let run = |n: usize| {
                 let src = format!("def x = {}1{}\n", open.repeat(n), close.repeat(n));
-                std::hint::black_box(check(&src));
+                std::hint::black_box(check(Path::new(""), &src));
             };
             crate::scaling::assert_scales_up_to(open, run, 1_000, 64_000, 4, 8);
         }
@@ -644,14 +645,17 @@ mod tests {
         for (start, line) in [("", "x = \"$(\"\n"), ("x = \"\"\"", "$( \\d\n")] {
             let run = |n: usize| {
                 let end = if start.is_empty() { "" } else { "\"\"\"\n" };
-                std::hint::black_box(check(&format!("{start}{}{end}", line.repeat(n))));
+                std::hint::black_box(check(
+                    Path::new(""),
+                    &format!("{start}{}{end}", line.repeat(n)),
+                ));
             };
             crate::scaling::assert_scales_up_to(line, run, 1_000, 256_000, 4, 8);
         }
         // or in strings nested in each other
         let run = |n: usize| {
             let src = format!("x = {}1{}\n", "\"${".repeat(n), "} $( \"".repeat(n));
-            std::hint::black_box(check(&src));
+            std::hint::black_box(check(Path::new(""), &src));
         };
         crate::scaling::assert_scales_up_to("nested strings", run, 1_000, 64_000, 4, 8);
     }

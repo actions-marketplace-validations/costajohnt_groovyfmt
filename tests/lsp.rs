@@ -852,6 +852,27 @@ fn suppression_comments_apply_to_diagnostics_and_fixes() {
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), fixed);
 }
 
+/// Nextflow's types are read in a `.nf` file, by diagnostics and fixes alike.
+#[test]
+fn nextflow_types_are_read() {
+    let d = Dir::new("lspnf");
+    let text = "params {\n    a: List<String> = ['é'];\n    b: Path?\n}\n";
+    let mut srv = Server::start(&d.0);
+    srv.initialize("[]");
+    let u = uri(&d.write("main.nf", text));
+    let ds = srv.open(&u, text);
+    assert_eq!(summary(&ds), [s("UnnecessarySemicolon", 2, 1, 27, 1, 28)]);
+    let fixed = fix_all(&mut srv, &u, text).unwrap();
+    assert_eq!(fixed, text.replace(';', ""));
+    // a syntax error is reported, and nothing about the types
+    let u = uri(&d.write("b.nf", ""));
+    let ds = srv.open(&u, "a: Path?\nb = (1\n");
+    assert_eq!(ds.len(), 1, "{ds:?}");
+    let u = uri(&d.write("A.groovy", ""));
+    let ds = srv.open(&u, text);
+    assert_eq!(ds[0].get("code").str(), Some("ParseError"), "{ds:?}");
+}
+
 #[test]
 fn the_config_baseline_holds_back_diagnostics_and_fixes() {
     let d = Dir::new("lspbaseline");

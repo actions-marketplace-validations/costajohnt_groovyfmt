@@ -59,7 +59,7 @@ Directories are searched for `*.groovy`, `*.gradle`, `*.gvy`, `*.gy`, `*.gsh`, a
 
 - hidden directories, except the ones projects keep CI pipelines and scripts in: `.ci`, `.jenkins`, `.github`, `.gitlab`, `.circleci`, `.buildkite`, `.pipelines` and `.azure-pipelines` (so `.git`, `.gradle`, `.idea` and the like stay skipped)
 - `out`, `target` and `node_modules`
-- `build`, Gradle's output directory, when its project has a build file and no `src` directory lies between them. The project is the nearest directory above the `build` directory holding a `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `pom.xml` or `.git`, so `sub/build` is skipped even when `sub` has no build file of its own. Under `src` it is a package (`src/main/groovy/org/acme/build`) and is searched; a `src` above the project (a checkout under `~/src`) doesn't count. In a repository with a `.git` but no build file (a Jenkins job repository's `jobs/build/`) it is an ordinary directory and is searched. With none of those above it, a `src` anywhere in its path makes it a package
+- `build`, Gradle's output directory, when its project has a build file and no `src` directory lies between them. The project is the nearest directory above the `build` directory holding a `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `pom.xml` or `.git`, so `sub/build` is skipped even when `sub` has no build file of its own. Under `src` it is a package (`src/main/groovy/org/acme/build`) and is searched; a `src` above the project (a checkout under `~/src`) doesn't count. In a repository with a `.git` but no build file (a Jenkins job repository's `jobs/build/`) it is an ordinary directory and is searched. With none of those above it, a `src` anywhere in its path makes it a package. It is searched too when it holds a Groovy file itself, where Gradle makes only directories, and the project is in a git repository that has a `.gitignore`, none of which names a `build`: a pipeline library that keeps its scripts in `pipelines/build`
 - anything matching the config's [`exclude`](configuration.md#exclude) patterns
 
 `-v` reports each skipped directory and why (`skipped dir jobs/build: build output`). A file named on the command line is processed even inside a skipped directory, unless it or a directory above it matches `exclude`.
@@ -106,7 +106,9 @@ Exit status is 0 when every file parses, 1 when one doesn't, and 2 on errors. `-
 
 ### Nextflow
 
-`--lint` reads `*.nf` files only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints them. They are never formatted. Nextflow's typed syntax isn't Groovy, and groovyfmt doesn't read it yet:
+`--lint` reads `*.nf` files only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints them. They are never formatted.
+
+Nextflow's types aren't Groovy, and are read in `.nf` files only, also by the language server and by `--syntax --force`:
 
 ```text
 names: List<String> = ['a', 'b']
@@ -115,15 +117,15 @@ samples: Channel<Sample> { path 'fastq' }
 def isEven(n: Integer) -> Boolean { n % 2 == 0 }
 ```
 
-A file with it is skipped with a `ParseError`. npm-groovy-lint can't read most such files either, but it can some: of 661 `.nf` files in public repositories, 13 don't parse here, and npm-groovy-lint has a parse error for 9 of those and none for 4.
+The rules take such a name as declared with a type, and a class named in one as used. A fix never changes a type. `?` after a type written before the name (`Path? index`) or after `as` isn't read. A file with that is skipped with a `ParseError`.
 
-To leave such files out, name the directories to lint instead of the whole project:
+There is no setting that leaves out single files next to a `.groovylintrc.json`. To lint no `.nf` file, name the directories to lint instead of the whole project:
 
 ```console
 $ groovyfmt --lint lib/ src/main/groovy/
 ```
 
-There is no setting that leaves out single files next to a `.groovylintrc.json`. You can also convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`: no `.nf` file is searched for then, and the result says so when there are any.
+You can also convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`: no `.nf` file is searched for then, and the result says so when there are any.
 
 ## Changing less
 

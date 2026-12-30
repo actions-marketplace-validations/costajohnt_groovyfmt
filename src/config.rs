@@ -10,6 +10,7 @@
 //! use_tabs = false            # a tab per `indent` columns of leading indentation
 //! indent_after_labels = false # indent Spock when:/then: blocks under their label
 //! normalize_spacing = false   # also fix the spaces between tokens within a line
+//! map_entry_colon = "after"   # and those around the `:` of a map entry: `key: value`
 //! max_line_length = 120       # wrap longer lines where that is safe, 40..=400 (default: none)
 //! exclude = ["generated/**"]  # globs relative to this file's directory
 //! baseline = ".groovyfmt-baseline.json" # lint reports only what this file doesn't hold
@@ -25,7 +26,7 @@
 //! ```
 
 use crate::codenarc;
-use crate::format::Style;
+use crate::format::{MapColon, Style};
 use crate::lint::options::{Options, repeats};
 use crate::lint::pattern;
 use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
@@ -182,6 +183,11 @@ impl Config {
                 ("normalize_spacing", _) => {
                     return Err("`normalize_spacing` must be true or false".into());
                 }
+                ("map_entry_colon", v) => {
+                    cfg.style.map_entry_colon = v.as_str().and_then(MapColon::from_name).ok_or(
+                        "`map_entry_colon` must be \"after\", \"before\", \"both\" or \"none\"",
+                    )?
+                }
                 ("max_line_length", toml::Value::Integer(n))
                     if usize::try_from(*n).is_ok_and(|n| crate::wrap::WIDTHS.contains(&n)) =>
                 {
@@ -319,7 +325,7 @@ impl Config {
                 }
                 (other, _) => {
                     return Err(format!(
-                        "unknown key `{other}` (expected `indent`, `continuation_indent`, `use_tabs`, `indent_after_labels`, `normalize_spacing`, `max_line_length`, `exclude`, `baseline` or `[lint]`)"
+                        "unknown key `{other}` (expected `indent`, `continuation_indent`, `use_tabs`, `indent_after_labels`, `normalize_spacing`, `map_entry_colon`, `max_line_length`, `exclude`, `baseline` or `[lint]`)"
                     ));
                 }
             }
@@ -841,6 +847,15 @@ mod tests {
                 .unwrap_err()
                 .contains("`normalize_spacing` must be true or false")
         );
+        let colon = |t: &str| Config::parse(t).map(|c| c.style.map_entry_colon);
+        assert_eq!(colon(""), Ok(MapColon::new(false, true)));
+        assert_eq!(
+            colon("map_entry_colon = \"both\""),
+            Ok(MapColon::new(true, true))
+        );
+        for bad in ["map_entry_colon = \" : \"", "map_entry_colon = true"] {
+            assert!(colon(bad).unwrap_err().contains("must be \"after\""));
+        }
         assert_eq!(Config::default().style.max_line_length, None);
         assert_eq!(
             Config::parse("max_line_length = 100")

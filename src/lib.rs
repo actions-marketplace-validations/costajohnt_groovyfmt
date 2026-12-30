@@ -31,6 +31,8 @@ pub mod lsp;
 #[doc(hidden)]
 pub mod nav;
 #[doc(hidden)]
+pub mod nextflow;
+#[doc(hidden)]
 pub mod output;
 #[doc(hidden)]
 pub mod report;
@@ -41,6 +43,7 @@ pub mod syntax;
 pub mod walk;
 #[doc(hidden)]
 pub mod wrap;
+mod yaml;
 
 use std::path::Path;
 use tree_sitter::{Node, Parser, Tree};
@@ -562,6 +565,7 @@ fn jenkinsfile_suffix(name: &str) -> Option<&str> {
 /// and in a repository with a `.git` but no build file (a Jenkins job repository) `build` is
 /// an ordinary directory. Outside any project (no build file or `.git` above it), a source
 /// root anywhere in its absolute path makes it a package.
+/// A project may also keep its sources in a `build` beside its build file: see `holds_sources`.
 /// The path is absolute so a walk started inside `src` (`cd src/main/groovy; groovyfmt .`)
 /// counts.
 pub fn is_skipped_dir(path: &Path) -> bool {
@@ -582,6 +586,9 @@ pub fn skipped_dir(path: &Path) -> Option<&'static str> {
             if build_file || a.join(".git").exists() {
                 // `out` (IntelliJ) and `target` (Maven) are output in any project
                 output = build_file || name != "build";
+                if name == "build" && output && !in_src {
+                    output = !holds_sources(&full);
+                }
                 break;
             }
             in_src |= a
@@ -597,6 +604,54 @@ pub fn skipped_dir(path: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether `build`, where a build's output would be, is a directory of sources: it holds a
+/// Groovy file itself, where Gradle makes only directories, and it is in a git repository whose
+/// `.gitignore` files leave no `build` out, as nearly every one does that has output there. A
+/// repository without a `.gitignore` says nothing about it.
+fn holds_sources(build: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(build) else {
+        return false;
+    };
+    let mut files = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+    if !files.any(|e| is_walked_file(&e.path())) {
+        return false;
+    }
+    let mut told = false;
+    for dir in build.ancestors().skip(1) {
+        match ignores_build(&dir.join(".gitignore")) {
+            Some(true) => return false,
+            Some(false) => told = true,
+            None => {}
+        }
+        if dir.join(".git").exists() {
+            return told;
+        }
+    }
+    false
+}
+
+/// Whether the `.gitignore` at `path` names some `build` directory, whichever that is: `build/`,
+/// `/build`, `**/build/*`, `app/build`. One that can't be read may. `None` where there is none.
+fn ignores_build(path: &Path) -> Option<bool> {
+    use std::io::Read;
+    const MOST: u64 = 1 << 20;
+    if !path.is_file() {
+        return path.symlink_metadata().is_ok().then_some(true);
+    }
+    let mut text = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(MOST).read_to_end(&mut text));
+    Some(
+        read.is_err()
+            || text.len() as u64 == MOST
+            || String::from_utf8_lossy(&text).lines().any(|l| {
+                let l = l.trim().trim_end_matches(['/', '*']);
+                !l.starts_with(['#', '!']) && l.rsplit('/').next() == Some("build")
+            }),
+    )
 }
 
 /// Hidden directories a walk enters anyway: where projects keep their CI pipelines and
@@ -1206,7 +1261,7 @@ mod tests {
             let src = format!("\u{e9} = {}1\n", link.repeat(8_000));
             let tree = super::parse(&src);
             assert!(tree.root_node().has_error(), "{link}");
-            let (errors, total) = crate::syntax::check(&src);
+            let (errors, total) = crate::syntax::check(std::path::Path::new(""), &src);
             assert_eq!(total, 1, "{link}");
             assert_eq!(errors[0].message, crate::syntax::GAVE_UP);
             let (dir, name) = (std::env::temp_dir(), std::process::id());
