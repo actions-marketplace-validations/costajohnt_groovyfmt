@@ -10,7 +10,7 @@ mod exceptions;
 mod numbers;
 mod values;
 
-use super::ast::{Lazy, is_method, types_around};
+use super::ast::{Lazy, first_named, is_method, types_around};
 use super::{Rule, Violation, at, is_empty_block, quoted};
 use crate::text;
 use conditions::{
@@ -536,7 +536,7 @@ pub(super) fn check<'a>(
             }
             "finally_clause" => finally(tree, n, v),
             "switch_block" if n.named_child_count() == 0 => v.push(at(
-                n.parent().unwrap_or(n),
+                tree.up(n).unwrap_or(n),
                 "EmptySwitchStatement",
                 "The switch statement is empty; remove it or add the cases it should handle".into(),
             )),
@@ -594,7 +594,7 @@ pub(super) fn check<'a>(
             "membership_expression" => in_not(src, n, v),
             "field_declaration" => random_field(src, n, v),
             "assert_statement" => {
-                if n.named_child(0).is_some_and(|c| constant_truth(src, c)) {
+                if first_named(n).is_some_and(|c| constant_truth(src, c)) {
                     v.push(at(
                         n,
                         "ConstantAssertExpression",
@@ -622,7 +622,7 @@ pub(super) fn check<'a>(
                 "<<" => string_left_shift(src, tree, n, v),
                 "||" | "&&" => {
                     broken_null_check(src, n, v);
-                    contradictory(src, n, v);
+                    contradictory(src, tree, n, v);
                 }
                 _ => {}
             },
@@ -868,6 +868,11 @@ mod tests {
             ("node { sh 'x' }", 0),
             ("@Library('x') _", 0),
             ("library 'x'", 0),
+            ("return this", 0),
+            ("return /* c */ this", 0),
+            ("return this;\n// end", 0),
+            ("if (a) { return this }", 1),
+            ("return that", 1),
             ("nodes()", 1),
             ("def f() { node('x') }", 1),
         ] {
@@ -1053,6 +1058,33 @@ mod tests {
         // ended walks, closures run later, and nested walks reporting themselves
         let src = "for (x in xs) { if (x) { xs.remove(x); changed = true; break } }\nfor (x in xs) { xs.remove(x); log.info(x); return x }\nxs.each { x -> def later = { xs.clear() } }\nfor (x in xs) { def r = { xs.remove(x) } }\nxs.each { x -> button.onClick { xs.remove(x) } }\nxs.each { if (it) { xs.remove(it); return } }\nfor (x in xs) { for (y in ys) { if (y) { xs.remove(x); break } } }\nfor (x in xs) { xs.each { y -> xs.remove(y) } }\nfor (x in xs) { ys.collect { xs.add(it) } }\nxs.each { if (it) { xs.remove(it); throw new E() } }\n";
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![6, 7, 8, 9]);
+        // an Iterator removes what it gave last
+        let src = "Iterator i = xs.iterator()\ni.each { if (it) { i.remove() } }\ni.each { i.remove(it) }\n";
+        assert_eq!(rules(src, "ModifiedWhileIterating"), vec![3]);
+        // the entry of a Map is no key, but what the loop is at may be an element too
+        for (src, step) in [
+            ("m.each { m.remove(it) }\n", Some("it")),
+            ("m.each({ m.remove(it) })\n", Some("it")),
+            ("m.each { e -> m.remove(e) }\n", Some("e")),
+            ("for (e in m) { m.remove(e) }\n", Some("e")),
+            ("for (Object e : m) { m.remove(e) }\n", Some("e")),
+            ("m.each { m.remove(it.key) }\n", None),
+            ("m.each { k, v -> m.remove(k) }\n", None),
+            ("m.each { e -> m.remove(it) }\n", None),
+            ("m.each { m.add(it) }\n", None),
+        ] {
+            let found = msgs(src, "ModifiedWhileIterating");
+            assert_eq!(found.len(), 1, "{src}");
+            let map = step.map(|x| {
+                format!(
+                    "(if `m` is a Map, `{x}` is an entry and not a key, and nothing is removed); "
+                )
+            });
+            assert!(
+                map.map_or(!found[0].contains("Map"), |m| found[0].contains(&m)),
+                "{src}{found:?}"
+            );
+        }
     }
 
     #[test]
@@ -1276,7 +1308,7 @@ mod tests {
         assert_eq!(rules(src, "UnnecessaryModOne"), vec![1, 2, 3]);
         assert_eq!(
             msgs("x = exp % 1\n", "UnnecessaryModOne")[0],
-            "exp % 1 is guaranteed to be zero. Did you mean (exp & 1) or (exp % 2)"
+            "exp % 1 is zero for every whole number. Did you mean (exp & 1) or (exp % 2)"
         );
     }
 

@@ -2,8 +2,8 @@
 //! statement, a declaration or an operand is. No rule lives here.
 
 use super::has_interpolation;
-use crate::text;
-use std::cell::{LazyCell, RefCell};
+use crate::{kind, text};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tree_sitter::Node;
@@ -84,10 +84,7 @@ pub(super) fn call<'a>(n: Node<'a>, src: &'a Source<'a>) -> Option<Call<'a>> {
                     };
                     if let Some(a) = e.child_by_field_name("arguments") {
                         let mut c = a.walk();
-                        args.extend(
-                            a.named_children(&mut c)
-                                .filter(|x| !x.kind().contains("comment")),
-                        );
+                        args.extend(a.named_children(&mut c).filter(|x| !is_comment(*x)));
                     }
                     args.extend(e.child_by_field_name("closure"));
                     f
@@ -124,9 +121,10 @@ pub(super) fn this_qualified<'a>(n: Node<'a>, src: &str) -> Option<Node<'a>> {
 /// and the ones beside it, which tree-sitter finds from the root down each time.
 ///
 /// Also the statements that are one command. The grammar reads a chain of commands, `a b c d`
-/// for `a(b).c(d)`, as a statement for each name, and `label foo/* */(x)` as two: the second
-/// is the statement right after a bare identifier, on the same line. They pair up from the
-/// left: in `a b c d`, `b` is the second half of a command and takes no argument.
+/// for `a(b).c(d)`, as a statement for each name, and `label foo/* */(x)` and `label /* */ x`
+/// as two: the second is the statement right after a bare identifier, on the same line, comments
+/// aside. They pair up from the left: in `a b c d`, `b` is the second half of a command and takes
+/// no argument.
 pub(crate) struct Source<'a> {
     text: &'a str,
     root: Node<'a>,
@@ -140,11 +138,46 @@ pub(crate) struct Source<'a> {
 type Names = Rc<HashMap<String, Vec<usize>>>;
 
 /// A `Source` made for the first check that needs it: most files have nothing to ask it.
-pub(crate) type Lazy<'a> = LazyCell<Source<'a>, Box<dyn FnOnce() -> Source<'a> + 'a>>;
+pub(crate) struct Lazy<'a> {
+    text: &'a str,
+    root: Node<'a>,
+    source: OnceCell<Source<'a>>,
+    /// How many nodes `up` has looked for from the root
+    climbed: Cell<u32>,
+}
 
 /// `Source::new`, when it's needed.
 pub(super) fn lazy<'a>(text: &'a str, root: Node<'a>) -> Lazy<'a> {
-    LazyCell::new(Box::new(move || Source::new(text, root)))
+    Lazy {
+        text,
+        root,
+        source: OnceCell::new(),
+        climbed: Cell::new(0),
+    }
+}
+
+impl<'a> Lazy<'a> {
+    /// The node around `n`, for a check that asks for nothing else. tree-sitter's `parent()`
+    /// walks down from the root, which is as slow as the code is deep, while a `Source` takes
+    /// a look at every node of the file. So the first few nodes are looked for from the root,
+    /// and a file with more of them gets its `Source`.
+    pub fn up(&self, n: Node<'a>) -> Option<Node<'a>> {
+        const FEW: u32 = 32;
+        if self.source.get().is_none() && self.climbed.get() < FEW {
+            self.climbed.set(self.climbed.get() + 1);
+            return n.parent();
+        }
+        self.parent(n)
+    }
+}
+
+impl<'a> std::ops::Deref for Lazy<'a> {
+    type Target = Source<'a>;
+
+    fn deref(&self) -> &Source<'a> {
+        self.source
+            .get_or_init(|| Source::new(self.text, self.root))
+    }
 }
 
 struct Place<'a> {
@@ -173,7 +206,8 @@ impl<'a> Source<'a> {
                     && let Some(place) = places.get_mut(&b.id())
                 {
                     place.after = Some(n);
-                    second = !place.second && takes(b, n);
+                    second = kind::is(b, kind::EXPRESSION_STATEMENT | kind::COMMENT)
+                        && ends_command(&places, b, n);
                 }
                 let place = Place {
                     node: n,
@@ -219,8 +253,8 @@ impl<'a> Source<'a> {
     }
 
     /// The statement that is the argument of the bare identifier `n`.
-    fn argument(&self, n: Node) -> Option<Node<'a>> {
-        self.after(n).filter(|a| self.is_argument(*a))
+    pub fn argument(&self, n: Node) -> Option<Node<'a>> {
+        next_statement(self, n).filter(|a| self.is_argument(*a))
     }
 
     fn is_argument(&self, n: Node) -> bool {
@@ -253,13 +287,33 @@ impl<'a> Source<'a> {
     }
 }
 
-/// Whether the statement `n` is a bare identifier and `next`, the node after it, is on its
-/// line: the two halves of a command, if `n` isn't one itself.
-fn takes(n: Node, next: Node) -> bool {
-    n.kind() == "expression_statement"
-        && next.start_position().row == n.end_position().row
-        && !is_comment(next)
-        && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
+/// Whether `next` starts on the line that `n` ends on.
+fn on_one_line(n: Node, next: Node) -> bool {
+    next.start_position().row == n.end_position().row
+}
+
+/// Whether `n` is the second half of a command: comments aside, the node before it is a bare
+/// identifier on its line, and no second half itself. `before` is the one right before it.
+fn ends_command(places: &HashMap<usize, Place>, before: Node, n: Node) -> bool {
+    if is_comment(n) {
+        return false;
+    }
+    let (mut first, mut next) = (before, n);
+    while on_one_line(first, next) {
+        let Some(place) = places.get(&first.id()) else {
+            return false;
+        };
+        if !is_comment(first) {
+            return !place.second
+                && first.kind() == "expression_statement"
+                && (first.named_child(0)).is_some_and(|e| e.kind() == "identifier");
+        }
+        let Some(before) = place.before else {
+            return false;
+        };
+        (first, next) = (before, first);
+    }
+    false
 }
 
 impl std::ops::Deref for Source<'_> {
@@ -282,21 +336,116 @@ pub(super) fn statements<'a>(body: Node<'a>, src: &Source) -> Vec<Node<'a>> {
 /// Without wrapping parentheses.
 pub(super) fn unparen(mut n: Node) -> Node {
     while n.kind() == "parenthesized_expression"
-        && let Some(c) = in_parens(n)
+        && let Some(c) = first_named(n)
     {
         n = c;
     }
     n
 }
 
-/// What the parentheses `n` are around, which a comment can come before.
-pub(super) fn in_parens(n: Node) -> Option<Node> {
+/// The first named child of `n` that is no comment: what parentheses are around, what a
+/// `return` or `throw` is of, the first argument of a list. The grammar puts a comment anywhere
+/// after a node's first token, so that `named_child(0)` can be one, but not in a node that starts
+/// with that child: an `expression_statement` never starts with a comment.
+pub(super) fn first_named(n: Node) -> Option<Node> {
+    let first = n.named_child(0)?;
+    if !is_comment(first) {
+        return Some(first);
+    }
     let mut c = n.walk();
     n.named_children(&mut c).find(|x| !is_comment(*x))
 }
 
+/// The named children of `n`, without comments.
+pub(super) fn named(n: Node) -> Vec<Node> {
+    let mut c = n.walk();
+    n.named_children(&mut c)
+        .filter(|x| !is_comment(*x))
+        .collect()
+}
+
+/// The one named child of `n`, comments aside: `None` when there are more.
+pub(super) fn only_named(n: Node) -> Option<Node> {
+    let mut c = n.walk();
+    let mut all = n.named_children(&mut c).filter(|x| !is_comment(*x));
+    all.next().filter(|_| all.next().is_none())
+}
+
+/// The lines in the code of `root` that start with what only parentheses or brackets around them
+/// make a part of the line before. First those with an operator of two operands: Groovy 2.4 doesn't
+/// compile them, while Groovy 3 and later read on. Then, only in the ranges `within` (sorted, none
+/// overlapping another), those with `+`, `-`, `(`, `[` and the like after an operand: every Groovy
+/// takes them for a statement of their own, and says nothing. A line may start with `.`, `?.`, `?`,
+/// `:` and `?:` anywhere. All of it was run on Groovy 2.4.21, 3.0.25, 4.0.24 and 5.1.5.
+pub(crate) fn loose_lines(
+    src: &str,
+    root: Node,
+    within: &[std::ops::Range<usize>],
+) -> (usize, usize) {
+    let (mut operators, mut statements) = (0, 0);
+    // for each bracket that is open, whether a line can go on in it: not in `{ }`
+    let mut open: Vec<bool> = Vec::new();
+    let mut last = root.start_byte();
+    let mut ranges = within.iter().peekable();
+    crate::preorder(root, |n| {
+        if is_comment(n) {
+            return false;
+        }
+        let starts_line = || src[last..n.start_byte()].contains('\n');
+        let loose = !open.last().is_some_and(|goes_on| *goes_on);
+        let mut in_range = |at: usize| {
+            while ranges.next_if(|r| r.end <= at).is_some() {}
+            ranges.peek().is_some_and(|r| r.start <= at)
+        };
+        if n.kind() == "closure" && loose && starts_line() && in_range(n.start_byte()) {
+            statements += 1;
+        }
+        if n.child_count() > 0 {
+            return true;
+        }
+        let t = text(n, src);
+        if t.trim().is_empty() {
+            return false;
+        }
+        if loose && starts_line() {
+            let operand =
+                src[..last].ends_with(|c: char| c.is_alphanumeric() || "_$)]}'\"/".contains(c));
+            match t {
+                "+" | "-" | "++" | "--" | "(" | "[" => {
+                    statements += usize::from(operand && in_range(n.start_byte()));
+                }
+                "*" | "/" | "%" | "**" | "&&" | "||" | "<" | ">" | "<=>" | "=~" | "==~" | "&"
+                | "|" | "^" | "<<" | ">>" | ">>>" | ".." | "..<" | "<.." | "<..<" | "in"
+                | "!in" | "instanceof" | "!instanceof" | "as" => operators += 1,
+                _ => operators += usize::from(t.ends_with('=') && t.len() <= 4),
+            }
+        }
+        match t {
+            "(" | "[" | "?[" => open.push(true),
+            "{" | "${" => open.push(false),
+            ")" | "]" | "}" => {
+                open.pop();
+            }
+            _ => {}
+        }
+        last = n.end_byte();
+        false
+    });
+    (operators, statements)
+}
+
+/// The code of `n`, in parentheses where it has to be in some to go on over its lines.
+pub(super) fn on_its_own(src: &str, n: Node) -> String {
+    let t = text(n, src);
+    if t.contains('\n') && loose_lines(src, n, &[n.byte_range()]) != (0, 0) {
+        format!("({t})")
+    } else {
+        t.to_string()
+    }
+}
+
 pub(crate) fn is_comment(n: Node) -> bool {
-    n.kind().contains("comment")
+    kind::is(n, kind::COMMENT)
 }
 
 pub(super) fn is_jump(n: Node) -> bool {
@@ -486,14 +635,93 @@ pub(super) fn call_args(n: Node) -> Option<Node> {
 }
 
 /// The node above `n`, past any parentheses.
-pub(super) fn parent_past_parens(n: Node) -> Option<Node> {
-    let mut up = n.parent();
+pub(super) fn parent_past_parens<'a>(tree: &Lazy<'a>, n: Node<'a>) -> Option<Node<'a>> {
+    let mut up = tree.up(n);
     while let Some(p) = up.filter(|p| p.kind() == "parenthesized_expression") {
-        up = p.parent();
+        up = tree.up(p);
     }
     up
 }
 
 pub(super) fn operator<'a>(n: Node<'a>) -> &'a str {
     n.child_by_field_name("operator").map_or("", |o| o.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    fn loose(src: &str) -> (usize, usize) {
+        let tree = crate::parse(src);
+        super::loose_lines(src, tree.root_node(), &[tree.root_node().byte_range()])
+    }
+
+    #[test]
+    fn lines_that_need_brackets_to_go_on() {
+        // Groovy 2.4 doesn't compile these
+        for op in [
+            "*",
+            "/",
+            "%",
+            "&&",
+            "||",
+            "==",
+            "!=",
+            "<",
+            ">=",
+            "<=>",
+            "=~",
+            "==~",
+            "&",
+            "|",
+            "^",
+            "<<",
+            ">>",
+            "..",
+            "in",
+            "instanceof",
+            "as",
+            "=",
+            "+=",
+        ] {
+            assert_eq!(
+                loose(&format!("x()\ndef f() {{ a\n {op} B }}\n")),
+                (1, 0),
+                "{op}"
+            );
+        }
+        // every Groovy ends the statement before these
+        for next in ["- b", "+ b", "(b)", "[b]", "++b"] {
+            assert_eq!(loose(&format!("def x = a\n {next}\n")), (0, 1), "{next}");
+        }
+        for fine in [
+            "def x = (a\n && b\n - c)\n",
+            "f(a\n && b, [c\n - d])\n",
+            "x = [a\n + b, c: d\n * e]\n",
+            "x = a[b\n - c]\n",
+            "x = a &&\n (b) +\n [c]\n",
+            "x = a\n .b()\n ?.c\n ?: d\n",
+            "x = a\n ? b\n : c\n",
+            "/*\n * a\n * b\n */\nx = '''a\n- b\n+ c'''\n",
+            "x = \"\"\"${a}\n- b\n&& c\"\"\"\n",
+        ] {
+            assert_eq!(loose(fine), (0, 0), "{fine}");
+        }
+        // a block in brackets is on its own again
+        assert_eq!(loose("f(a, { b\n && c })\n"), (1, 0));
+        assert_eq!(loose("x = \"${a\n && b}\"\n"), (1, 0));
+        assert_eq!(loose("x = (a // b\n && c)\n"), (0, 0));
+        assert_eq!(loose("x = a // b\n && c\n"), (1, 0));
+    }
+
+    #[test]
+    fn many_lines_scale_linearly() {
+        for one in ["x = (a\n && b)\n", "f(", "x = a\n [0]\n"] {
+            let run = |n: usize| {
+                let src = one.repeat(n);
+                let tree = crate::parse(&src);
+                let root = tree.root_node();
+                super::loose_lines(&src, root, &[root.byte_range()]);
+            };
+            crate::scaling::assert_scales_up_to(one, run, 1_000, 64_000, 4, 8);
+        }
+    }
 }

@@ -360,7 +360,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 | ImpossibleSizeCheck | on | `x.size() >= 0` (always true) or `x.size() < 0` (never true), also `length()` and 0 on the left, in the condition of an `if`, `while`, `do ... while`, `for`, ternary or elvis, through `!`, `&&` and `\|\|`. Not where it changes nothing (an always true part of `&&`, a never true one of `\|\|`, counting each `!`), and not in an assertion or a Spock condition: on the corpus, 45 of 46 there were tests checking on purpose only that a call returns |
 | CaseConvertedComparison | on | `s.toLowerCase() == 'Text'` with an uppercase ASCII letter in the string, or `s.toUpperCase()` with a lowercase one, by `==`, `!=` or `equals`: always false (or true for `!=`) |
 | StringFormatArguments | on | `String.format` with a literal pattern whose conversions (not `%%` or `%n`) and arguments don't match in number: too few throw MissingFormatArgumentException, too many are never printed. Not a pattern that numbers its arguments (`%1$s`, `%<s`), a spread argument, or one argument for several conversions (it may be an array) |
-| ModifiedWhileIterating | on | `for (x in xs)`, `xs.each { }`, `eachWithIndex` or `forEach` whose body adds to, removes from or clears `xs` (or `xs << y`): the next step throws ConcurrentModificationException. Changes inside closures of methods that run them at once (`collect`, `find`, `with`...) count; a closure that may run later doesn't. Not when a later statement of the block ends the walk first (`throw`; in a for-in, `return` or a `break` of this loop, not of an inner one; in `each`, `return` only ends that call), a nested walk over `xs` (it reports itself), a body declaring its own `xs`, or a line of the file naming `xs` with `Concurrent`, `CopyOnWrite` or `synchronized`. Jenkins' `DescribableList` is copy-on-write and changes safely, which this can't see |
+| ModifiedWhileIterating | on | `for (x in xs)`, `xs.each { }`, `eachWithIndex` or `forEach` whose body adds to, removes from or clears `xs` (or `xs << y`): the next step throws ConcurrentModificationException. Changes inside closures of methods that run them at once (`collect`, `find`, `with`...) count; a closure that may run later doesn't. Not when a later statement of the block ends the walk first (`throw`; in a for-in, `return` or a `break` of this loop, not of an inner one; in `each`, `return` only ends that call), a nested walk over `xs` (it reports itself), a body declaring its own `xs`, or a line of the file naming `xs` with `Concurrent`, `CopyOnWrite` or `synchronized`. Jenkins' `DescribableList` is copy-on-write and changes safely, which this can't see. `remove()` without an argument isn't reported: on an Iterator it is the way to do this |
 | DuplicateCondition | on | an `else if` whose condition is the same code as an earlier one in the same chain (comments and layout aside), so its branch never runs. Not a condition that may answer differently each time: an assignment, `++`/`--`, or a call named `next...`, `poll...`, `read...`, `pop...`, `take...`, `remove...`, `random...`; nor one after such a condition, which may have changed what it tests |
 | ThrowExceptionFromFinallyBlock | off | a `throw` in a `finally` block, unless a `catch` inside the `finally` may handle it (rethrowing a saved exception after cleanup is a common idiom) |
 | AssertWithinFinallyBlock | off | an `assert` in a `finally` block (tests check state after cleanup this way) |
@@ -376,7 +376,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 | IntegerGetInteger | off | `Integer.getInteger(name)` or `Integer.getInteger(name, default)`, which reads a system property rather than parsing `name` (found mostly deliberate reads of system properties) |
 | RandomDoubleCoercedToZero | off | `Math.random()` cast to `int`, `Integer`, `long` or `Long`, the initial value of a field of one of those types, or returned (directly or from a ternary or elvis branch) from a method declared to return one; not a local variable, as in CodeNarc, nor a `return` inside a closure in the method (nothing to measure it on) |
 | StringLeftShiftDiscarded | on | `s << x` as a statement on a local String: Groovy's `String.leftShift` returns a new StringBuffer and leaves `s` unchanged, so whatever it meant to collect is lost (checked with Groovy 4.0.24). Only for a local declared `String` or with a plain string literal (`def s = ''`) and never assigned anything but a plain string literal, and only where the statement's value goes nowhere: not the last statement of a closure (but one passed to `each`, `eachWithIndex`, `reverseEach`, `forEach` or `times`) of a method that isn't `void`, or a script's last statement. The message offers a StringBuilder or `s += x` without naming either as the fix: both change what later code reading `s` gets |
-| VoidMethodReturnsValue | on | a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile (2.4 to 5: "Cannot use return statement with an expression on a method that returns void"). `return null` compiles and isn't reported, nor is a `return` in a closure in the method. Jenkins rewrites the methods of a pipeline before Groovy checks them, so there it works: in a Jenkinsfile, in `vars/*.groovy`, in a class of a shared library and in a file with `pipeline`, `node`, `library` or `@Library` at its top level only a method with `@NonCPS` is reported. A class of a shared library is a file under a `src` directory with a `vars` directory beside it that has a `.groovy` file |
+| VoidMethodReturnsValue | on | a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile (2.4 to 5: "Cannot use return statement with an expression on a method that returns void"). `return null` compiles and isn't reported, nor is a `return` in a closure in the method. Jenkins rewrites the methods of a pipeline before Groovy checks them, so there it works: in a Jenkinsfile, in `vars/*.groovy`, in a class of a shared library, in a file with `pipeline`, `node`, `library` or `@Library` at its top level and in a script that ends with `return this`, as those for the step `load` do, only a method with `@NonCPS` is reported. A class of a shared library is a file under a `src` directory with a `vars` directory beside it that has a `.groovy` file |
 | UnescapedDollar | on | a `$` in a double-quoted string with neither a name nor `{` after it (`"echo $(date)"`), which Groovy 2.4 to 5 don't compile; reported once for each string |
 | UnnecessaryModOne | off | `x % 1`, always 0 for a whole number (on real code, `x % 1 != 0` tested decimals for a fractional part, which works) |
 
@@ -384,7 +384,7 @@ Rules marked off found, on real code, almost only things written that way on pur
 
 | Rule | Default | Flags |
 |---|---|---|
-| UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), or a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`) |
+| UnusedPrivateField | on | a private field whose name appears nowhere else in the file, nor in another file of the project ([below](#private-members-used-from-other-files)); not `serialVersionUID`, an annotated field (`@Delegate`, `@Autowired`; `@SuppressWarnings` and `@Deprecated` don't count), a field of a class whose annotation reads fields (`includeFields`, `@Entity`, `@Builder`), or one whose type's name ends in `Extension` in a class with JUnit 5's `@ExtendWith`, as the extension there can look for such fields |
 | UnusedPrivateMethod | on | a private method whose name appears nowhere else in the file (for `getX`, `isX` and `setX`, nor the property `x`), nor in another file of the project ([below](#private-members-used-from-other-files)); not an annotated method, or one called by name: `methodMissing`, `readObject` and the like, Spock's `setup` / `cleanup` / `setupSpec` / `cleanupSpec`, GPars' `afterStart` / `afterStop` / `onException` / `onInterrupt` / `onTimeout` |
 | UnusedVariable | on | a local variable whose name doesn't appear after its declaration in its block, closure or switch; its own value is part of the declaration, so in `def x = env.x` the second `x` is no use of it, and neither is a property, method or key of that name (`a.x`, `a.x()`, `f(x: 1)`), while the word `x` in a string is one; not a script's top-level variable, `_`, `ignore` or `ignored`, Spock's `IOException e = thrown()` (there for its type), an annotated one (`@Field`), the model of a template (`modelTypes = { String title }`), an entry of a Jenkins pipeline's `environment { }` (`def KEY = 'v'`, which Jenkins reads as `KEY = 'v'`), or a part of `def (a, b) = ...`. Assigning it counts as a use |
 
@@ -802,7 +802,7 @@ Where these differ from CodeNarc on purpose:
 | ClosureInGString | off | a closure in a string, `"${-> x}"`, in a [Jenkins pipeline](#jenkinsfiles) or a shared library's step or class, or in the files that the option `applyToFileNames` names |
 | Instanceof | off | `instanceof` with a type not named `...Exception` (option `ignoreTypeNames`); not in test files |
 | JUnitPublicNonTestMethod | off | a public method of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` that is no test, `setUp()` or `tearDown()`, isn't static, and has none of the annotations in the option `ignoreMethodsWithAnnotations`; not in a Spock spec |
-| JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test` |
+| JUnitTestMethodWithoutAssert | off | a test (`void test...()`, or `void` and marked `@Test`) of a class named `...Test`, `...Tests`, `...TestCase` or `...Spec` without `assert` or a call named as the option `assertMethodPatterns` says, there or in a method of the file that it calls; not one with `expected` or `timeout` in its `@Test`, nor a feature of a Spock spec with a condition in a `then:` or `expect:` block |
 | Println | off | a call of `println`, `print` or `printf`, unless the file has a method or variable of the name |
 | StatelessClass | off | a field that isn't `final`, in the classes or files that an `applyTo...` option names; without one the rule does nothing. Not in an `@Immutable` class, nor a field marked `@Inject` or `@Value` |
 | SystemErrPrint | off | a call of `System.err.print`, `println` or `printf` |
@@ -813,7 +813,7 @@ Where these differ from CodeNarc on purpose:
 - ClosureInGString looks at every pipeline that groovyfmt knows as one, not only at a file named `Jenkinsfile`.
 - CloseWithoutCloseable leaves a class or interface alone that extends or implements anything, which may be Closeable by way of another file.
 - JUnitTestMethodWithoutAssert follows calls to other methods of the file.
-- JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
+- JUnitPublicNonTestMethod leaves Spock specs alone, whose feature methods are public. A spec, for this rule, JUnitTestMethodWithoutAssert and JUnitPublicProperty, extends a class named `...Spec` or `...Specification`, or any class not named `...TestCase` if one of its methods has a `then:` or `expect:` block and none is marked `@Test`. The two rules on tests look at classes named like tests, or at those that `applyToClassNames` lists.
 - Println leaves a file alone that has a `println` or `print` method anywhere in it.
 
 ### Style
@@ -874,7 +874,7 @@ Where they differ from CodeNarc on purpose:
 | SwallowThreadDeath | off | a `catch` of ThreadDeath that doesn't throw it again |
 | SystemRunFinalizersOnExit | off | a call of `System.runFinalizersOnExit(...)` |
 | UnsafeImplementationAsMap | off | a map cast to an interface or trait of the same file, `[run: { }] as Job`, without a key for each of its methods; not in test files |
-| UseCollectMany | off | `collect { }.flatten()` |
+| UseCollectMany | off | `collect { }.flatten()`, but where the closure ends in a call of `split`, `toArray`, `getBytes` or `listFiles`: they give an array, for which `collectMany` throws |
 | UseCollectNested | off | a statement in the closure of a `collect` that calls `collect` on that closure's parameter |
 | VolatileLongOrDoubleField | off | a `volatile` field declared as `long`, `Long`, `double` or `Double` |
 
@@ -975,7 +975,7 @@ Where they differ from CodeNarc on purpose:
 | Rule | Default | Flags |
 |---|---|---|
 | JUnitLostTest | on | a public `void test...()` without an annotation that the file doesn't call, in a test class: one with a JUnit annotation on a member, or named `...Test`, `...Tests` or `...TestCase`. Not in a class that is abstract or has a parent or an annotation, nor in a file that imports nothing from `org.junit` |
-| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class |
+| ChainedTest | off | a call of a method `test...()` without arguments, on nothing or on `this`, in a test class; not of one that the file declares only as `private`, `static`, with parameters or with a result, and without `@Test` or the like, as it can't be a test |
 | CoupledTestCase | off | a method called on another class named `...Test`, or a `new` one, in a test class |
 | JUnitAssertAlwaysFails | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it always fails for, in a test class |
 | JUnitAssertAlwaysSucceeds | off | `assertTrue`, `assertFalse`, `assertNull` or `assertNotNull` on a literal that it never fails for, in a test class |
@@ -1245,7 +1245,9 @@ A Gradle fix is made only where its report fires, so the wrapper version still d
 
 Where a limit above names `@CompileStatic` and `@TypeChecked`, groovyfmt looks for these words in the file, but not in its comments. Static compilation that a compiler configuration sets for the whole build (`groovyc --configscript`) isn't seen, so in such a build these fixes can leave code that doesn't compile or calls another overload.
 
-A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
+Code over several lines keeps the parentheses it needs: without them, a line that starts with `+`, `-`, `(` or `[` would be a statement of its own, and Groovy 2.4 doesn't compile one that starts with `&&` or another operator.
+
+A fix never drops a comment inside the code it replaces: such a place is only reported, as is an import with a comment in its name. A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
 
 `ImplicitReturnStatement` adds the `return` that `UnnecessaryReturnKeyword` removes. While both are on, both report but neither is fixed; the file's other fixes are made.
 
@@ -1310,7 +1312,7 @@ npm-groovy-lint's comments work too, with or without a `.groovylintrc.json`. A r
 | `// groovylint-disable-line [Rule, ...]` | its own line |
 | `// groovylint-disable-next-line [Rule, ...]` | the next line |
 
-CodeNarc's SpockMissingAssert is [SpockUnassertedCondition](#spock-specifications) here. All of these forms, `groovyfmt-ignore` included, take either name.
+CodeNarc's SpockMissingAssert is [SpockUnassertedCondition](#spock-specifications) here. All of these forms, `groovyfmt-ignore` included, take either name, as does `--explain`.
 
 CodeNarc reports an unused parameter on the line where its method starts, so a CodeNarc or npm-groovy-lint comment for that line covers all of the method's parameters.
 

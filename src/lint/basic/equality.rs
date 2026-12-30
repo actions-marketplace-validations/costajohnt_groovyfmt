@@ -1,7 +1,8 @@
 //! Rules on declaring `equals`, `hashCode` and `toString`.
 
 use super::super::ast::{
-    Lazy, annotations, has_modifier, is_comment, method_name, object_param, params, unparen,
+    Lazy, annotations, first_named, has_modifier, is_comment, method_name, named, object_param,
+    params, unparen,
 };
 use super::super::{Violation, at, quoted};
 use crate::text;
@@ -105,11 +106,7 @@ pub(super) fn identity_only(src: &str, equals: Node) -> bool {
                     return false;
                 };
                 let mut ops: Vec<&str> = side("arguments")
-                    .map(|a| {
-                        a.named_children(&mut a.walk())
-                            .map(|x| text(x, src))
-                            .collect()
-                    })
+                    .map(|a| named(a).into_iter().map(|x| text(x, src)).collect())
                     .unwrap_or_default();
                 let name = if f.kind() == "field_access" {
                     let object = f.child_by_field_name("object").map_or("", |o| text(o, src));
@@ -125,7 +122,7 @@ pub(super) fn identity_only(src: &str, equals: Node) -> bool {
             _ => false,
         }
     }
-    let mut todo: Vec<Node> = s.named_child(0).into_iter().collect();
+    let mut todo: Vec<Node> = first_named(s).into_iter().collect();
     let some = !todo.is_empty();
     while let Some(e) = todo.pop() {
         if !identity(src, p, e, &mut todo) {
@@ -314,8 +311,7 @@ pub(super) fn to_string_returns_null(body: Node, v: &mut Vec<Violation>) {
             return false;
         }
         if x.kind() == "return_statement"
-            && x.named_child(0)
-                .is_some_and(|e| unparen(e).kind() == "null_literal")
+            && first_named(x).is_some_and(|e| unparen(e).kind() == "null_literal")
         {
             v.push(at(x, "ToStringReturnsNull", msg()));
         }

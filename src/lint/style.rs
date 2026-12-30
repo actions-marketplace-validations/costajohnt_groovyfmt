@@ -2,11 +2,12 @@
 //! order of static members, and what has a shorter or plainer form. None has a fix: another
 //! file can see the change, or it takes a choice of name or type.
 
-use super::ast::{annotations, has_modifier, is_comment, is_path, operator, params, unparen};
+use super::ast::{
+    annotations, first_named, has_modifier, is_comment, is_path, named, operator, params, unparen,
+};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
-    Cx, On, arguments, block_statements, is_static, is_type, members, name_of, named_types,
-    type_name,
+    Cx, On, arguments, block_statements, is_static, is_type, members, name_of, type_name,
 };
 use super::{Rule, Violation, at, quoted};
 use crate::text;
@@ -455,8 +456,7 @@ fn declared<'t>(src: &'t str, n: Node<'t>, kind: Kind) -> HashSet<&'t str> {
             all.map(|p| parameter_name(src, p)).collect()
         }
         Kind::Closure(_) => child(n, "closure_parameters").map_or_else(HashSet::new, |p| {
-            let mut c = p.walk();
-            p.named_children(&mut c).map(|p| name_of(src, p)).collect()
+            named(p).into_iter().map(|p| name_of(src, p)).collect()
         }),
         _ => HashSet::new(),
     }
@@ -695,7 +695,7 @@ fn getter(cx: &Cx, n: Node, class: Option<Node>, fields: &Fields, v: &mut Vec<Vi
         return;
     };
     let Some(x) = matches!(s.kind(), "expression_statement" | "return_statement")
-        .then(|| s.named_child(0))
+        .then(|| first_named(s))
         .flatten()
         .map(unparen)
     else {
@@ -766,12 +766,7 @@ fn class<'t>(cx: &Cx<'t, '_>, n: Node<'t>, fields: &mut Fields<'t>, v: &mut Vec<
         || cx
             .options
             .is_set("JUnitPublicProperty", "applyToClassNames");
-    let is_spec = || {
-        named_types(src, n, "superclass")
-            .iter()
-            .any(|p| p.ends_with("Spec") || p.ends_with("Specification"))
-    };
-    let is_test = is_test && !is_spec();
+    let is_test = is_test && !super::spock::is_spec(src, n, &all);
     let entity = cx
         .options
         .bool("PrivateFieldCouldBeFinal", "ignoreJpaEntities")
@@ -1183,6 +1178,8 @@ mod tests {
         assert_eq!(found(rule, &class("ASpec")), [2, 3, 3]);
         assert!(found(rule, &class("A")).is_empty());
         assert!(found(rule, &class("ASpec extends Specification")).is_empty());
+        let feature = "class ATest extends ABase {\n  def a\n  def b() { expect: a }\n}\n";
+        assert!(found(rule, feature).is_empty());
         let to = "{ ignorePropertyNames = 'a,B' }";
         assert_eq!(with("A.groovy", &class("ATest"), rule, to), [3]);
     }

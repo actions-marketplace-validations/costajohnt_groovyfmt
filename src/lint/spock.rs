@@ -7,7 +7,7 @@
 //! `WhereBlockRewriter.splitRow` does it: on every `|` and `||`, through parentheses, since
 //! Groovy's AST has none.
 
-use super::ast::{Lazy, in_parens, unparen};
+use super::ast::{Lazy, first_named, named, unparen};
 use super::{Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
 use std::borrow::Cow;
@@ -119,8 +119,8 @@ fn name(b: B) -> &'static str {
 pub(super) fn superclass<'a>(class: Node, src: &'a str) -> Option<&'a str> {
     let t = class
         .children(&mut class.walk())
-        .find(|c| c.kind() == "superclass")?
-        .named_child(0)?;
+        .find(|c| c.kind() == "superclass")
+        .and_then(first_named)?;
     let name = text(t, src).split('<').next()?.rsplit('.').next()?.trim();
     (!name.is_empty()).then_some(name)
 }
@@ -263,6 +263,50 @@ pub(super) fn class(
             feature(src, tree, b, v);
         }
     }
+}
+
+/// Whether the class `n` with the members `all` is a spec, for the rules on JUnit tests: its
+/// superclass is named like one, or a method has a `then:` or `expect:` block and none is marked
+/// `@Test`. A class extending a `...TestCase` is JUnit 3's, where such labels are comments.
+pub(super) fn is_spec(src: &str, n: Node, all: &[Node]) -> bool {
+    let methods = || all.iter().filter(|m| m.kind() == "method_declaration");
+    superclass(n, src).is_some_and(|s| {
+        spec_named(s)
+            || !s.ends_with("TestCase")
+                && methods().any(|m| {
+                    m.child_by_field_name("body").is_some_and(|b| {
+                        b.named_children(&mut b.walk())
+                            .any(|s| matches!(label(src, s), Some(B::Then | B::Expect)))
+                    })
+                })
+                && !methods().any(|m| super::ast::annotations(src, *m).contains(&"Test"))
+    })
+}
+
+/// Whether a `then:` or `expect:` block of the feature method with the body `body` has more in
+/// it than its description.
+pub(super) fn has_condition(src: &str, body: Node) -> bool {
+    let mut checks = false;
+    body.named_children(&mut body.walk())
+        .filter(|s| !s.kind().contains("comment"))
+        .any(|s| {
+            if s.kind() != "labeled_statement" {
+                return checks;
+            }
+            match label(src, s) {
+                Some(B::And) => {}
+                b => checks = matches!(b, Some(B::Then | B::Expect)),
+            }
+            checks
+                && s.child_by_field_name("statement")
+                    .is_some_and(|x| !is_description(x))
+        })
+}
+
+/// The block that the statement `s` starts by its label.
+fn label(src: &str, s: Node) -> Option<B> {
+    (s.kind() == "labeled_statement").then_some(())?;
+    block(text(s.child_by_field_name("label")?, src))
 }
 
 /// Whether `src` imports from Spock (`import spock.lang.Unroll`): a test class extending a
@@ -505,7 +549,7 @@ fn is_condition(e: Node, src: &str, reads: impl Fn() -> bool) -> bool {
         let op = || e.child_by_field_name("operator").map(|o| text(o, src));
         let known = match e.kind() {
             "parenthesized_expression" => {
-                let inner = in_parens(e);
+                let inner = first_named(e);
                 todo.extend(inner);
                 inner.is_some()
             }
@@ -550,7 +594,7 @@ fn is_property_read(mut e: Node) -> bool {
     loop {
         e = match e.kind() {
             "field_access" | "safe_navigation_expression" | "parenthesized_expression" => {
-                match e.child_by_field_name("object").or_else(|| in_parens(e)) {
+                match e.child_by_field_name("object").or_else(|| first_named(e)) {
                     Some(o) => o,
                     None => return false,
                 }
@@ -615,7 +659,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
     if !PREDICATES.contains(&m)
         || e.child_by_field_name("closure").is_some()
         || e.kind() == "command_chain"
-            && (e.named_child_count() != 2
+            && (named(e).len() != 2
                 || e.child_by_field_name("argument")
                     .is_none_or(|a| a.kind() == "closure"))
     {
@@ -636,7 +680,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
                 f.child_by_field_name("object")
             }
             "field_access" | "safe_navigation_expression" => n.child_by_field_name("object"),
-            "parenthesized_expression" => in_parens(n),
+            "parenthesized_expression" => first_named(n),
             _ => None,
         };
     }

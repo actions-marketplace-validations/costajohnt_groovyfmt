@@ -4,7 +4,7 @@
 //! An operator calls the method, so a fix is only a matter of parentheses. What was run on
 //! Groovy 2.4, 3, 4 and 5 is in the tests.
 
-use super::ast::{operator, unparen};
+use super::ast::{on_its_own, operator, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::shorter::{MOST_CODE, is_whole};
 use super::simplify::moved;
@@ -527,11 +527,10 @@ fn operands<'t>(cx: &Cx<'t, '_>, n: Node<'t>, call: &Operation<'t>) -> String {
         && !first.contains('\n');
     let mut all = if bare { text(inner, src) } else { first }.to_string();
     for a in args.iter().rev() {
-        let t = text(*a, src);
         all += &if is_operand(*a) {
-            format!(" {op} {t}")
+            format!(" {op} {}", on_its_own(src, *a))
         } else {
-            format!(" {op} ({t})")
+            format!(" {op} ({})", text(*a, src))
         };
     }
     all
@@ -618,7 +617,7 @@ fn call<'t>(cx: &Cx<'t, '_>, n: Node<'t>, v: &mut Vec<Violation>) {
                 "putAt" => format!(
                     "{receiver}[{}] = {}",
                     text(args[0], src),
-                    text(args[1], src)
+                    on_its_own(src, args[1])
                 ),
                 _ => {
                     let whole = operands(cx, n, &call);
@@ -811,6 +810,9 @@ mod tests {
             &[
                 ("a.putAt(b, 1 + c)\nd()\n", "a[b] = 1 + c\nd()\n"),
                 ("a.b.putAt('c', [])\nd()\n", "a.b['c'] = []\nd()\n"),
+                // without parentheses the second line would be a statement of its own
+                ("a.putAt(b, c\n  - 1)\nd()\n", "a[b] = (c\n  - 1)\nd()\n"),
+                ("a.putAt(b, c -\n  1)\nd()\n", "a[b] = c -\n  1\nd()\n"),
             ],
         );
         reports_only(

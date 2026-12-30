@@ -5,7 +5,7 @@
 //! where the code means the same without the word. What was run on Groovy 2.4, 3, 4 and 5 to
 //! know that is in the tests.
 
-use super::ast::{annotations, is_path, operator, params, unparen};
+use super::ast::{annotations, first_named, is_path, named, on_its_own, operator, params, unparen};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{Cx, block_statements, members, name_of};
 use super::{Edit, Rule, Violation, at, has_interpolation, own_lines, quoted};
@@ -216,7 +216,7 @@ pub(super) fn node<'t>(cx: &Cx<'t, '_>, kind: &str, n: Node<'t>, v: &mut Vec<Vio
         "unary_expression" if operator(n) == "!" => {
             null_check(cx, n.child_by_field_name("operand"), v);
         }
-        "assert_statement" => null_check(cx, n.named_child(0), v),
+        "assert_statement" => null_check(cx, first_named(n), v),
         "binary_expression" => null_check_before_instanceof(cx, n, v),
         _ => {}
     }
@@ -564,7 +564,7 @@ fn overriding(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     };
     // `return super.f()` too, so that taking the `return` away isn't a new report
     let call = matches!(s.kind(), "expression_statement" | "return_statement")
-        .then(|| s.named_child(0))
+        .then(|| first_named(s))
         .flatten()
         .filter(|c| c.kind() == "method_invocation" && c.child_by_field_name("closure").is_none());
     let Some(call) = call else { return };
@@ -590,7 +590,7 @@ fn overriding(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     let plain =
         |p: &Node| p.child_by_field_name("default").is_none() && annotations(src, *p).is_empty();
     if args.len() == ps.len()
-        && all.is_some_and(|a| a.named_child_count() == ps.len())
+        && all.is_some_and(|a| named(a).len() == ps.len())
         && ps.iter().all(plain)
         && ps
             .iter()
@@ -619,7 +619,7 @@ fn catches(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
         let body = clause.child_by_field_name("body").map(block_statements);
         body.is_some_and(|b| {
             matches!(b[..], [s] if s.kind() == "throw_statement"
-                && s.named_child(0).map(|e| text(e, cx.src)) == name)
+                && first_named(s).map(|e| text(e, cx.src)) == name)
         })
     };
     if clauses.is_empty() || !clauses.iter().all(|&i| rethrows(parts[i])) {
@@ -650,7 +650,7 @@ fn catches(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
 /// `return` without a value, but the value of the statement before it would then be returned.
 fn last_return(cx: &Cx, body: Node, v: &mut Vec<Violation>) {
     let last = last_statement(body).filter(|s| s.kind() == "return_statement");
-    let Some((s, x)) = last.and_then(|s| Some((s, s.named_child(0)?))) else {
+    let Some((s, x)) = last.and_then(|s| Some((s, first_named(s)?))) else {
         return;
     };
     if matches!(x.kind(), "closure" | "lambda_expression") {
@@ -704,7 +704,7 @@ fn answer(src: &str, s: Node) -> Option<(bool, bool)> {
         _ => s,
     };
     let returns = s.kind() == "return_statement";
-    let x = s.named_child(0).filter(|x| {
+    let x = first_named(s).filter(|x| {
         x.kind() == "boolean_literal" && (returns || s.kind() == "expression_statement")
     })?;
     Some((text(x, src) == "true", returns))
@@ -731,7 +731,7 @@ fn answered(src: &str, condition: Node, yes: bool) -> Option<String> {
     }
     let t = text(c, src);
     match yes {
-        true => Some(t.to_string()),
+        true => Some(on_its_own(src, c)),
         // `!!x` reads no better
         false => (c.kind() != "unary_expression").then(|| format!("!({t})")),
     }
@@ -1426,6 +1426,24 @@ pub(super) mod tests {
                     "def f() {\n  if (a && b) return false\n  return true\n}\n",
                     "def f() {\n  return !(a && b)\n}\n",
                 ),
+                // a line that starts with an operator needs the parentheses around it: with `-`
+                // it would be a statement of its own, and Groovy 2.4 doesn't compile one with `&&`
+                (
+                    "def f() {\n  if (a\n      && b) return true\n  return false\n}\n",
+                    "def f() {\n  return (a\n      && b)\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a\n      - b == 3) return true\n  return false\n}\n",
+                    "def f() {\n  return (a\n      - b == 3)\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a\n      && b) return false\n  return true\n}\n",
+                    "def f() {\n  return !(a\n      && b)\n}\n",
+                ),
+                (
+                    "def f() {\n  if (a &&\n      b(c\n        - d)) return true\n  return false\n}\n",
+                    "def f() {\n  return a &&\n      b(c\n        - d)\n}\n",
+                ),
                 (
                     "def f = {\n  if (!a) { true } else { false }\n}\n",
                     "def f = {\n  !a\n}\n",
@@ -1442,6 +1460,7 @@ pub(super) mod tests {
                 // `a` may be anything
                 "def f() { if (a) { return true } else { return false } }\n",
                 "def f() { if (a == b) { return true } else { /* why */ return false } }\n",
+                "def f() { if (a // why\n    && b) { return true } else { return false } }\n",
                 "def f() { if (!a) { return false } else { return true } }\n",
                 "def f() { if (a) { 'x' }\n  b() }\n",
                 "def f() { if (a) { b() } else { [1] }\n  b() }\n",
@@ -1508,6 +1527,10 @@ pub(super) mod tests {
                 ("x = (a && b) ? false : true\n", "x = !(a && b)\n"),
                 ("f(a ==~ /b/ ? true : false, 1)\n", "f(a ==~ /b/, 1)\n"),
                 ("x = !a ? true : false\n", "x = !a\n"),
+                (
+                    "x = (a\n  + b == 3) ? true : false\n",
+                    "x = (a\n  + b == 3)\n",
+                ),
             ],
         );
         reports_only(

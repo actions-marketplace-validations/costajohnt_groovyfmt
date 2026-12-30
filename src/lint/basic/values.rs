@@ -1,7 +1,8 @@
 //! Rules on strings, lists, sets and maps.
 
 use super::super::ast::{
-    Lazy, call_args, called_method, is_comment, is_path, operator, plain_quoted, unparen, variables,
+    Lazy, call_args, called_method, first_named, is_comment, is_path, named, only_named, operator,
+    plain_quoted, unparen, variables,
 };
 use super::super::{Violation, at, has_interpolation, is_literal, quoted};
 use super::conditions::plain_subject;
@@ -16,8 +17,13 @@ use tree_sitter::Node;
 /// statement's value goes nowhere: not the last statement of a closure, method or script
 /// (#212). The message offers fixes without naming one: in geoclimate, `+=` alone would have
 /// built broken SQL from a string later joined to others (#229).
-pub(super) fn string_left_shift(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
-    let Some(stmt) = n.parent().filter(|p| p.kind() == "expression_statement") else {
+pub(super) fn string_left_shift<'a>(
+    src: &str,
+    tree: &Lazy<'a>,
+    n: Node<'a>,
+    v: &mut Vec<Violation>,
+) {
+    let Some(stmt) = tree.up(n).filter(|p| p.kind() == "expression_statement") else {
         return;
     };
     let mut left = n;
@@ -113,16 +119,19 @@ pub(super) fn value_used(src: &str, tree: &Lazy, stmt: Node) -> bool {
 }
 
 /// The block declaring `name` as a String local, seen from `at`: the nearest declaration
-/// before it, walking out through blocks and closures (whose parameters shadow it).
+/// before it, walking out through blocks and closures (whose parameters shadow it). `None` too
+/// when it is further out than any real code nests, so that each `<<` in deep code doesn't go
+/// through all around it.
 pub(super) fn string_local<'a>(
     src: &str,
     tree: &Lazy<'a>,
     at: Node,
     name: &str,
 ) -> Option<Node<'a>> {
+    const MOST: usize = 200;
     let named = |x: Option<Node>| x.is_some_and(|x| text(x, src) == name);
     let mut before = at.start_byte();
-    for p in tree.above(at) {
+    for p in tree.above(at).take(MOST) {
         match p.kind() {
             "method_declaration"
             | "constructor_declaration"
@@ -131,10 +140,7 @@ pub(super) fn string_local<'a>(
             "closure" => {
                 let parameters = tree.names(p, "parameters", || {
                     let mut all = Vec::new();
-                    if let Some(ps) = p
-                        .named_child(0)
-                        .filter(|c| c.kind() == "closure_parameters")
-                    {
+                    if let Some(ps) = first_named(p).filter(|c| c.kind() == "closure_parameters") {
                         crate::preorder(ps, |x| {
                             if x.kind() == "identifier" {
                                 all.push((text(x, src).to_string(), x));
@@ -267,9 +273,7 @@ pub(super) fn remove_all_on_self(src: &str, n: Node, v: &mut Vec<Violation>) {
     };
     let args = n.child_by_field_name("arguments");
     if let Some(a) = args
-        && a.named_child_count() == 1
-        && a.named_child(0)
-            .is_some_and(|x| text(x, src) == text(o, src))
+        && only_named(a).is_some_and(|x| text(x, src) == text(o, src))
     {
         v.push(at(
             n,
@@ -348,11 +352,11 @@ pub(super) fn regex_pattern(src: &str, n: Node, v: &mut Vec<Violation>) {
     }) {
         return;
     }
-    let count = args.named_child_count();
-    if count != 2 && !(method == "split" && count == 1) {
+    let args = named(args);
+    if args.len() != 2 && !(method == "split" && args.len() == 1) {
         return;
     }
-    let Some(p) = args.named_child(0).and_then(|a| plain_quoted(src, a)) else {
+    let Some(p) = args.first().and_then(|a| plain_quoted(src, *a)) else {
         return;
     };
     let what = match p.as_str() {
@@ -361,7 +365,7 @@ pub(super) fn regex_pattern(src: &str, n: Node, v: &mut Vec<Violation>) {
         _ => return,
     };
     if method != "split" {
-        match args.named_child(1).and_then(|r| plain_quoted(src, r)) {
+        match args.get(1).and_then(|r| plain_quoted(src, *r)) {
             Some(r)
                 if !(p == "."
                     && r.chars().count() == 1
@@ -424,8 +428,7 @@ pub(super) fn string_format(src: &str, n: Node, v: &mut Vec<Violation>) {
     let Some(args) = call_args(n).filter(|_| on_string) else {
         return;
     };
-    let mut c = args.walk();
-    let mut list: Vec<Node> = args.named_children(&mut c).collect();
+    let mut list = named(args);
     // `String.format(Locale.ROOT, pattern, ...)`
     if list.first().is_some_and(|a| {
         let t = text(*a, src);
@@ -521,6 +524,33 @@ pub(super) fn concurrent_names(src: &str) -> HashSet<&str> {
         .collect()
 }
 
+/// Whether the call `d` of `remove` has an argument.
+fn removes_something(d: Node) -> bool {
+    d.child_by_field_name("closure").is_some()
+        || call_args(d).is_some_and(|a| first_named(a).is_some())
+}
+
+/// The name of what the loop `n` is at, if that is the only argument of the call `h`.
+fn removed_step<'a>(src: &'a str, n: Node, h: Node) -> Option<&'a str> {
+    let arg = text(call_args(h).and_then(only_named)?, src);
+    let step = if n.kind() == "for_in_statement" {
+        text(n.child_by_field_name("variable")?, src)
+    } else {
+        let closure = n
+            .child_by_field_name("closure")
+            .or_else(|| call_args(n).and_then(first_named))?;
+        let mut c = closure.walk();
+        let params = closure
+            .named_children(&mut c)
+            .find(|k| k.kind() == "closure_parameters");
+        match params {
+            None => "it",
+            Some(p) => text(only_named(p)?.child_by_field_name("name")?, src),
+        }
+    };
+    (arg == step).then_some(arg)
+}
+
 /// ModifiedWhileIterating: `for (x in xs) { xs.remove(x) }` or `xs.each { xs.add(it) }`,
 /// which changes a collection while an iterator walks it: the next step throws
 /// ConcurrentModificationException. The walk goes into closures only of methods that run
@@ -553,8 +583,7 @@ pub(super) fn modified_while_iterating<'a>(
                 .and_then(|f| f.child_by_field_name("object")),
             n.child_by_field_name("closure").or_else(|| {
                 call_args(n)
-                    .filter(|a| a.named_child_count() == 1)
-                    .and_then(|a| a.named_child(0))
+                    .and_then(only_named)
                     .filter(|c| c.kind() == "closure")
             }),
         )
@@ -632,7 +661,9 @@ pub(super) fn modified_while_iterating<'a>(
                             | "removeIf"
                     )
                 })
-                .filter(|_| receiver(d) == Some(name)),
+                .filter(|_| receiver(d) == Some(name))
+                // `it.remove()` is an Iterator's, which may be called during the walk
+                .filter(|m| *m != "remove" || removes_something(d)),
             "binary_expression"
                 if operator(d) == "<<"
                     && d.child_by_field_name("left")
@@ -699,11 +730,20 @@ pub(super) fn modified_while_iterating<'a>(
         method,
         "remove" | "removeAll" | "removeIf" | "retainAll" | "clear"
     );
+    // the loop over a Map gives its entries, and `remove` takes a key
+    let entry = removed_step(src, n, h).filter(|_| method == "remove");
+    let entry = entry.map_or_else(String::new, |x| {
+        format!(
+            " (if `{name}` is a Map, `{x}` is an entry and not a key, and nothing is removed)",
+            name = quoted(name),
+            x = quoted(x)
+        )
+    });
     v.push(at(
         h,
         "ModifiedWhileIterating",
         format!(
-            "`{name}` is changed while it is being iterated, so the next step throws ConcurrentModificationException; {}",
+            "`{name}` is changed while it is being iterated, so the next step throws ConcurrentModificationException{entry}; {}",
             if removal {
                 "use removeIf, or collect what to remove and remove it after the loop"
             } else {

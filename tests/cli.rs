@@ -309,6 +309,39 @@ fn unparseable_files_are_left_alone() {
     assert!(stderr(&w).contains("skipped") && stderr(&w).contains("parse error"));
 }
 
+/// (#411) 64 KB of these kept the parser busy for minutes.
+#[test]
+fn a_file_of_endless_errors_is_skipped_in_every_mode() {
+    let d = Dir::new("endless");
+    let files = [
+        ("Minus.groovy", "}-".repeat(32_768)),
+        ("Not.groovy", "{!}".repeat(21_845)),
+    ];
+    for (name, src) in &files {
+        d.write(name, src);
+    }
+    d.write("Ok.groovy", PRETTY);
+    let modes = [
+        &["-v"][..],
+        &["-v", "--check"],
+        &["-v", "--lint"],
+        &["-v", "--lint", "--fix"],
+        &["--syntax"],
+    ];
+    for mode in modes {
+        let o = run(&d.0, mode, None);
+        let said = stdout(&o) + &stderr(&o);
+        for (name, src) in &files {
+            let at = format!("{name}:1:1: could not parse: too much work for a file of its size");
+            assert!(said.contains(&at), "{mode:?}: {said}");
+            assert!(d.read(name) == *src, "{mode:?} changed {name}");
+        }
+        assert!(!said.contains("Ok.groovy"), "{mode:?}: {said}");
+    }
+    let o = run(&d.0, &["--stdin"], Some(&files[0].1));
+    assert_eq!((o.status.code(), stdout(&o)), (Some(2), String::new()));
+}
+
 #[test]
 fn deeply_nested_gstrings_do_not_overflow_the_stack() {
     // the scanner's `pipeline { … }` lookahead recursed once per `${`
@@ -1616,6 +1649,20 @@ fn explain_describes_one_rule() {
             stdout(&o)
         );
     }
+    // CodeNarc's name of a rule that has another here, and its category before a name
+    let ours = stdout(&run(&d.0, &["--explain", "SpockUnassertedCondition"], None));
+    assert!(ours.starts_with("SpockUnassertedCondition: "), "{ours}");
+    for name in [
+        "SpockMissingAssert",
+        "spockmissingassert",
+        "spock.SpockMissingAssert",
+    ] {
+        let theirs = stdout(&run(&d.0, &["--explain", name], None));
+        let note = "CodeNarc's SpockMissingAssert is SpockUnassertedCondition here.\n\n";
+        assert_eq!(theirs, format!("{note}{ours}"), "{name}");
+    }
+    let o = run(&d.0, &["--explain", "spock.SpockUnassertedCondition"], None);
+    assert_eq!(stdout(&o), ours);
     let o = run(&d.0, &["--explain", "Nope"], None);
     assert_eq!(o.status.code(), Some(2));
     assert!(

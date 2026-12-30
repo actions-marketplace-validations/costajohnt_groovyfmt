@@ -1140,6 +1140,11 @@ fn documents_and_messages_over_the_limits_are_left_alone() {
     assert!(srv.result("textDocument/formatting", &doc).arr().is_empty());
     assert_eq!(srv.open(&u, messy).len(), 1);
     assert!(!srv.result("textDocument/formatting", &doc).arr().is_empty());
+    // one that would take the parser minutes: an error at its start, and no formatting (#411)
+    let endless = srv.open(&u, &"}-".repeat(32_768));
+    assert_eq!(endless.len(), 1);
+    assert!(srv.result("textDocument/formatting", &doc).arr().is_empty());
+    assert_eq!(srv.open(&u, messy).len(), 1);
     // a message over 64 MB may have changed any document: all are forgotten, not guessed at
     let len = (64 << 20) + 1;
     srv.raw(format!("Content-Length: {len}\r\n\r\n").as_bytes());

@@ -215,7 +215,7 @@ mod unit_tests;
 mod unnecessary;
 mod unused;
 
-pub(crate) use ast::Source;
+pub(crate) use ast::{Source, loose_lines};
 pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
 use general::{constant_value, has_interpolation, is_empty_block, is_literal, rebound, words};
@@ -516,6 +516,7 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     }
     types.correct(src, &mut v);
     suppress::apply(src, &source, &directives, &mut v);
+    keep_comments(src, &nodes, &about, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
     // Each counted on from the one before it on its line: from the line's start, a long line
@@ -552,6 +553,44 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     }
     v.sort_by_key(|x| (x.line, x.col));
     Ok(v)
+}
+
+/// Takes the fix from the violations whose fix would drop a comment that is in the code it
+/// replaces, as in `x.getName(/* c */)`. A fix of the comment itself keeps it.
+fn keep_comments(src: &str, nodes: &[tree_sitter::Node], about: &[Kind], v: &mut [Violation]) {
+    let comments = std::cell::LazyCell::new(|| {
+        let all = nodes.iter().zip(about);
+        all.filter(|(_, (_, m))| m & COMMENT != 0)
+            .map(|(n, _)| n.byte_range())
+            .collect::<Vec<_>>()
+    });
+    // of the search for them, in bytes: a fix of more than a file's worth of comments isn't made
+    const MOST: usize = 1 << 24;
+    let squeezed = |t: &str| -> String { t.split_whitespace().collect() };
+    for x in v {
+        let Some(e) = &x.fix else { continue };
+        let old = &src[e.range.clone()];
+        if !old.contains('/') {
+            continue;
+        }
+        let from = comments.partition_point(|c| c.start < e.range.start);
+        let inside = comments[from..]
+            .iter()
+            .take_while(|c| c.end <= e.range.end)
+            .map(|c| &src[c.clone()])
+            .filter(|c| c.trim() != old.trim());
+        // each with how many of it there are; a fix may put them in another order
+        let mut counts = std::collections::BTreeMap::new();
+        for c in inside {
+            *counts.entry(squeezed(c)).or_insert(0) += 1;
+        }
+        let with = squeezed(&e.with);
+        let kept = counts.len() * with.len() <= MOST
+            && (counts.iter()).all(|(c, count)| with.matches(c.as_str()).count() >= *count);
+        if !kept {
+            x.fix = None;
+        }
+    }
 }
 
 /// A kind's name, and its bits (`kinds`).
@@ -1006,6 +1045,242 @@ mod tests {
                 std::hint::black_box(lint_file(path, &src).expect("parses"));
             };
             crate::scaling::assert_scales_up_to(open, run, 100, 1_600, 4, 8);
+        }
+    }
+
+    #[test]
+    fn a_comment_before_an_operand_is_not_the_operand() {
+        use themes::tests::lines_in;
+        let bare = |src: &str| src.replace("/* c */ ", "");
+        for (rule, src) in [
+            // `return`, `throw`, `assert`
+            (
+                "BooleanMethodReturnsNull",
+                "Boolean f() { return /* c */ null }\n",
+            ),
+            ("ConstantAssertExpression", "assert /* c */ true\n"),
+            (
+                "GetterMethodCouldBeProperty",
+                "class A { int getX() { return /* c */ 1 } }\n",
+            ),
+            (
+                "IfStatementCouldBeTernary",
+                "def f() {\n  if (a) { return /* c */ 1 }\n  return /* c */ 2\n}\n",
+            ),
+            (
+                "MissingNewInThrowStatement",
+                "throw /* c */ RuntimeException('x')\n",
+            ),
+            (
+                "RandomDoubleCoercedToZero",
+                "int f() { return /* c */ Math.random() }\n",
+            ),
+            (
+                "ReturnNullFromCatchBlock",
+                "def f() {\n  try { g() } catch (e) { return /* c */ null }\n}\n",
+            ),
+            (
+                "ReturnsNullInsteadOfEmptyArray",
+                "String[] f() { return /* c */ null }\n",
+            ),
+            ("ThrowError", "throw /* c */ new Error()\n"),
+            (
+                "ToStringReturnsNull",
+                "class A { String toString() { return /* c */ null } }\n",
+            ),
+            (
+                "UnnecessaryCatchBlock",
+                "try { a() } catch (E e) { throw /* c */ e }\n",
+            ),
+            (
+                "UnnecessaryIfStatement",
+                "def f() {\n  if (a == b) { return /* c */ true }\n  return /* c */ false\n}\n",
+            ),
+            (
+                "UnnecessaryNullCheck",
+                "def a\nassert /* c */ a != null && a.b\n",
+            ),
+            (
+                "UnnecessaryOverridingMethod",
+                "class A extends B {\n  def f(/* c */ int a) { return /* c */ super.f(/* c */ a) }\n}\n",
+            ),
+            // an argument, and how many there are
+            (
+                "CaseConvertedComparison",
+                "a = s.toLowerCase(/* c */ ).equals(/* c */ 'X')\n",
+            ),
+            (
+                "ComparisonOfTwoConstants",
+                "a = [/* c */ 1, 2] == [1]\nb = 'a'.equals(/* c */ 'b')\n",
+            ),
+            ("ComparisonWithSelf", "a = x.equals(/* c */ x)\n"),
+            (
+                "ImpossibleSizeCheck",
+                "if (xs.size(/* c */ ) < 0) { f() }\n",
+            ),
+            ("RemoveAllOnSelf", "xs.removeAll(/* c */ xs)\n"),
+            (
+                "StringFormatArguments",
+                "a = String.format(/* c */ '%s %s', /* c */ 1)\n",
+            ),
+            (
+                "UnintendedRegexPattern",
+                "a = s.split(/* c */ '.')\nb = s.replaceAll('.', /* c */ '-')\n",
+            ),
+            ("UnusedArray", "new int[/* c */ 3]\nf()\n"),
+            (
+                "UnusedPrivateField",
+                "class A {\n  private int x\n  private int y\n  def f() { getProperty(/* c */ 'x') }\n}\n",
+            ),
+            // a closure's parameters
+            ("NoScriptBindings", "f { /* c */ a -> it = a }\n"),
+            (
+                "UnnecessaryCollectCall",
+                "x = xs.collect { a /* c */ -> a.b() }\n",
+            ),
+            (
+                "UseCollectNested",
+                "x = xs.collect { a /* c */ -> a.collect { b } }\n",
+            ),
+            // a superclass
+            (
+                "SpockBlockOrder",
+                "class A extends /* c */ Specification {\n  def f() {\n    then:\n    a\n  }\n}\n",
+            ),
+        ] {
+            let lines = |src: &str| lines_in("", src, rule);
+            assert!(!lines(src).is_empty(), "{rule}: {src}");
+            assert_eq!(lines(src), lines(&bare(src)), "{rule}: {src}");
+        }
+        for (name, rule, src) in [
+            (
+                "",
+                "StringFormatArguments",
+                "a = String.format('%s %s', /* c */ 1, 2)\n",
+            ),
+            (
+                "",
+                "EqualsAndHashCode",
+                "class A {\n  boolean equals(Object o) { return /* c */ this.is(/* c */ o) }\n}\n",
+            ),
+            ("", "Instanceof", "def f() { a /* c */ !instanceof B }\n"),
+            ("", "Instanceof", "def f() { a !instanceof B }\n"),
+            (
+                "",
+                "StringLeftShiftDiscarded",
+                "def e = 'x'\nxs.each { /* c */ e -> e << 1; f() }\ng(e)\n",
+            ),
+            (
+                "",
+                "UnnecessaryReturnKeyword",
+                "def f() { return /* c */ { 1 } }\n",
+            ),
+            (
+                "",
+                "UnusedVariable",
+                "def f() {\n  E e = thrown(/* c */ )\n  g()\n}\n",
+            ),
+            (
+                "",
+                "ClosureStatementOnOpeningLineOfMultipleLineClosure",
+                "xs.each { /* c */ x ->\n  a(x)\n}\n",
+            ),
+            (
+                "",
+                "ModifiedWhileIterating",
+                "Iterator i = xs.iterator()\ni.each { i.remove(/* c */ ) }\n",
+            ),
+            // the two halves of a command, which the grammar reads as two statements
+            (
+                "Jenkinsfile",
+                "JenkinsUnknownSection",
+                "pipeline {\n agent /* c */ any\n stages { stage('a') { steps { b() } } }\n}\n",
+            ),
+            (
+                "Jenkinsfile",
+                "JenkinsAgentForm",
+                "pipeline {\n agent /* c */ /* d */ any\n stages { stage('a') { steps { b() } } }\n}\n",
+            ),
+        ] {
+            assert_eq!(lines_in(name, src, rule), [], "{rule}: {src}");
+            assert_eq!(lines_in(name, &bare(src), rule), [], "{rule}: {src}");
+        }
+        let two = "task /* c */ a << { b() }\n";
+        assert_eq!(lines_in("build.gradle", two, "GradleLeftShiftTask"), [1]);
+    }
+
+    #[test]
+    fn no_fix_drops_a_comment() {
+        let fixes = |path: &str, src: &str, rule: &str| -> Vec<bool> {
+            let all = lint_file(Path::new(path), src).expect("parses").into_iter();
+            all.filter(|v| v.rule == rule)
+                .map(|v| v.fix.is_some())
+                .collect()
+        };
+        for (path, rule, with, without) in [
+            (
+                "a.groovy",
+                "UnnecessaryGetter",
+                "def f(File a) { b(a.getName(/* c */)) }\n",
+                "def f(File a) { /* c */ b(a.getName()) }\n",
+            ),
+            (
+                "build.gradle",
+                "GradleDependencyTuple",
+                "dependencies {\n  api group: 'a', name: 'b', version: /* c */ '1'\n}\n",
+                "dependencies {\n  api group: 'a', name: 'b', version: '1' /* c */\n}\n",
+            ),
+            (
+                "build.gradle",
+                "GradleDependencyParentheses",
+                "dependencies {\n  api /* c */('a:b:1')\n}\n",
+                "dependencies {\n  /* c */ api('a:b:1')\n}\n",
+            ),
+            (
+                "a.groovy",
+                "UnusedImport",
+                "import a./* c */B\n",
+                "/* c */\nimport a.B\n",
+            ),
+            // the branches change places, with the comments in them
+            (
+                "a.groovy",
+                "InvertedIfElse",
+                "if (!a) { b() /* c */ } else /* d */ { d() /* e */ }\n",
+                "if (!a) {\n  b() // c\n} else {\n  d() // d\n}\n",
+            ),
+        ] {
+            assert_eq!(fixes(path, with, rule), [false], "{rule}: {with}");
+            assert_eq!(fixes(path, without, rule), [true], "{rule}: {without}");
+        }
+        // a fix of the comment itself
+        assert_eq!(
+            fixes("a.groovy", "//a\n", "SpaceAfterCommentDelimiter"),
+            [true]
+        );
+        let run = |n: usize| {
+            let src = format!("def f(File a) {{\n{}}}\n", "a.getName(/* c */)\n".repeat(n));
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("comments in fixes", run, 1_000, 32_000, 4, 8);
+    }
+
+    #[test]
+    fn a_node_s_parent_in_deep_code_is_found_fast() {
+        // 8,000 of each took 3 to 10 s in 2,400 blocks: tree-sitter's `parent()` walks down from
+        // the root, and `<<` on a String went out through every block
+        for (what, head, unit) in [
+            ("<<", "", "x = a << 1\n"),
+            ("s <<", "String s = 'a'\n", "s << 1\n"),
+            ("&&", "", "a(b && (c || d))\n"),
+            ("switch", "", "switch (a) { }\n"),
+        ] {
+            let run = |n: usize| {
+                let (open, close) = ("if (a) {\n".repeat(n), "}\n".repeat(n));
+                let src = format!("{head}{open}{}{close}a()\n", unit.repeat(5 * n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 200, 1_600, 4, 8);
         }
     }
 

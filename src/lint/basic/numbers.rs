@@ -1,6 +1,6 @@
 //! Rules on arithmetic, random numbers and number classes.
 
-use super::super::ast::{is_comment, unparen};
+use super::super::ast::{first_named, is_comment, unparen};
 use super::super::{Violation, at, quoted};
 use crate::text;
 use tree_sitter::Node;
@@ -40,7 +40,7 @@ pub(super) fn big_decimal(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// UnnecessaryModOne: `x % 1`, which is always 0.
+/// UnnecessaryModOne: `x % 1`, which is 0 for every whole number.
 pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
     let one = n
         .child_by_field_name("right")
@@ -58,7 +58,7 @@ pub(super) fn mod_one(src: &str, n: Node, v: &mut Vec<Violation>) {
             n,
             "UnnecessaryModOne",
             format!(
-                "{} is guaranteed to be zero. Did you mean ({l} & 1) or ({l} % 2)",
+                "{} is zero for every whole number. Did you mean ({l} & 1) or ({l} % 2)",
                 quoted(text(n, src)),
                 l = quoted(l)
             ),
@@ -160,7 +160,7 @@ pub(super) fn random_returned(src: &str, m: Node, v: &mut Vec<Violation>) {
     crate::preorder(body, |n| match n.kind() {
         "closure" | "lambda_expression" | "class_body" => false,
         "return_statement" => {
-            let mut stack: Vec<Node> = n.named_child(0).into_iter().collect();
+            let mut stack: Vec<Node> = first_named(n).into_iter().collect();
             while let Some(e) = stack.pop() {
                 let e = unparen(e);
                 match e.kind() {
