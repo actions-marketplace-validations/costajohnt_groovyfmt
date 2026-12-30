@@ -221,10 +221,6 @@ const PARAMETERS: On = On::of(&["ParameterName"]);
 const VARIABLES: On = On::of(&["VariableName"]);
 const PACKAGES: On = On::of(&["PackageName", "PackageNameMatchesFilePath"]);
 
-const PRIMITIVES: &[&str] = &[
-    "boolean", "byte", "char", "double", "float", "int", "long", "short",
-];
-
 /// A class around the node at hand.
 struct Class {
     end: usize,
@@ -303,7 +299,6 @@ pub(super) fn check(
             {
                 names.variables(n, has_modifier(n, "final"), v);
             }
-            "command_chain" if on.any(VARIABLES) => names.untold(n, v),
             _ if is_type(kind) || kind == "annotation_type_declaration" => {
                 let own = name_of(src, n);
                 let name = types.add(own, around.last().and_then(|c| c.name));
@@ -468,41 +463,6 @@ impl Names<'_, '_> {
         of("finalRegex")
             .filter(|_| is_final)
             .or_else(|| of("regex"))
-    }
-
-    /// VariableName for `int a, b` and `String a, b = 'x'`, which the grammar reads as a call
-    /// of `int` or `String`. Groovy takes a primitive type or a capital letter for a type.
-    fn untold(&self, n: Node, v: &mut Vec<Violation>) {
-        let of_type = n.child_by_field_name("receiver").is_some_and(|r| {
-            let last = match r.kind() {
-                "identifier" => Some(r),
-                "field_access" => r.child_by_field_name("field"),
-                _ => None,
-            };
-            last.is_some_and(|l| {
-                let name = text(l, self.src);
-                name.starts_with(char::is_uppercase) || (l == r && PRIMITIVES.contains(&name))
-            })
-        });
-        if !of_type {
-            return;
-        }
-        let mut c = n.walk();
-        let names: Option<Vec<Node>> = n
-            .children_by_field_name("argument", &mut c)
-            .map(|a| match a.kind() {
-                "identifier" => Some(a),
-                "assignment_expression" => a
-                    .child_by_field_name("left")
-                    .filter(|l| l.kind() == "identifier"),
-                _ => None,
-            })
-            .collect();
-        if let Some(re) = self.variable(false) {
-            for name in names.unwrap_or_default() {
-                self.name("VariableName", "ignoreVariableNames", name, re, v);
-            }
-        }
     }
 
     fn of_type(&self, rule: &'static str, d: Node, full: &str, v: &mut Vec<Violation>) {

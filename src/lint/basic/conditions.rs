@@ -579,17 +579,22 @@ pub(super) fn env_boolean(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation
     let own = tree.names(tree.root(), "env", || {
         let mut own = Vec::new();
         crate::preorder(tree.root(), |d| {
-            let name = match d.kind() {
+            let field = match d.kind() {
                 "variable_declarator"
+                | "local_variable_declaration"
                 | "formal_parameter"
                 | "closure_parameter"
-                | "catch_formal_parameter" => d.child_by_field_name("name"),
-                "for_in_statement" => d.child_by_field_name("variable"),
+                | "catch_formal_parameter" => "name",
+                "for_in_statement" => "variable",
                 // a script binding, `env = [ok: true]`
-                "assignment_expression" => d.child_by_field_name("left"),
-                _ => None,
+                "assignment_expression" => "left",
+                _ => return true,
             };
-            let name = name.filter(|x| text(*x, src) == "env");
+            // `Map a = f(), env = g()` has both names itself
+            let mut c = d.walk();
+            let name = d
+                .children_by_field_name(field, &mut c)
+                .find(|x| text(*x, src) == "env");
             own.extend(name.map(|x| ("env".to_string(), x)));
             own.is_empty()
         });
