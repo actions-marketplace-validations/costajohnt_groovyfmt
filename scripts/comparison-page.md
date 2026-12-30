@@ -9,13 +9,13 @@ groovyfmt {{groovyfmt}} and npm-groovy-lint 19.0.3 (CodeNarc 3.7.0, Java {{java}
 A project can switch if it can do without what is in the second point. [Where npm-groovy-lint is better](#where-npm-groovy-lint-is-better) has the whole list.
 
 - **What stays:** {{stays}}% of npm-groovy-lint's {{reports}} reports. groovyfmt makes {{same}} of them on the same line and with the same severity. For {{layout stays}} more, which are on layout, `groovyfmt --check` fails. The [first table](#reports) has the rest, of which {{theirs}} are errors of npm-groovy-lint or CodeNarc.
-- **What goes:** npm-groovy-lint compiles each file and reports what doesn't compile. groovyfmt reports only errors in the syntax. It doesn't run rules written in Groovy and doesn't read a `.groovylintrc.js`. Version 0.34.0 doesn't read a `.groovylintrc.yml` either, later ones do. Of npm-groovy-lint's {{their rules}} rules none is missing: {{rules of the same name}} have a groovyfmt rule of the same name, and the formatter covers {{rules for the formatter}} on layout.
-- **Fixes:** npm-groovy-lint fixes more. {{left after-ngl1}} reports are left after its `--fix`, and {{left after-gff}} after groovyfmt's and formatting. After npm-groovy-lint's fixes {{no longer parses}} of {{fix files}} files no longer parse, after groovyfmt's none.
+- **What goes:** npm-groovy-lint compiles each file and reports what doesn't compile. groovyfmt reports only errors in the syntax. It doesn't run rules written in Groovy and doesn't read a `.groovylintrc.js`. Of npm-groovy-lint's {{their rules}} rules none is missing: {{rules of the same name}} have a groovyfmt rule of the same name, and the formatter covers {{rules for the formatter}} on layout.
+- **Fixes:** on all files npm-groovy-lint leaves fewer reports: {{left after-ngl1}} after its `--fix`, and {{left after-gff}} after groovyfmt's and formatting. But after npm-groovy-lint's fixes {{no longer parses}} of {{fix files}} files no longer parse, after groovyfmt's none. In the files that both leave readable, groovyfmt leaves fewer: {{readable after-gff}}, and npm-groovy-lint {{readable after-ngl1}}.
 - **Time:** linting all projects one after another took groovyfmt {{total groovyfmt}}, and npm-groovy-lint {{total server}} with its server already running. See [time and memory](#time-and-memory).
 
 ## Reports
 
-Both read {{files}} files. npm-groovy-lint alone reads {{files only npm-groovy-lint}}, in a source directory named `build`, and groovyfmt alone {{files only groovyfmt}}, with names such as `Jenkinsfile.release` or `deploy.jenkins`.
+Both read {{files}} files, which are all that npm-groovy-lint reads. groovyfmt reads {{files only groovyfmt}} more, with names such as `Jenkinsfile.release` or `deploy.jenkins`.
 
 {{reports table}}
 
@@ -25,7 +25,7 @@ Reports are matched by file, rule and line. One with the same file, rule, line a
 
 ### Layout
 
-npm-groovy-lint reports layout line by line, with rules such as Indentation. `groovyfmt --lint` doesn't: `groovyfmt --check` fails for a file that isn't formatted, and `groovyfmt` formats it. Of the {{layout all}} reports on layout, in {{layout projects}} projects, {{layout the line is in the diff}} are on a line that groovyfmt changes, and {{layout the file is flagged}} on another line of a file that `--check` flags. {{layout not formatted at all}} are in `.nf` files, which that version of groovyfmt didn't format, and {{layout not flagged}} are in files that it leaves as they are.
+npm-groovy-lint reports layout line by line, with rules such as Indentation. `groovyfmt --lint` doesn't: `groovyfmt --check` fails for a file that isn't formatted, and `groovyfmt` formats it. Of the {{layout all}} reports on layout, in {{layout projects}} projects, {{layout the line is in the diff}} are on a line that groovyfmt changes, and {{layout the file is flagged}} on another line of a file that `--check` flags. {{layout not flagged}} are in a file that it leaves as it is. Formatting doesn't settle them all: {{layout left after-gff}} are left afterwards, and {{layout left after-ngl1}} after npm-groovy-lint's fixes. Most of both are in the `.nf` files of one project, where CodeNarc wants another indentation of chained calls.
 
 `--check` is the stricter of the two. In these projects it also flags {{layout others}} files without a report on layout. A project that turns it on has to format once.
 
@@ -51,8 +51,6 @@ A `void` method that returns a value doesn't compile in Groovy. Jenkins rewrites
 
 {{misses table}}
 
-A source directory named `build` was taken for a build's output and skipped. After 0.34.0 it is read when it holds Groovy files itself and the repository has a `.gitignore` that doesn't name a `build`.
-
 ## Severity and exit status
 
 groovyfmt gives a rule the severity that npm-groovy-lint gives it. In all {{shared}} places where both report a rule, it is the same. (A place is a line, so these are fewer than the reports: a line can have several of one rule.) With the same `--failon`, this is how many projects pass and fail:
@@ -69,11 +67,15 @@ Each tool's fixes ran on a copy of the projects, {{fix files}} files in all. The
 
 A 0 here is about these files and not a promise. A review with small programs, written to break groovyfmt's fixes, found rare cases that no longer compiled afterwards. One was in a rule that is on by default: an empty last `default:;` of a `switch` lost its `;`. The cases it found are repaired in this version.
 
-`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default. After 0.34.0 the third column does that too: `normalize_spacing` is then on where the project's configuration has the main rules on spaces on.
+`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. Where the project's configuration has the main rules on spaces on, it fixes spaces too.
 
-npm-groovy-lint leaves fewer reports than groovyfmt's third column. {{unread gone}} of the reports it no longer has are in the files that no longer parse, which CodeNarc can't check. {{spacing left}} of those that groovyfmt leaves are on spaces, while `normalize_spacing` is off. `npm-groovy-lint --fix` also applies its rules for layout and quotes when the configuration doesn't name them, as its source says.
+On all files npm-groovy-lint leaves fewer reports than groovyfmt with formatting. {{unread gone}} of the reports it no longer has are in the files that no longer parse, which CodeNarc can't check. Without those files groovyfmt leaves fewer. The difference is small either way, and it isn't the same in each project: npm-groovy-lint leaves fewer in {{projects theirs}} projects and groovyfmt in {{projects ours}}, and in the others both leave as many. In the readable files it is {{readable projects theirs}} and {{readable projects ours}}. npm-groovy-lint leaves fewer in these:
 
-Not counting the files that no longer parse, these rules have fewer reports after npm-groovy-lint's fixes than after groovyfmt's with `normalize_spacing`:
+{{projects table}}
+
+`npm-groovy-lint --fix` also applies its rules for layout and quotes when the configuration doesn't name them, as its source says.
+
+Not counting the files that no longer parse, these rules have fewer reports after npm-groovy-lint's fixes than after groovyfmt's:
 
 {{only theirs table}}
 
@@ -82,7 +84,8 @@ And these have fewer after groovyfmt's:
 {{only ours table}}
 
 - UnnecessaryToString: groovyfmt reports `String s = x.toString()` and doesn't fix it, unless `x` is a string. When `x` is null, `x.toString()` is `'null'` and `String s = x` is null.
-- TrailingWhitespace and ConsecutiveBlankLines: what is left is in strings over several lines. groovyfmt keeps their spaces and blank lines, because they are the string's text.
+- TrailingWhitespace, ConsecutiveBlankLines, NoTabCharacter and DuplicateImport: what is left is in strings over several lines. groovyfmt keeps their spaces, tabs and lines, because they are the string's text.
+- SpaceAfterOpeningBrace and SpaceBeforeClosingBrace: a `${name}` outside a string, which groovyfmt leaves as it is.
 - UnnecessaryGroovyImport: groovyfmt only reports it. The import can be what makes its class win over one of the same name in the package, which one file can't show.
 - InsecureRandom: npm-groovy-lint replaces `new Random()` by `new SecureRandom()`. groovyfmt only reports it, as the two are not the same: one can repeat its numbers from a seed.
 - AssignmentInConditional: npm-groovy-lint replaces `=` by `==`. groovyfmt only reports it.
@@ -90,8 +93,6 @@ And these have fewer after groovyfmt's:
 Fixes can also bring a file reports it didn't have. These rules have more afterwards than before:
 
 {{more table}}
-
-groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon. Versions after 0.34.0 do as the rule's options say.
 
 ### What the fixes change besides
 
@@ -150,8 +151,8 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 ## Where npm-groovy-lint is better
 
 - It compiles the code, so it can report a class that doesn't exist, or a wrong type in code with `@CompileStatic`. groovyfmt never does. In these projects npm-groovy-lint had {{compile reports}} such reports that groovyfmt lacks, and we found [none that was an error of the project](#codenarc-or-npm-groovy-lint-is-wrong).
-- It runs rules written in Groovy, and reads its configuration from JavaScript too. groovyfmt runs no code of a project and reads only JSON and, after 0.34.0, YAML. It warns when it leaves out one of the others.
-- Its fixes leave fewer reports, as the [tables above](#fixes) show. It fixes UnnecessaryToString, UnnecessaryGroovyImport, InsecureRandom and AssignmentInConditional, which groovyfmt mostly only reports.
+- It runs rules written in Groovy, and reads its configuration from JavaScript too. groovyfmt runs no code of a project and reads only JSON and YAML. It warns when it leaves out one of the others.
+- On all files its fixes leave fewer reports, and in some projects also on the files that still parse ([fixes](#fixes)). It fixes UnnecessaryToString, UnnecessaryGroovyImport, InsecureRandom and AssignmentInConditional, which groovyfmt mostly only reports.
 - It has a rule, with options, for each part of the layout, and can fix one alone. groovyfmt formats in one style with few options.
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
 - Its CodeNarc has {{rules of codenarc}} rules, some of them not in npm-groovy-lint's own list of {{their rules}}. groovyfmt has nothing for {{rules left out}} of these:
