@@ -9,7 +9,7 @@ Editors use groovyfmt in one of two ways. A language server client runs `groovyf
 - formatting, of the whole file and of a selection
 - parse errors and lint violations as you type
 - go to definition, find references and hover for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
-- the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation
+- the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation. An unused variable gets only the quick fix, as "Fix all" can run on save, when a new variable has no use yet
 
 How it treats documents:
 
