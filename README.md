@@ -43,7 +43,7 @@ test/groovy/BaseTest.groovy:2:1: UnusedImport: The [mock.CurrentBuild] import is
 <sub>Run on [jenkins-infra/pipeline-library](https://github.com/jenkins-infra/pipeline-library).</sub>
 
 - **Safe.** Formatting changes whitespace only by default. Output is re-parsed and token-compared with the input, and a file is left untouched if anything else would change. Files that don't parse are never touched.
-- **Fast.** Linting 27 projects, 4,571 files in all, takes 0.82 s. npm-groovy-lint takes 142 s with its server already running ([comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md#time-and-memory)).
+- **Fast.** Linting 27 projects, 4,571 files in all, takes 0.81 s. npm-groovy-lint takes 136 s with its server already running ([comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md#time-and-memory)).
 - **No JVM, no build.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter on a JVM, inside a Gradle or Maven build. groovyfmt is one binary that runs anywhere.
 - **Broad.** 99.6% of a 24,019-file corpus (grails-core, groovy, gradle, spock, nextflow and more) parses ([coverage](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md)).
 - **Tested on real code.** Run against more than 6,000 open source repositories without changing what any file means. Bugs it found have been fixed upstream in Apache Solr, Apache Beam, Spinnaker, GoCD, graphql-java, Nextflow and others: 22 merged so far.
@@ -75,15 +75,15 @@ npx groovyfmt --check      # the layout rules, such as Indentation
 
 We ran both on 27 public projects that use npm-groovy-lint, each with its own configuration:
 
-| | npm-groovy-lint 19.0.3 | groovyfmt 0.35.0 |
+| | npm-groovy-lint 19.0.3 | groovyfmt 0.36.0 |
 |---|---:|---:|
-| Lint all projects | 142 s, 285 s without its server | 0.82 s |
-| Most memory | 2.4 GB | 114 MB |
+| Lint all projects | 136 s, 281 s without its server | 0.81 s |
+| Most memory | 2.4 GB | 62 MB |
 | Files that no longer parse after fixes | 11 | 0 |
-| Reports left after fixes, of 12,704 | 6,168 | 6,405 |
-| The same without those 11 files, of 12,252 | 6,152 | 6,017 |
+| Reports left after fixes, of 12,704 | 6,168 | 6,147 |
+| The same without those 11 files, of 12,252 | 6,152 | 5,766 |
 
-All of its 390 rules are covered, 368 by a rule of the same name and 22 by the formatter. 90% of its reports stay. Most of the others are false alarms, or left out on purpose.
+All of its 390 rules are covered, 368 by a rule of the same name and 22 by the formatter. 89% of its reports stay. Most of the others are false alarms, or left out on purpose.
 
 groovyfmt doesn't compile your code, and doesn't run rules written in Groovy or read a `.groovylintrc.js`. The [comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md) lists every difference, also where npm-groovy-lint is better.
 

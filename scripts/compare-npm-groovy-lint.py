@@ -428,6 +428,7 @@ MISSED = [
     ('DuplicateNumberLiteral', '', THEIRS, 'numbers the configuration ignores as a JSON list ([0, 1])'),
     ('DuplicateImport|UnusedImport', '@Grab', THEIRS, 'an import that @Grab stands for'),
     ('UnusedObject', '->', THEIRS, 'the value of a lambda'),
+    ('JUnitTestMethodWithoutAssert', '', THEIRS, 'a Spock feature, which asserts in its `then:` or `expect:` block'),
     ('UnusedImport', '', OURS, 'an import whose class is only used by its full name'),
     ('DuplicateStringLiteral', "'(false|true)'", THEIRS, "'false' is taken for the same as false"),
 ]
@@ -961,7 +962,7 @@ def page():
     # in the files that Groovy still reads after the fixes of both
     readable = {a: sum(x[1] for x in b.values()) for a, b in f['left'].items()}
     # the page says who leaves fewer
-    assert left['after-ngl1'] < left['after-gff'] and readable['after-gff'] < readable['after-ngl1'], (left, readable)
+    assert left['after-gff'] < left['after-ngl1'] and readable['after-gff'] < readable['after-ngl1'], (left, readable)
     lay = {a: sum(x[0] for r, x in b.items() if r in FORMATTER) for a, b in f['left'].items()}
     jars_ = [version(j) for j in jars('groovy')]
     v['fixes table'] = table(['', '`npm-groovy-lint --fix`', '`groovyfmt --lint --fix`', 'and then `groovyfmt`'],
