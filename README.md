@@ -2,6 +2,8 @@
 
 A fast formatter and linter for Groovy, Gradle build scripts and Jenkinsfiles. One static binary, no JVM. Written in Rust on a [tree-sitter](https://tree-sitter.github.io/) grammar.
 
+It has all of npm-groovy-lint's rules and reads its `.groovylintrc.json`, so you can [switch](#switching-from-npm-groovy-lint) without a new configuration.
+
 By default the formatter re-indents every line from the parse tree, trims trailing whitespace and collapses runs of blank lines; spacing within lines and line wrapping are opt-in ([formatting](https://github.com/costajohnt/groovyfmt/blob/main/docs/formatting.md)).
 
 ```console
@@ -41,8 +43,8 @@ test/groovy/BaseTest.groovy:2:1: UnusedImport: The [mock.CurrentBuild] import is
 <sub>Run on [jenkins-infra/pipeline-library](https://github.com/jenkins-infra/pipeline-library).</sub>
 
 - **Safe.** Formatting changes whitespace only by default. Output is re-parsed and token-compared with the input, and a file is left untouched if anything else would change. Files that don't parse are never touched.
-- **Fast.** On the 638-file [spock](https://github.com/spockframework/spock) repo, linting with the 368 rules both tools have takes 0.17 s, and 10.2 s in npm-groovy-lint with its server already running. Formatting takes 0.13 s against 7.1 s. Measured on the static Linux binary; the one of 0.32.1 is slower ([benchmark](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md#speed)).
-- **Compared.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter (greclipse), on the JVM inside a Gradle or Maven build. [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) runs CodeNarc on a JVM. groovyfmt runs without a JVM or a build.
+- **Fast.** Linting 27 projects, 4,571 files in all, takes 0.84 s. npm-groovy-lint takes 151 s with its server already running ([comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md#time-and-memory)).
+- **No JVM, no build.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter on a JVM, inside a Gradle or Maven build. groovyfmt is one binary that runs anywhere.
 - **Broad.** 99.6% of a 24,019-file corpus (grails-core, groovy, gradle, spock, nextflow and more) parses ([coverage](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md)).
 - **Tested on real code.** Run against more than 6,000 open source repositories without changing what any file means. Bugs it found have been fixed upstream in Apache Solr, Apache Beam, Spinnaker, GoCD, graphql-java, Nextflow and others: 22 merged so far.
 
@@ -61,6 +63,28 @@ Homebrew 7 loads formulae from third-party taps only once they are trusted; with
 Prebuilt binaries for Linux (static musl), macOS and Windows, each with a `.sha256`, are on every [release](https://github.com/costajohnt/groovyfmt/releases). See also [Windows](https://github.com/costajohnt/groovyfmt/blob/main/docs/windows.md).
 
 In a Gradle build, the [Gradle plugin](https://github.com/costajohnt/groovyfmt/tree/main/gradle-plugin) adds `groovyfmtCheck` and `groovyfmtLint` to `check`: `id 'io.github.costajohnt.groovyfmt' version '0.34.0'`.
+
+## Switching from npm-groovy-lint
+
+Run it next to your current linter. It uses the project's `.groovylintrc.json`, and `groovylint-disable` comments keep working:
+
+```sh
+npx groovyfmt --lint       # the lint rules
+npx groovyfmt --check      # the layout rules, such as Indentation
+```
+
+We ran both on 27 public projects that use npm-groovy-lint, each with its own configuration:
+
+| | npm-groovy-lint 19.0.3 | groovyfmt 0.34.0 |
+|---|---:|---:|
+| Lint all projects | 151 s, 314 s without its server | 0.84 s |
+| Most memory | 2.4 GB | 109 MB |
+| Files that no longer parse after fixes | 11 | 0 |
+| Reports left after fixes, of 12,704 | 6,168 | 6,927 |
+
+All of its 390 rules are covered, 368 by a rule of the same name and 22 by the formatter. 89% of its reports stay. Most of the others are false alarms, or left out on purpose.
+
+groovyfmt doesn't compile your code, and doesn't run rules written in Groovy or read a `.groovylintrc.js`. The [comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md) lists every difference, also where npm-groovy-lint is better.
 
 ## Usage
 
