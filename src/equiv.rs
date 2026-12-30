@@ -30,9 +30,14 @@ fn trimmed(comment: &str) -> Cow<'_, str> {
     }
 }
 
-/// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments are compared
-/// without trailing whitespace, since stripping it is a legitimate formatting change; any
-/// other leaf, string fragments included, must match exactly.
+/// Whether formatting may remove whitespace at the end of `n`'s lines: a comment, or the `#!` line.
+fn trims(n: Node, text: &str) -> bool {
+    kind::is(n, kind::COMMENT) || text.starts_with("#!") && n.kind() == "shebang"
+}
+
+/// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments and the
+/// `#!` line are compared without trailing whitespace, since stripping it is a legitimate
+/// formatting change; any other leaf, string fragments included, must match exactly.
 pub fn tokens<'a>(
     src: &'a str,
     tree: &Tree,
@@ -46,7 +51,7 @@ pub fn tokens<'a>(
         }
         if n.child_count() == 0 {
             let t = crate::text(n, src);
-            let trim = trim_comments && kind::is(n, kind::COMMENT);
+            let trim = trim_comments && trims(n, t);
             v.push((n.kind_id(), if trim { trimmed(t) } else { t.into() }));
         }
         true
@@ -54,13 +59,14 @@ pub fn tokens<'a>(
     v
 }
 
-/// Whether two texts have the same leaf tokens, comments aside from the whitespace they end in:
+/// Whether two texts have the same leaf tokens, comments and the `#!` line aside from
+/// the whitespace they end in:
 /// `tokens(a, a_tree, &[], true) == tokens(b, b_tree, &[], true)`, read side by side.
 fn same_tokens((a, a_tree): (&str, &Tree), (b, b_tree): (&str, &Tree)) -> bool {
     let token = |n: Node, src| {
         let t = crate::text(n, src);
-        let comment = kind::is(n, kind::COMMENT);
-        (n.kind_id(), if comment { trimmed(t) } else { t.into() })
+        let trim = trims(n, t);
+        (n.kind_id(), if trim { trimmed(t) } else { t.into() })
     };
     let (mut x, mut y) = (Leaves::new(a_tree), Leaves::new(b_tree));
     loop {

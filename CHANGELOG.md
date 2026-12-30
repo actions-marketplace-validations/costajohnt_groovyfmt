@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+
 ## 0.35.0 (2026-12-29)
 
 **A project with npm-groovy-lint's configuration can see more changes from `groovyfmt` and more reports from `groovyfmt --check` and `--lint`:**
