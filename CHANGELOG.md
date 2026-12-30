@@ -5,6 +5,7 @@
 ### Fixed
 
 - A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+- A file with a lone `;` as the body of a `for`-in or `do` loop is read, `for (x in xs);` or `do ; while (c)`, and `--fix` keeps that `;`. So is one where a method with a bounded type parameter, `<T extends B> T f(T x) { }`, comes right after a field with a value. Both were skipped with a `ParseError` (#408).
 
 ## 0.35.0 (2026-12-29)
 
