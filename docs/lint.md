@@ -1245,6 +1245,8 @@ A Gradle fix is made only where its report fires, so the wrapper version still d
 
 Where a limit above names `@CompileStatic` and `@TypeChecked`, groovyfmt looks for these words in the file, but not in its comments. Static compilation that a compiler configuration sets for the whole build (`groovyc --configscript`) isn't seen, so in such a build these fixes can leave code that doesn't compile or calls another overload.
 
+Code over several lines keeps the parentheses it needs: without them, a line that starts with `+`, `-`, `(` or `[` would be a statement of its own, and Groovy 2.4 doesn't compile one that starts with `&&` or another operator.
+
 A fix that fails the checks is dropped and its report stays; the file's other fixes are still made. Fixing repeats until a pass finds nothing more to fix (one pass per level of nested fixes), up to 16 passes. A file that needs more keeps the fixes of those 16, and what is left is still reported; run it again to go on. Fixes of two rules that only fail together wait for the next pass.
 
 `ImplicitReturnStatement` adds the `return` that `UnnecessaryReturnKeyword` removes. While both are on, both report but neither is fixed; the file's other fixes are made.
