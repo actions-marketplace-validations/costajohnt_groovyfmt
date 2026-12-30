@@ -868,6 +868,10 @@ mod tests {
             ("node { sh 'x' }", 0),
             ("@Library('x') _", 0),
             ("library 'x'", 0),
+            ("return this", 0),
+            ("return this;\n// end", 0),
+            ("if (a) { return this }", 1),
+            ("return that", 1),
             ("nodes()", 1),
             ("def f() { node('x') }", 1),
         ] {
