@@ -5,7 +5,7 @@
 //! here where the file declares it, so most of these rules fix just the cases that are sure.
 //! What was run on Groovy 2.4, 3, 4 and 5 to know that is in the tests.
 
-use super::ast::{is_comment, is_path, operator};
+use super::ast::{is_comment, is_path, operator, variables};
 use super::general::{import_has, import_name, import_property_names};
 use super::options::{Opt, Preset, RuleOptions};
 use super::themes::{
@@ -279,11 +279,16 @@ pub(super) struct Facts<'t> {
 }
 
 impl<'t> Facts<'t> {
-    pub fn is_static(&self, cx: &Cx) -> bool {
+    /// Whether the file says anywhere but in a comment that it is compiled statically.
+    pub fn is_static(&self, cx: &Cx<'t, '_>) -> bool {
         *self.is_static.get_or_init(|| {
-            ["CompileStatic", "TypeChecked"]
-                .iter()
-                .any(|w| cx.src.contains(w))
+            ["CompileStatic", "TypeChecked"].iter().any(|w| {
+                let count = |text: &str| text.matches(w).count();
+                cx.src.contains(w) && {
+                    let comments = cx.comments().iter();
+                    count(cx.src) > comments.map(|c| count(&cx.src[c.clone()])).sum()
+                }
+            })
         })
     }
 
@@ -374,16 +379,8 @@ impl<'t> Facts<'t> {
                     "local_variable_declaration"
                     | "field_declaration"
                     | "multi_assignment_declaration" => {
-                        let mut c = n.walk();
-                        let mut all: Vec<Node> = n
-                            .named_children(&mut c)
-                            .filter(|d| d.kind() == "variable_declarator")
-                            .collect();
-                        if all.is_empty() {
-                            all.push(n);
-                        }
-                        for d in all {
-                            add(name_of(cx.src, d), t, d.child_by_field_name("value"));
+                        for (name, value) in variables(n) {
+                            add(text(name, cx.src), t, value);
                         }
                     }
                     "formal_parameter"
@@ -1509,14 +1506,8 @@ fn string_from_call(cx: &Cx, n: Node, v: &mut Vec<Violation>) {
     {
         return;
     }
-    let mut c = n.walk();
-    let mut values: Vec<Node> = n.children_by_field_name("value", &mut c).collect();
-    values.extend(
-        n.named_children(&mut c)
-            .filter(|d| d.kind() == "variable_declarator")
-            .filter_map(|d| d.child_by_field_name("value")),
-    );
-    for x in values.into_iter().filter(|x| is_to_string(cx, *x)) {
+    let values = variables(n).into_iter().filter_map(|(_, value)| value);
+    for x in values.filter(|x| is_to_string(cx, *x)) {
         // `'a'.toString()` is reported as a call
         let Some(on) = called(cx.src, x).and_then(|(on, _)| on) else {
             continue;

@@ -963,6 +963,10 @@ mod tests {
             "\rin#include a",
             // each `/` looked for the end of a slashy string past every escaped one
             "\\/",
+            // a declaration's names, and the first value to the end of its line
+            "Foo a, b, ",
+            "Foo a, b = ",
+            "x { Foo a, b = (",
         ] {
             let run = |n: usize| {
                 std::hint::black_box(super::parse(&line.repeat(n)));
@@ -981,7 +985,7 @@ mod tests {
     /// those steps: within them the time doesn't grow with the square of the depth either.
     #[test]
     fn scanner_lookahead_is_linear_in_the_nesting() {
-        for open in ["a{", "${", "a.b f(", "(a?["] {
+        for open in ["a{", "${", "a.b f(", "(a?[", "Foo a, b = {"] {
             let run = |n: usize| {
                 std::hint::black_box(super::parse(&open.repeat(n)));
             };
@@ -1035,6 +1039,30 @@ mod tests {
         }
     }
 
+    /// Names after a type are a closure's parameters where a `->` follows them, wherever it is.
+    #[test]
+    fn names_before_an_arrow_are_parameters() {
+        for names in [
+            "Foo a, b",
+            "int a, b",
+            "Foo a, b\n ",
+            "Foo a, b /* c */\n /* c */ ",
+            "Foo a,\n b // c\n",
+            "Foo a, b = 2",
+            "Foo a, b = 2\n ",
+            "Foo a, b = 2,\n c",
+            "Foo a, b = [\n 1], c",
+            "Foo a, b = { x -> 1 }, c",
+            "Foo a, b = 1 +\n 2",
+        ] {
+            let src = format!("x {{ {names} -> a }}\n");
+            let tree = super::parse(&src);
+            assert!(!tree.root_node().has_error(), "{src}");
+            let shape = tree.root_node().to_sexp();
+            assert!(shape.contains("(closure_parameters"), "{src}{shape}");
+        }
+    }
+
     /// The statements of a file: the kind of each, and of what an expression statement holds.
     fn statement_kinds(src: &str) -> String {
         let tree = super::parse(src);
@@ -1071,11 +1099,34 @@ mod tests {
             "foo a[0]",
             "foo a { b }.c()",
             "foo a(b), c",
+            "foo a, b",
+            "foo a, b = 1",
+            "Foo.bar a, b",
+            "_Foo a, b",
+            "this.Foo a, b",
+            "Foo a, 1",
+            "Foo a, b.c",
+            "Foo a, b + 1",
+            "Foo a, b\n  .c()",
         ] {
             assert_eq!(statement_kinds(src), "command_chain", "{src}");
         }
         // the type of a declaration is a primitive or starts with a capital letter
-        for src in ["Foo a", "java.util.List a", "int a", "Foo a // c"] {
+        for src in [
+            "Foo a",
+            "java.util.List a",
+            "int a",
+            "Foo a // c",
+            "Foo a, b",
+            "int a, b, c",
+            "double a,\n  b // c",
+            "java.util.List a, b",
+            "Foo a, b = 1",
+            "int a, b = f(1, 2), c",
+            "int a, b = { c -> c }",
+            "Foo a /* c */, /* c */ b // c",
+            "Foo a, // c\n  b /* c */",
+        ] {
             assert_eq!(statement_kinds(src), "local_variable_declaration", "{src}");
         }
         for (src, kinds) in [

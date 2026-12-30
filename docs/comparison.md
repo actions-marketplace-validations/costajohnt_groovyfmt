@@ -148,7 +148,7 @@ Each tool's fixes ran on a copy of the projects, 4,571 files in all. Then each r
 
 A 0 here is about these files and not a promise. A review with small programs, written to break groovyfmt's fixes, found rare cases that no longer compiled afterwards. One was in a rule that is on by default: an empty last `default:;` of a `switch` lost its `;`. The cases it found are repaired in this version.
 
-`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default.
+`groovyfmt --lint --fix` changes what lint reports, and `groovyfmt` the layout, so the third column is the one to compare. The fourth has `normalize_spacing = true` in the configuration, which is off by default. After 0.34.0 the third column does that too: `normalize_spacing` is then on where the project's configuration has the main rules on spaces on.
 
 npm-groovy-lint leaves fewer reports than groovyfmt's third column. 436 of the reports it no longer has are in the files that no longer parse, which CodeNarc can't check. 473 of those that groovyfmt leaves are on spaces, while `normalize_spacing` is off. `npm-groovy-lint --fix` also applies its rules for layout and quotes when the configuration doesn't name them, as its source says.
 
@@ -203,7 +203,7 @@ Fixes can also bring a file reports it didn't have. These rules have more afterw
 | GStringExpressionWithinString | 181 | 182 | 181 |
 | SpaceAroundMapEntryColon | 0 | 0 | 44 |
 
-groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon.
+groovyfmt writes `key: value` in a map, whatever SpaceAroundMapEntryColon asks for. One project asks for a space before the colon. Versions after 0.34.0 do as the rule's options say.
 
 ### What the fixes change besides
 
@@ -311,7 +311,6 @@ npm-groovy-lint starts a server on its first run, which stays for later ones. Th
 - It fixes the layout of `.nf` files. groovyfmt lints them and doesn't format them.
 - It reads some files with Nextflow's typed syntax (`params { input: Path }`), for which groovyfmt has a syntax error: 4 of 661 public `.nf` files ([#396](https://github.com/costajohnt/groovyfmt/issues/396)).
 - It checks the length of lines in a file that isn't valid Groovy. groovyfmt reports only the syntax error there.
-- It reports each name in a declaration such as `int m, n`. groovyfmt's UnusedVariable misses some when the declaration has a type ([#426](https://github.com/costajohnt/groovyfmt/issues/426)).
 - Its CodeNarc has 402 rules, some of them not in npm-groovy-lint's own list of 390. groovyfmt has nothing for 10 of these:
   - 5 need the compiled classes of the code: ClassNotSerializable, CpsCallFromNonCpsMethod, ExpressionInCpsMethodNotSerializable, ForbiddenCallInCpsMethod, ParameterOrReturnTypeNotSerializable
   - 1 needs a report on test coverage: CrapMetric

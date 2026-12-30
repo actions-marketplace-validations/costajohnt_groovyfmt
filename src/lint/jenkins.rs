@@ -14,7 +14,7 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::ast::{Call, Lazy, Source, call, operator, statements, unparen};
+use super::ast::{Call, Lazy, Source, call, operator, statements, unparen, variables};
 use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
@@ -983,15 +983,9 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
                 a.child_by_field_name("operator")
                     .is_some_and(|o| o.kind() == "=")
             });
-        // `def x = 1` holds its name and value, or `variable_declarator`s that do; Groovy reads
-        // `def A = 'a', B = 'b'` as two declarations
-        let ds: Vec<Node> = if s.kind() == "local_variable_declaration" {
-            let mut c = s.walk();
-            let ds: Vec<_> = s
-                .named_children(&mut c)
-                .filter(|d| d.kind() == "variable_declarator")
-                .collect();
-            if ds.is_empty() { vec![s] } else { ds }
+        // Groovy reads `def A = 'a', B = 'b'` as two declarations
+        let ds = if s.kind() == "local_variable_declaration" {
+            variables(s)
         } else {
             vec![]
         };
@@ -1001,15 +995,7 @@ fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
                 a.child_by_field_name("right"),
             )],
             None if ds.is_empty() => vec![(None, None)],
-            None => ds
-                .iter()
-                .map(|d| {
-                    (
-                        d.child_by_field_name("name"),
-                        d.child_by_field_name("value"),
-                    )
-                })
-                .collect(),
+            None => ds.into_iter().map(|(k, value)| (Some(k), value)).collect(),
         };
         for entry in entries {
             let (Some(key), Some(value)) = entry else {
@@ -1787,6 +1773,14 @@ mod tests {
                 .map(|l| ("JenkinsEnvironmentEntry", l))
                 .to_vec()
         );
+    }
+
+    #[test]
+    fn environment_declarations_of_several() {
+        // each name of `String A = 'x', B = 'y'` is an entry (#426)
+        let src = "pipeline {\n agent any\n environment {\n  String A = 'x', B = 'y'\n  String C = 'x', D = env.X\n  A = 'z'\n  B = 'z'\n }\n stages { stage('a') { steps { echo 1 } } }\n}\n";
+        let found = [5, 6, 7].map(|l| ("JenkinsEnvironmentEntry", l));
+        assert_eq!(rules(src), found.to_vec());
     }
 
     #[test]
