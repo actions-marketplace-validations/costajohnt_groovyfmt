@@ -570,7 +570,7 @@ fn keep_comments(src: &str, nodes: &[tree_sitter::Node], about: &[Kind], v: &mut
     for x in v {
         let Some(e) = &x.fix else { continue };
         let old = &src[e.range.clone()];
-        if !old.contains("/*") && !old.contains("//") {
+        if !old.contains('/') {
             continue;
         }
         let from = comments.partition_point(|c| c.start < e.range.start);

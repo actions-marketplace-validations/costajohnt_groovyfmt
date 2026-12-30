@@ -2,7 +2,7 @@
 //! statement, a declaration or an operand is. No rule lives here.
 
 use super::has_interpolation;
-use crate::text;
+use crate::{kind, text};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -82,11 +82,10 @@ pub(super) fn call<'a>(n: Node<'a>, src: &'a Source<'a>) -> Option<Call<'a>> {
                     } else {
                         this_qualified(f, src)?
                     };
-                    args.extend(
-                        e.child_by_field_name("arguments")
-                            .into_iter()
-                            .flat_map(named),
-                    );
+                    if let Some(a) = e.child_by_field_name("arguments") {
+                        let mut c = a.walk();
+                        args.extend(a.named_children(&mut c).filter(|x| !is_comment(*x)));
+                    }
                     args.extend(e.child_by_field_name("closure"));
                     f
                 }
@@ -195,26 +194,20 @@ impl<'a> Source<'a> {
     /// `root` is of the tree of `text`; only named nodes of that tree can be asked about.
     pub fn new(text: &'a str, root: Node<'a>) -> Source<'a> {
         let mut places: HashMap<usize, Place> = HashMap::new();
-        // the nodes around the one at hand, each with the last named node seen in it, and
-        // whether it is a statement that can take the next one as its argument
-        let mut around: Vec<(Node, Option<Node>, bool)> = Vec::new();
+        // the nodes around the one at hand, each with the last named node seen in it
+        let mut around: Vec<(Node, Option<Node>)> = Vec::new();
         crate::preorder_depth(root, |n, depth| {
             around.truncate(depth);
             if n.is_named() {
                 let parent = around.last().map(|p| p.0);
                 let before = around.last_mut().and_then(|p| p.1.replace(n));
+                let mut second = false;
                 if let Some(b) = before
                     && let Some(place) = places.get_mut(&b.id())
                 {
                     place.after = Some(n);
-                }
-                let mut second = false;
-                if let Some((_, _, open)) = around.last_mut() {
-                    let beside = before.is_some_and(|b| *open && on_one_line(b, n));
-                    if !beside || !is_comment(n) {
-                        second = beside;
-                        *open = !second && is_bare_name(n);
-                    }
+                    second = kind::is(b, kind::EXPRESSION_STATEMENT | kind::COMMENT)
+                        && ends_command(&places, b, n);
                 }
                 let place = Place {
                     node: n,
@@ -225,7 +218,7 @@ impl<'a> Source<'a> {
                 };
                 places.insert(n.id(), place);
             }
-            around.push((n, None, false));
+            around.push((n, None));
             true
         });
         Source {
@@ -299,9 +292,28 @@ fn on_one_line(n: Node, next: Node) -> bool {
     next.start_position().row == n.end_position().row
 }
 
-/// Whether the statement `n` is an identifier and no more, as the first half of a command is.
-fn is_bare_name(n: Node) -> bool {
-    n.kind() == "expression_statement" && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
+/// Whether `n` is the second half of a command: comments aside, the node before it is a bare
+/// identifier on its line, and no second half itself. `before` is the one right before it.
+fn ends_command(places: &HashMap<usize, Place>, before: Node, n: Node) -> bool {
+    if is_comment(n) {
+        return false;
+    }
+    let (mut first, mut next) = (before, n);
+    while on_one_line(first, next) {
+        let Some(place) = places.get(&first.id()) else {
+            return false;
+        };
+        if !is_comment(first) {
+            return !place.second
+                && first.kind() == "expression_statement"
+                && (first.named_child(0)).is_some_and(|e| e.kind() == "identifier");
+        }
+        let Some(before) = place.before else {
+            return false;
+        };
+        (first, next) = (before, first);
+    }
+    false
 }
 
 impl std::ops::Deref for Source<'_> {
@@ -360,7 +372,7 @@ pub(super) fn only_named(n: Node) -> Option<Node> {
 }
 
 pub(crate) fn is_comment(n: Node) -> bool {
-    n.kind().contains("comment")
+    kind::is(n, kind::COMMENT)
 }
 
 pub(super) fn is_jump(n: Node) -> bool {

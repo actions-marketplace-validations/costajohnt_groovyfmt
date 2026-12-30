@@ -199,6 +199,7 @@ pub(crate) mod kind {
     pub const STRING: u8 = 1;
     pub const COMMENT: u8 = 2;
     pub const MODIFIER: u8 = 4;
+    pub const EXPRESSION_STATEMENT: u8 = 8;
 
     /// Whether `n` is of one of the kinds in `of`.
     pub fn is(n: Node, of: u8) -> bool {
@@ -218,6 +219,7 @@ pub(crate) mod kind {
                     // `groovydoc_comment`
                     | named(COMMENT, &["comment", "doc"])
                     | named(MODIFIER, &["annotation", "modifier"])
+                    | u8::from(kind == "expression_statement") * EXPRESSION_STATEMENT
             };
             (0..lang.node_kind_count())
                 .map(|id| u16::try_from(id).map_or(0, bits))

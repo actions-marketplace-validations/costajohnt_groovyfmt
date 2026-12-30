@@ -1445,11 +1445,10 @@ pub(super) fn arguments<'t>(n: Node<'t>) -> Vec<Node<'t>> {
         return n.children_by_field_name("argument", &mut c).collect();
     }
     let mut out = Vec::new();
-    out.extend(
-        n.child_by_field_name("arguments")
-            .into_iter()
-            .flat_map(named),
-    );
+    if let Some(a) = n.child_by_field_name("arguments") {
+        let mut c = a.walk();
+        out.extend(a.named_children(&mut c).filter(|x| !is_comment(*x)));
+    }
     out.extend(n.child_by_field_name("closure"));
     out
 }
