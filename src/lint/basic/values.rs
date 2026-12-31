@@ -532,6 +532,17 @@ pub(super) fn concurrent_names(src: &str) -> Option<HashSet<&str>> {
     Some(names)
 }
 
+/// Properties of Jenkins' folders, jobs and nodes that are a `DescribableList`, which copies
+/// itself on a change.
+const JENKINS_LISTS: &[&str] = &[
+    "healthMetrics",
+    "buildersList",
+    "publishersList",
+    "buildWrappersList",
+    "nodeProperties",
+    "globalNodeProperties",
+];
+
 /// Whether the call `d` of `remove` has an argument.
 fn removes_something(d: Node) -> bool {
     d.child_by_field_name("closure").is_some()
@@ -563,7 +574,7 @@ fn removed_step<'a>(src: &'a str, n: Node, h: Node) -> Option<&'a str> {
 /// which changes a collection while an iterator walks it: the next step throws
 /// ConcurrentModificationException. The walk goes into closures only of methods that run
 /// them at once (`RUNS_CLOSURE_NOW`), and leaves a nested walk over the same collection to
-/// report itself. Not when a later statement of the block holding the change ends the walk
+/// report itself. Not when a later statement of a block holding the change ends the walk
 /// first: `throw`, or in a for-in `return`, or a `break` of this loop.
 // ponytail: each loop walks its own body, so loops nested d deep cost d times the body;
 // real code nests a handful deep. Walk once with a stack of open loops if that ever matters.
@@ -610,12 +621,15 @@ pub(super) fn modified_while_iterating<'a>(
     };
     struct Seen<'t> {
         node: Node<'t>,
-        // the statement of a block or closure body holding the node
-        stmt: Option<Node<'t>>,
+        // the statement of a block or closure body holding the node, in `stmts`
+        stmt: Option<usize>,
         closure_ok: bool,
         in_loop: bool,
         in_closure: bool,
     }
+    // statements of the body's blocks, each with the one its block is in: `parent()` is slow
+    // in deep code
+    let mut stmts: Vec<(Node, Option<usize>)> = Vec::new();
     let mut stack = vec![Seen {
         node: body,
         stmt: None,
@@ -697,13 +711,15 @@ pub(super) fn modified_while_iterating<'a>(
         let mut c = d.walk();
         let kids: Vec<Node> = d.named_children(&mut c).collect();
         for k in kids.into_iter().rev() {
+            let stmt = if matches!(kind, "block" | "closure") {
+                stmts.push((k, s.stmt));
+                Some(stmts.len() - 1)
+            } else {
+                s.stmt
+            };
             stack.push(Seen {
                 node: k,
-                stmt: if matches!(kind, "block" | "closure") {
-                    Some(k)
-                } else {
-                    s.stmt
-                },
+                stmt,
                 closure_ok: (runs_now || (kind == "argument_list" && s.closure_ok))
                     && k.kind() != "block",
                 in_loop,
@@ -714,26 +730,39 @@ pub(super) fn modified_while_iterating<'a>(
     let Some((h, method, stmt, in_loop, in_closure)) = hit else {
         return;
     };
-    if concurrent
-        .get_or_insert_with(|| concurrent_names(src))
-        .as_ref()
-        .is_none_or(|names| names.contains(name.rsplit('.').next().unwrap_or(name)))
+    let last = name.rsplit('.').next().unwrap_or(name);
+    if (last != name && JENKINS_LISTS.contains(&last))
+        || concurrent
+            .get_or_insert_with(|| concurrent_names(src))
+            .as_ref()
+            .is_none_or(|names| names.contains(last))
     {
         return;
     }
-    // does the block holding the change end the walk before its next step?
+    // does a block holding the change end the walk before its next step?
     let ends = |k: &str| match k {
         "throw_statement" => true,
         "return_statement" => for_in && !in_closure,
         "break_statement" => for_in && !in_closure && !in_loop,
         _ => false,
     };
-    let mut next = stmt;
-    while let Some(st) = next {
-        if ends(st.kind()) {
-            return;
+    let mut holder = stmt.map(|i| stmts[i]);
+    'blocks: while let Some((first, outer)) = holder {
+        let mut next = Some(first);
+        while let Some(st) = next {
+            if ends(st.kind()) {
+                return;
+            }
+            // skips what follows the block, as `continue` does
+            if matches!(
+                st.kind(),
+                "return_statement" | "break_statement" | "continue_statement"
+            ) {
+                break 'blocks;
+            }
+            next = st.next_named_sibling();
         }
-        next = st.next_named_sibling();
+        holder = outer.map(|i| stmts[i]);
     }
     let removal = matches!(
         method,

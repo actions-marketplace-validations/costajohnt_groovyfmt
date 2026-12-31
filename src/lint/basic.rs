@@ -1059,6 +1059,11 @@ mod tests {
         ] {
             assert!(rules(src, "ModifiedWhileIterating").is_empty(), "{src}");
         }
+        let src = "f.healthMetrics.each { f.healthMetrics.remove(it) }\nf.metrics.each { f.metrics.remove(it) }\n";
+        assert_eq!(rules(src, "ModifiedWhileIterating"), vec![2]);
+        // ended after the block with the change, unless a jump skips that
+        let src = "for (x in xs) { if (x) { if (y) { xs.remove(x) }\nreturn x } }\nfor (x in xs) { if (x) { xs.remove(x); continue }\nreturn x }\nxs.each { if (it) { xs.remove(it) }\nthrow new E() }\nxs.each { if (it) { xs.remove(it); return }\nthrow new E() }\nfor (x in xs) { if (x) { xs.remove(x) }\nf(x) }\nxs.each { if (it) { xs.remove(it) }\nreturn it }\n";
+        assert_eq!(rules(src, "ModifiedWhileIterating"), vec![3, 7, 9, 11]);
         // a variable of the walk with the same name
         let src = "for (x in xs) { List xs = [x]; xs.add(1) }\nfor (x in xs) { int a = 1, xs = f(); xs.add(1) }\nfor (x in xs) { List ys = []; xs.add(1) }\n";
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![3]);
