@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A local variable with a modifier, a type and no value, `private String a` in a method, is read, as Groovy 2.4 and 4 read it. The file was skipped with a `ParseError` (#480).
+
 ## 0.36.1 (2026-12-30)
 
 ### Fixed
