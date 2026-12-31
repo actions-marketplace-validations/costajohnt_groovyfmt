@@ -24,6 +24,10 @@ Seven more jobs publish to registries. Each is off until a repository variable s
 
 Set one with `gh variable set PUBLISH_NPM --body true --repo costajohnt/groovyfmt`, and unset it the same way with `--body false` or `gh variable delete`. A version with a `-` (a prerelease) is published under the npm dist-tag `next` and gets no `latest` image tag.
 
+### The `release` environment
+
+Every publish job runs in the GitHub environment `release`, which waits for the owner's approval and accepts only `v*` tags. The three registries with trusted publishing (crates.io, npm and the Visual Studio Marketplace) name the same environment, so a token from any other job, also one in a changed `release.yml` on a branch, is refused. The names have to match: a registry that names another environment refuses the publish. After the GitHub release is made, the run waits with "Review deployments"; one approval covers the publish jobs that are waiting.
+
 ## npm
 
 `npm/build.mjs <version> <archives-dir>` builds the packages into `npm/dist/` from the release archives, checking each against its `.sha256`: one package per platform holding the binary, with `os` and `cpu` set so npm installs only the matching one, and the `groovyfmt` package with a small Node launcher and those packages as optional dependencies. CI builds them from the latest release, packs them, installs the tarballs and runs `groovyfmt --version` on Linux and macOS. The Windows package is built from the `.zip` (unpacked with Node's own zlib), so until a release has the Windows asset, a by-hand CI run fails at its npm job.
@@ -32,7 +36,7 @@ Set one with `gh variable set PUBLISH_NPM --body true --repo costajohnt/groovyfm
 
 1. The repository public. npm does not attach provenance for private repositories, and the job passes `--provenance`.
 2. The `@groovyfmt` scope: on npmjs.com, create the organization `groovyfmt` (free for public packages) with your account as owner. Done on 2026-11-11: the organization exists and 0.9.1 of all six packages was published by hand.
-3. A trusted publisher on each of the six packages (`groovyfmt`, `@groovyfmt/darwin-arm64`, `@groovyfmt/darwin-x64`, `@groovyfmt/linux-arm64`, `@groovyfmt/linux-x64`, `@groovyfmt/win32-x64`): in the package's Settings, Trusted Publisher, GitHub Actions, with organization or user `costajohnt`, repository `groovyfmt`, workflow filename `release.yml`, and no environment. Then, under publishing access, require two-factor authentication and disallow tokens.
+3. A trusted publisher on each of the six packages (`groovyfmt`, `@groovyfmt/darwin-arm64`, `@groovyfmt/darwin-x64`, `@groovyfmt/linux-arm64`, `@groovyfmt/linux-x64`, `@groovyfmt/win32-x64`): in the package's Settings, Trusted Publisher, GitHub Actions, with organization or user `costajohnt`, repository `groovyfmt`, workflow filename `release.yml`, and environment `release`. Then, under publishing access, require two-factor authentication and disallow tokens.
 
    The trusted publisher form lives on a package's settings page, so a package may have to exist first. If so, publish the first version of each package by hand (`npm login`, then `node npm/build.mjs v<version> <dir>` on archives fetched with `gh release download v<version> --repo costajohnt/groovyfmt --pattern 'groovyfmt-*'`, then `npm publish ./npm/dist/<package> --access public` for the five platform packages and `groovyfmt` last), configure the trusted publishers, and let CI publish every later version.
 4. `gh variable set PUBLISH_NPM --body true --repo costajohnt/groovyfmt`.
@@ -87,7 +91,7 @@ Both publish jobs publish that same `.vsix`, skip a version the registry already
 `publish-vscode` publishes with Marketplace trusted publishing (OIDC, `vsce publish --oidc`): no token secret. Azure DevOps retires global personal access tokens on 2026-12-01, so a token-based setup would stop working then. That needs, once:
 
 1. A publisher with the id `groovyfmt`, the `publisher` in `editors/vscode/package.json`: sign in at https://marketplace.visualstudio.com/manage with a Microsoft account, Create publisher, ID `groovyfmt`. The id can't be changed later. Done on 2026-11-13: the publisher exists.
-2. A trusted publishing policy: on that page, open the publisher, Trusted Publishing, Create, with repository owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, and no environment. Done on 2026-11-13: the policy is active.
+2. A trusted publishing policy: on that page, open the publisher, Trusted Publishing, Create, with repository owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, and environment `release`. Done on 2026-11-13: the policy is active.
 3. `gh variable set PUBLISH_VSCODE --body true --repo costajohnt/groovyfmt`.
 
 If a repository secret `VSCE_PAT` exists, the job uses it instead of OIDC. It would be an Azure DevOps personal access token with the Organization "All accessible organizations" and the scope Marketplace, Manage (`gh secret set VSCE_PAT --repo costajohnt/groovyfmt`). Leave it unset to use trusted publishing.
@@ -159,7 +163,7 @@ brew upgrade costajohnt/tap/groovyfmt && groovyfmt --version
 
 `groovyfmt` 0.9.2 was published to crates.io by hand on 2026-11-12, from the `v0.9.2` tag, with a short-lived API token (crates.io allows trusted publishing only for a crate that already exists). Later versions publish from `release.yml`'s `publish-crate` job:
 
-- crates.io trusts this repository's `release.yml` (crate settings, Trusted Publishing: owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, no environment).
+- crates.io trusts this repository's `release.yml` (crate settings, Trusted Publishing: owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, environment `release`).
 - `rust-lang/crates-io-auth-action` trades the job's OIDC token for a publish token, and revokes it when the job ends. No token secret is stored.
 - The job runs `cargo publish --locked` from the tag, after `release` succeeds, when `PUBLISH_CRATE` is `true`.
 
