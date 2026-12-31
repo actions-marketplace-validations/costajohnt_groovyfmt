@@ -79,7 +79,7 @@ A rule that takes settings has them in an inline table, with an optional `severi
 ```toml
 [lint]
 UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }
-EmptyCatchBlock = { ignoreRegex = 'ignored?|expected' }
+EmptyCatchBlock = { ignoreRegex = 'ignored?|handled' }
 CatchException = { doNotApplyToClassNames = "*Spec,*Test" }
 ```
 
@@ -119,7 +119,7 @@ These rules have options of their own:
 
 | Rule | Option | Default | What it does |
 |---|---|---|---|
-| EmptyCatchBlock | `ignoreRegex` | `ignore\|ignored` | leave out a `catch` whose parameter's whole name matches |
+| EmptyCatchBlock | `ignoreRegex` | `_\|expected\|ignored?\w*` | leave out a `catch` whose parameter's whole name matches |
 | UnusedPrivateField | `ignoreFieldNames` | | fields to leave alone, besides `serialVersionUID` and `serialPersistentFields` |
 | UnusedPrivateField | `ignoreClassesAnnotatedWithNames` | | annotations whose classes to leave alone, besides `Entity` and the others that read fields |
 | UnusedVariable | `ignoreVariableNames` | | variables to leave alone, besides `_`, `ignore` and `ignored` |
@@ -307,7 +307,7 @@ They match what Java's do, but for five things:
 | UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. The full name `a.b.C` in code is no use of `import a.b.C`. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
 | DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
 | UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`, or the statement ends in nested type arguments (`x as Map<A, List<B>>;`), after which Groovy 2.4 and 2.5 need it. Not one that is a whole body (`while (it.next());`), nor the only thing after the last label of a `switch` (`default: ;`), which doesn't compile without it on Groovy 3 and later. Fixable |
-| EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
+| EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `_`, `expected` or `ignore...`, as in `ignored2`. CodeNarc's default leaves out only `ignore` and `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
 | EmptyElseBlock | on | an `else` with an empty block |
 | EmptyTryBlock | on | a `try` with an empty block |
@@ -1173,7 +1173,7 @@ These apply in `*.gradle` files.
 
 #### What the Gradle rules cover
 
-The rules read the build script and the nearest wrapper version; they do not invoke Gradle or require the project to configure successfully.
+The rules read the build script and the nearest wrapper version; they do not invoke Gradle or require the project to configure successfully. Where a script asks for the Gradle version itself, as in `if (gradleMajor < 7) { jcenter() }`, nothing in the branches of that `if` or `?:` is reported as removed or deprecated.
 
 GradleSpaceAssignment reports only properties known to be properties where the script's delegate is known. Gradle deprecated space assignment for every property, but a name can also be a real method (`id 'x' version '1'` in `plugins { }`, a plugin extension's own `name(String)`), which one file can't tell apart, so `description 'x'` in a `jar { }` block, `version '1'` in a publication and any other property are not reported. On the Groovy build scripts of 8 field-trial checkouts (6,171 `*.gradle` files), it reported 322 places; a fixed-seed sample of 40 had no false positives. The two dependency rules apply to the calls in a `dependencies { }` block other than `add`, `project`, `platform` and the handler's other methods; their samples of 40 (of 456 and 10,372 reports) had none either.
 

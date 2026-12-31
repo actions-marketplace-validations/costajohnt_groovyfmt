@@ -40,7 +40,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "EmptyCatchBlock",
         default: true,
-        description: "empty catch, unless the parameter is named ignore / ignored",
+        description: "empty catch, unless the parameter is named `_`, `expected` or `ignore...`, as in `ignored2`",
         why: "Swallowing an exception hides failures. Handle or log it, or name the parameter `ignored` to say the silence is deliberate.",
         bad: "try {\n    sh 'make'\n} catch (Exception e) {\n}",
         good: "try {\n    sh 'make'\n} catch (Exception ignored) {\n    // the build step is optional\n}",
@@ -163,7 +163,7 @@ pub(super) const OPTIONS: &[RuleOptions] = &[RuleOptions {
     rule: "EmptyCatchBlock",
     options: &[Opt {
         name: "ignoreRegex",
-        default: Preset::Regex("ignore|ignored"),
+        default: Preset::Regex("_|expected|ignored?\\w*"),
         about: "leave out a catch whose parameter's whole name matches",
     }],
 }];
@@ -927,7 +927,8 @@ fn calls_by_name(src: &str, b: Node) -> bool {
     rest.starts_with('(')
 }
 
-/// EmptyCatchBlock, with CodeNarc's default exemption for `ignore` / `ignored` parameter names.
+/// EmptyCatchBlock, but not of a parameter whose name says the silence is meant: CodeNarc's `ignore` and
+/// `ignored`, and `_`, `expected` and `ignored2`, the name a catch inside another needs.
 fn empty_catch(src: &str, n: Node, options: &Options, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
