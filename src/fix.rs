@@ -1429,6 +1429,10 @@ d = ''
             "if (a) for (x in xs); else f()\n",
             "do ;\nwhile (c)\nf()\n",
             "f();\n{ -> g() }.call()\n",
+            // Groovy 2.4 and 2.5 fail without it
+            "x = y as Map<A, List<B>>;\nf()\n",
+            "def x = y as Map<A, List<B>>[]; // why\n\nf()\n",
+            "class A {\n  def x = y as Map<A, List<List<B>>>;\n  def z\n}\n",
         ] {
             assert_eq!(fixed(src), Fix::Nothing, "{src:?}");
         }
@@ -1436,6 +1440,11 @@ d = ''
         assert_eq!(
             text("b();\n(c).d()\ne();\n[1].f()\n"),
             "b()\n(c).d()\ne()\n[1].f()\n"
+        );
+        // the last of a block or file, and a single `>`
+        assert_eq!(
+            text("def f() {\n  y as A<B<C>>;\n}\nx as A<B>;\nz as A<B<C>>;\n"),
+            "def f() {\n  y as A<B<C>>\n}\nx as A<B>\nz as A<B<C>>\n"
         );
         // removing one exposes the next
         assert_eq!(text("a();;\n"), "a()\n");

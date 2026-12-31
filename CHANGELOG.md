@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- UnnecessarySemicolon keeps the `;` after `x as Map<A, List<B>>`. Groovy 2.4 and 2.5 don't compile the file without it, so `--fix` broke such a file for them. Groovy 3 and later never needed it.
 - ModifiedWhileIterating no longer reports a script that changes Jenkins' extension lists during the walk, as the well-known one that turns off the CLI does. Jenkins allows it (#473). The same goes for `folder.healthMetrics`, `job.buildersList` and Jenkins' other lists of this kind.
 - ModifiedWhileIterating no longer reports a change in an `if` when a `return` or `throw` after the `if` ends the walk.
 

@@ -306,7 +306,7 @@ They match what Java's do, but for five things:
 |---|---|---|
 | UnusedImport | on | an import whose name (or alias) never appears in code (annotations on other imports included, `@Library('x') import ...`) or as a word in a comment; not an annotated import (`@Library`, `@Grab`), which is there for its annotation. The full name `a.b.C` in code is no use of `import a.b.C`. A static import of `getX`, `setX` or `isX` counts as used where the property `x` appears. Fixable |
 | DuplicateImport | on | the same import twice; one with an annotation (`@Grab`) makes a later one without it a duplicate. Fixable |
-| UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`. Not one that is a whole body (`while (it.next());`), nor the only thing after the last label of a `switch` (`default: ;`), which doesn't compile without it on Groovy 3 and later. Fixable |
+| UnnecessarySemicolon | on | a `;` at the end of a line, unless the next line starts with `{` (without the `;` that closure would become an argument of the statement before), `++` or `--`, or the statement ends in nested type arguments (`x as Map<A, List<B>>;`), after which Groovy 2.4 and 2.5 need it. Not one that is a whole body (`while (it.next());`), nor the only thing after the last label of a `switch` (`default: ;`), which doesn't compile without it on Groovy 3 and later. Fixable |
 | EmptyCatchBlock | on | an empty `catch`, unless the parameter is named `ignore` or `ignored` |
 | EmptyIfStatement | on | an `if` with an empty block |
 | EmptyElseBlock | on | an `else` with an empty block |

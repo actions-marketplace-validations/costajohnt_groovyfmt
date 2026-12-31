@@ -208,7 +208,7 @@ pub(super) fn node(
     kept_semicolons(src, kind, n, kept);
     match kind {
         "string_literal" => unnecessary_gstring(src, n, v),
-        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(n, rest, kept, v),
+        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(src, n, rest, kept, v),
         "catch_clause" => empty_catch(src, n, options, v),
         "if_statement" => if_statement(n, v),
         "while_statement" if !condition_works(n) => {
@@ -784,13 +784,16 @@ fn sole_semicolon(n: Node) -> Option<usize> {
 /// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one in `kept_semicolons`,
 /// nor one before a line starting with `{` (`foo();` then `{ -> x }.call()`) or `++` / `--`
 /// (`a[0];` then `++n`): either way removing it would change the program, here by making the
-/// closure an argument of the statement before, or the `++` a postfix increment of it.
+/// closure an argument of the statement before, or the `++` a postfix increment of it. Nor one
+/// after nested type arguments, but for the last of a block: Groovy 2.4 and 2.5 read no line
+/// break after the `>>` of `x as Map<A, List<B>>`, and fail at the next statement.
 ///
 /// Of a run of them (`a();;;`) that is the last. While fixing, the ones before it are reported
 /// too, so that one round takes the whole run; without them each round would expose the next.
 /// The first of a run then answers for all of it, and adds the others to `kept`: looking for
 /// the end of the run from each would be quadratic.
 fn unnecessary_semicolon(
+    src: &str,
     n: Node,
     rest: &[Node],
     kept: &mut HashSet<usize>,
@@ -805,7 +808,17 @@ fn unnecessary_semicolon(
         .filter(|x| x.child_count() == 0 && !x.kind().contains("comment"))
     {
         if x.start_position().row > row {
-            ends = !matches!(x.kind(), "{" | "++" | "--");
+            ends = match x.kind() {
+                "{" | "++" | "--" => false,
+                "}" => true,
+                _ => {
+                    let mut before = src[..n.start_byte()].trim_end();
+                    while let Some(b) = before.strip_suffix("[]") {
+                        before = b;
+                    }
+                    !before.ends_with(">>")
+                }
+            };
             break;
         }
         if x.kind() != ";" || !super::pattern::is_fixing() {
