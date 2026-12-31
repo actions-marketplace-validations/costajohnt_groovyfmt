@@ -605,6 +605,8 @@ mod tests {
             "def final String x = 'a'",
             "def private static final Map x = [:]",
             "private def x = 1",
+            "private String x",
+            "static final A.B x",
         ] {
             assert_eq!(
                 fixed(&method(line), UNUSED),
@@ -763,6 +765,7 @@ mod tests {
             "def private String x = 'a'\n    h(x)",
             "def final A.B x = p.a\n    h(x)",
             "private def x = p.a\n    h(x)",
+            "private String x\n    h(x)",
         ] {
             assert_eq!(lines(&method(line), UNUSED), [], "{line}");
         }
@@ -773,6 +776,9 @@ mod tests {
             "def final String x = 'a'",
             "def final String x",
             "private static def List<String> x = []",
+            // #480
+            "private String x",
+            "static List<String> x, y = []",
         ] {
             assert_eq!(lines(&method(line), TYPE), [], "{line}");
             assert_eq!(lines(&method(line), DEF), [], "{line}");
