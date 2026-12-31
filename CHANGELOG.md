@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- These are read now, as Groovy 2.4 and 4 read them. Each was skipped with a `ParseError` (#472):
+  - a modifier beside `def` on a local variable: `def private a = 1`, `def static d`, `def final A.B a = g()`, `private def a = 1`
+  - a comma after the last index: `new Server()[port: 1,]`
+  - a named argument with its key in parentheses, in a call without parentheses: `href 'page', (TITLE): 'Back'`
+  - a name after a quoted command name, before an `else`: `'error-code' key`
+- A parameter with `private`, `protected`, `public` or `static`, `Server(private Log log)`, is read, as Groovy 4 reads it (#472).
+- `def final String c = 'x'` is one declaration. It was read as a variable `String` and a value for `c`, so `UnusedVariable` could report `String` (#472).
+
 ## 0.36.0 (2026-12-30)
 
 ### Changed

@@ -1193,6 +1193,14 @@ pub(super) mod tests {
                 "final a = 1\nfinal b = 2\nString c = 'x'\nList<String> d = []\nint[] e = f()\njava.util.Date g = { def h = 1 }()\nMap<A, B> i\nint j = 1, k\nString l\na.b.C m\nString n, o\n",
             )],
         );
+        // #472
+        fixes(
+            "UnnecessaryDefInVariableDeclaration",
+            &[(
+                "def private a = 1\ndef final A.B b = a.c\nstatic def d = 2\ndef private static final String e = 'x'\n",
+                "private a = 1\nfinal A.B b = a.c\nstatic d = 2\nprivate static final String e = 'x'\n",
+            )],
+        );
         // `foo x = 1` may be a call
         reports_only(
             "UnnecessaryDefInVariableDeclaration",

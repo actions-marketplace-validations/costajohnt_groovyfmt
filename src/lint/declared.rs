@@ -563,6 +563,7 @@ pub(super) fn rewritten(rule: &str, e: &Edit) -> Option<super::Rewritten> {
 
 #[cfg(test)]
 mod tests {
+    use crate::lint::themes::tests::lines;
     use crate::lint::unnecessary::tests::{fixed, fixes, reports_only};
     use crate::scaling::assert_scales_up_to;
 
@@ -599,6 +600,11 @@ mod tests {
             "Map x = [:]",
             "Object x = [:]",
             "def x = [\n        1,\n        2,\n    ]",
+            "def private x = 1",
+            "def static x",
+            "def final String x = 'a'",
+            "def private static final Map x = [:]",
+            "private def x = 1",
         ] {
             assert_eq!(
                 fixed(&method(line), UNUSED),
@@ -620,6 +626,8 @@ mod tests {
             ("def x = this.foo(1)", "this.foo(1)"),
             ("def x = Foo.bar(\n        1)", "Foo.bar(\n        1)"),
             ("def x = load 'a'", "load 'a'"),
+            ("def private x = foo()", "foo()"),
+            ("static def x = foo(1)", "foo(1)"),
             ("def x = tool type: 'a', name: p", "tool type: 'a', name: p"),
         ] {
             fixes(UNUSED, &[(&method(line), &method(call))]);
@@ -741,6 +749,47 @@ mod tests {
         ] {
             fixes(TYPE, &[(&method(line), &method(typed))]);
         }
+    }
+
+    /// `def private x`, `def static x`, `def final A.B x` (#472).
+    #[test]
+    fn modifiers_beside_def() {
+        const DEF: &str = "NoDef";
+        // nothing else in it is without a type
+        let method = |line| method(line).replace("def f(p)", "void f(Foo p)");
+        for line in [
+            "def private x = 'a'\n    h(x)",
+            "def static x\n    h(x)",
+            "def private String x = 'a'\n    h(x)",
+            "def final A.B x = p.a\n    h(x)",
+            "private def x = p.a\n    h(x)",
+        ] {
+            assert_eq!(lines(&method(line), UNUSED), [], "{line}");
+        }
+        // the type is `A.B`, and `String` is no variable
+        for line in [
+            "def private String x = 'a'",
+            "def final A.B x = p.a",
+            "def final String x = 'a'",
+            "def final String x",
+            "private static def List<String> x = []",
+        ] {
+            assert_eq!(lines(&method(line), TYPE), [], "{line}");
+            assert_eq!(lines(&method(line), DEF), [], "{line}");
+        }
+        for rule in [TYPE, DEF] {
+            for (line, typed) in [
+                ("def final x = 'a'", "def final String x = 'a'"),
+                ("static def x = 'a'", "static String x = 'a'"),
+                ("def static final x = 1", "def static final Integer x = 1"),
+            ] {
+                fixes(rule, &[(&method(line), &method(typed))]);
+            }
+            for line in ["def private x = 'a'", "def static x", "def private x = p"] {
+                reports_only(rule, &[&method(line)]);
+            }
+        }
+        reports_only(UNUSED, &[&method("def final A.B x = p.a")]);
     }
 
     #[test]
