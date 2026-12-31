@@ -185,6 +185,7 @@ jobs:
     needs: jetbrains
     if: vars.PUBLISH_JETBRAINS == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     env:
@@ -239,6 +240,7 @@ jobs:
     needs: release
     if: vars.PUBLISH_CRATE == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       id-token: write
@@ -264,6 +266,7 @@ jobs:
     needs: [ci, release]
     if: vars.PUBLISH_NPM == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       id-token: write
@@ -308,6 +311,7 @@ jobs:
     needs: [ci, release]
     if: vars.PUBLISH_IMAGE == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -367,6 +371,7 @@ jobs:
     needs: [ci, release, test-gradle-plugin]
     if: vars.PUBLISH_GRADLE_PLUGIN == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     defaults:
@@ -409,6 +414,7 @@ jobs:
     needs: release
     if: vars.PUBLISH_VSCODE == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       id-token: write
@@ -448,6 +454,7 @@ jobs:
     needs: release
     if: vars.PUBLISH_OPENVSX == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     defaults:
