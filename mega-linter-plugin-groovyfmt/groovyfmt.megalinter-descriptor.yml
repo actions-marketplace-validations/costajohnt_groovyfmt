@@ -12,10 +12,10 @@ file_names_regex:
 install:
   dockerfile:
     - |-
-        RUN set -eu; v=0.36.0; arch="$(uname -m)"; \
+        RUN set -eu; v=0.36.1; arch="$(uname -m)"; \
             case "$arch" in \
-              x86_64) sum=4f49aa274d109fe538d4ee3ec03f08f3f87ae4d651e65611bfe2c8907f87047e ;; \
-              aarch64) sum=1383e9b6dbe98d4e777994c1bc6d97ccc156ae524e42853a2afce7e05a894b5d ;; \
+              x86_64) sum=cec3317689b4a34a0f136de318d07f8fa16af382bef60f32397d01bded8e6776 ;; \
+              aarch64) sum=d2dbdade301eea56c3d29b5996e3ff7c2f24a7df694f122f02b9d5671d1cc8b1 ;; \
               *) echo "groovyfmt has no Linux binary for $arch"; exit 1 ;; \
             esac; \
             n="groovyfmt-v$v-$arch-unknown-linux-musl"; t="$(mktemp -d)"; \
@@ -59,7 +59,7 @@ linters:
     native_install: &native
       method: npm
       packages:
-        - groovyfmt@0.36.0
+        - groovyfmt@0.36.1
       requires:
         - runtime: node
       platforms:
