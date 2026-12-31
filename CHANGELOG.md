@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.36.2 (2026-12-30)
 
 ### Changed
 
@@ -11,7 +11,6 @@
 - Reports that were wrong, found by reading the default rules' reports on public projects:
   - nothing in the branches of an `if` or `?:` that asks for the Gradle version, `if (gradleMajor < 7) { jcenter() }`, is reported by GradleJcenter, GradleLeftShiftTask, GradleRemovedApi, GradleRemovedConfiguration or GradleSpaceAssignment
   - GradleRemovedApi takes `task exec(type: JavaExec) { }` for a task, not for the removed `exec { }`, and leaves the `destination` of Detekt's reports alone
-
 - A local variable with a modifier, a type and no value, `private String a` in a method, is read, as Groovy 2.4 and 4 read it. The file was skipped with a `ParseError` (#480).
 
 ## 0.36.1 (2026-12-30)
