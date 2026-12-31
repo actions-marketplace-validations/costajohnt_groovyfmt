@@ -335,7 +335,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "ModifiedWhileIterating",
         default: true,
-        description: "`for (x in xs)`, `xs.each { }`, `eachWithIndex` or `forEach` whose body adds to, removes from or clears `xs` (or `xs << y`), including closures of methods that run them at once (`collect`, `find`, `with`...). Not a closure that may run later, a nested walk over `xs` (it reports itself), a body declaring its own `xs`, a collection a line of the file names with `Concurrent`, `CopyOnWrite` or `synchronized`, or a change after which the block ends the walk: `throw`, or in a for-in `return` or a `break` of this loop",
+        description: "`for (x in xs)`, `xs.each { }`, `eachWithIndex` or `forEach` whose body adds to, removes from or clears `xs` (or `xs << y`), including closures of methods that run them at once (`collect`, `find`, `with`...). Not a closure that may run later, a nested walk over `xs` (it reports itself), a body declaring its own `xs`, a collection a line of the file names with `Concurrent`, `CopyOnWrite` or `synchronized`, any in a file that names Jenkins' `ExtensionList`, `DescribableList` or `AgentProtocol`, or a change after which the block ends the walk: `throw`, or in a for-in `return` or a `break` of this loop",
         why: "Changing a collection while an iterator walks it makes the next step throw ConcurrentModificationException.",
         bad: "for (job in jobs) {\n    if (job.done) {\n        jobs.remove(job)\n    }\n}",
         good: "jobs.removeIf { it.done }",
@@ -1052,6 +1052,13 @@ mod tests {
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![1, 2, 3, 7, 9]);
         let src = "def xs = new CopyOnWriteArrayList()\nfor (x in xs) { xs.remove(x) }\n";
         assert!(rules(src, "ModifiedWhileIterating").is_empty());
+        // #473: Jenkins' own lists
+        for src in [
+            "def p = AgentProtocol.all()\np.each { x -> p.remove(x) }\n",
+            "def f = { l -> l.each { l.remove(it) } }\nf(j.getExtensionList(RootAction))\n",
+        ] {
+            assert!(rules(src, "ModifiedWhileIterating").is_empty(), "{src}");
+        }
         // a variable of the walk with the same name
         let src = "for (x in xs) { List xs = [x]; xs.add(1) }\nfor (x in xs) { int a = 1, xs = f(); xs.add(1) }\nfor (x in xs) { List ys = []; xs.add(1) }\n";
         assert_eq!(rules(src, "ModifiedWhileIterating"), vec![3]);
