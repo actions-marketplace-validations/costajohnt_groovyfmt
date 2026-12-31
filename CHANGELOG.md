@@ -11,6 +11,7 @@
   - a name after a quoted command name, before an `else`: `'error-code' key`
 - A parameter with `private`, `protected`, `public` or `static`, `Server(private Log log)`, is read, as Groovy 4 reads it (#472).
 - `def final String c = 'x'` is one declaration. It was read as a variable `String` and a value for `c`, so `UnusedVariable` could report `String` (#472).
+- ModifiedWhileIterating no longer reports a script that changes Jenkins' extension lists during the walk, as the well-known one that turns off the CLI does. Jenkins allows it (#473).
 
 ## 0.36.0 (2026-12-30)
 
