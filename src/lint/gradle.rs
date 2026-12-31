@@ -189,11 +189,40 @@ pub(super) fn check(
     }
     convention_sets(&mut cx, v);
     convention_reads(&mut cx);
+    let versioned = std::mem::take(&mut cx.versioned);
     let groovy4 = std::mem::take(&mut cx.groovy4);
     if !groovy4.uses.is_empty() && build.wrapper_major().is_some_and(|m| m >= 9) {
         groovy4.report(src, root, v);
     }
     removed_api_reports(cx, v);
+    // the ranges are in order and apart
+    v.retain(|x| {
+        let i = versioned.partition_point(|r| r.end <= x.span.start);
+        !BY_VERSION.contains(&x.rule) || versioned.get(i).is_none_or(|r| r.start > x.span.start)
+    });
+}
+
+/// The rules on what a Gradle release removed or deprecated.
+const BY_VERSION: &[&str] = &[
+    "GradleJcenter",
+    "GradleLeftShiftTask",
+    "GradleRemovedApi",
+    "GradleRemovedConfiguration",
+    "GradleSpaceAssignment",
+];
+
+/// The branches of an `if` or `?:` that asks for the Gradle version: `if (gradleMajor < 7) {
+/// jcenter() }`, `if (GradleVersion.current() >= GradleVersion.version('7.0')) { } else {
+/// compile 'a:b:1' }`. The script picks the branch that Gradle can run, so nothing in them is
+/// reported as removed.
+fn version_branches(src: &Source, n: Node) -> Option<std::ops::Range<usize>> {
+    if !matches!(n.kind(), "if_statement" | "ternary_expression") {
+        return None;
+    }
+    let c = n.child_by_field_name("condition")?;
+    let t = text(c, src).to_ascii_lowercase();
+    (t.contains("gradle") && (t.contains("version") || t.contains("major")))
+        .then(|| c.end_byte()..n.end_byte())
 }
 
 /// What one pass over a build script gathers for the rules that need the whole script.
@@ -223,6 +252,8 @@ struct GradleCtx<'a> {
     /// `exec { }` and `javaexec { }` on the project or script
     execs: Vec<(Node<'a>, &'a str)>,
     applies_script: bool,
+    /// the outermost `version_branches`, in order
+    versioned: Vec<std::ops::Range<usize>>,
     groovy4: Groovy4<'a>,
 }
 
@@ -253,6 +284,7 @@ impl<'a> GradleCtx<'a> {
             tested: HashSet::new(),
             execs: Vec::new(),
             applies_script: false,
+            versioned: Vec::new(),
             groovy4: Groovy4::default(),
         };
         let settings_or_init =
@@ -272,7 +304,22 @@ impl<'a> GradleCtx<'a> {
                 cx.methods.insert(text(m, src));
             }
             removed_api(src, n, &mut cx.removed, &mut cx.conf_refs);
-            cx.execs.extend(project_exec(src, n));
+            if let Some((n, name)) = project_exec(src, n) {
+                // `task exec(type: JavaExec) { }` makes a task, which `exec { }` then configures
+                if src.parent(n).is_some_and(|p| {
+                    p.child_by_field_name("receiver")
+                        .is_some_and(|r| r != n && text(r, src) == "task")
+                }) {
+                    cx.methods.insert(name);
+                } else {
+                    cx.execs.push((n, name));
+                }
+            }
+            if let Some(r) = version_branches(src, n)
+                && cx.versioned.last().is_none_or(|l| l.end <= r.start)
+            {
+                cx.versioned.push(r);
+            }
             convention(src, n, &mut cx.conventions, &mut cx.ext);
             cx.reads.extend(convention_read(src, n));
             cx.tested.extend(has_property(src, n));
@@ -1391,7 +1438,8 @@ const REPORTS: &[&str] = &["html", "xml", "csv", "junitXml", "sarif", "text"];
 /// `xml.destination f` or `xml.destination(f)` in a `reports { }` block or on `reports.`, and
 /// `destination = f` or `destination f` in `reports { html { } }`. Each checked to work under
 /// 8.14.4 and fail under 9.9.1, and `outputLocation = f` to work under both. A read is left
-/// alone: `destination` is write-only on 8.x too, so a read fails there as well.
+/// alone: `destination` is write-only on 8.x too, so a read fails there as well. Detekt's
+/// reports have a `destination` of their own.
 fn report_destination<'a>(src: &Source, n: Node<'a>) -> Option<(Node<'a>, String)> {
     let p = src.parent(n)?;
     let mut owners = owners(n, src);
@@ -1424,7 +1472,8 @@ fn report_destination<'a>(src: &Source, n: Node<'a>) -> Option<(Node<'a>, String
                 && owners.next() == Some("reports")
         }
         _ => false,
-    };
+    } && !self::owners(n, src).any(|o| o == "detekt")
+        && !text(n, src).starts_with("detekt.");
     set.then(|| {
         (
             n,
@@ -2262,6 +2311,42 @@ mod tests {
             .collect()
     }
 
+    /// A script that asks for the Gradle version picks the branch that Gradle can run.
+    #[test]
+    fn version_branches() {
+        let old = "dependencies { testCompile 'a:b:1' }\nrepositories { jcenter() }\ntask a << { }\napply plugin: 'maven'\ngroup 'x'\n";
+        let java = "apply plugin: 'java'\n";
+        let all = vec![
+            ("GradleRemovedConfiguration", 3),
+            ("GradleJcenter", 4),
+            ("GradleLeftShiftTask", 5),
+            ("GradleRemovedApi", 6),
+        ];
+        let run = |test: &str| {
+            let mut r = rules("build.gradle", &format!("{java}if ({test}) {{\n{old}}}\n"));
+            r.sort_by_key(|x| x.1);
+            r
+        };
+        assert_eq!(run("project.hasProperty('a')"), all);
+        for test in [
+            "gradleMajor < 7",
+            "gradle.gradleVersion.tokenize('.')[0].toInteger() < 7",
+            "GradleVersion.current() < GradleVersion.version('7.0')",
+        ] {
+            assert_eq!(run(test), vec![], "{test}");
+        }
+        // the `else`, an `if` inside, and only there: not before, between or after
+        let src = "apply plugin: 'java'\nrepositories { jcenter() }\nif (gradleVersion >= '7') { } else {\n  if (gradleMajor > 5) { }\n  repositories { jcenter() }\n}\nrepositories { jcenter() }\nrepositories { gradleMajor < 7 ? jcenter() : mavenCentral() }\nrepositories { jcenter() }\n";
+        assert_eq!(
+            rules("build.gradle", src),
+            vec![
+                ("GradleJcenter", 2),
+                ("GradleJcenter", 7),
+                ("GradleJcenter", 9)
+            ]
+        );
+    }
+
     #[test]
     fn removed_configurations() {
         let src = "dependencies {\n    compile 'a:b:1'\n    compile project(':x')\n    testCompile('a:b:1') { exclude group: 'c' }\n    runtime group: 'a', name: 'b', version: '1'\n    testRuntime files('x.jar')\n    implementation 'a:b:1'\n    compile\n}\nconfigurations { compileClasspath }\n";
@@ -2863,6 +2948,13 @@ mod tests {
             ),
             Vec::<usize>::new()
         );
+        // a task called `exec`, and its configuration
+        for task in [
+            "task exec(type: JavaExec) { mainClass = 'X' }\n",
+            "task exec { }\nexec { dependsOn 'a' }\n",
+        ] {
+            assert_eq!(lines("build.gradle", task), Vec::<usize>::new(), "{task}");
+        }
         // #245: a settings or init script's too (Gradle 9.9.1: "Could not find method exec()")
         assert_eq!(
             lines("settings.gradle", "exec { commandLine 'a' }\n"),
@@ -2967,6 +3059,8 @@ println jacocoTestReport.reports.xml.destination
 jacocoTestReport { reports { html.destination } }
 publication.destination = file('x')
 html.destination = file('x')
+detekt { reports { html { destination = file('x') } } }
+detekt { reports { xml.destination = file('x') } }
 ospackage { fileMode = 0644 }
 ospackage { from('bin') { fileMode 0755 } }
 from('x') { fileMode 0755 }

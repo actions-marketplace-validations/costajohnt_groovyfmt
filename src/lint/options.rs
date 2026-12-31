@@ -972,6 +972,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn catches_whose_name_says_the_silence_is_meant() {
+        let at = |name: &str| {
+            let src = format!("try {{ a() }} catch (IOException {name}) {{ }}\n");
+            !lines("A.groovy", &src, "EmptyCatchBlock", "true").is_empty()
+        };
+        for name in [
+            "_",
+            "expected",
+            "ignore",
+            "ignored",
+            "ignored2",
+            "ignoredClose",
+        ] {
+            assert!(!at(name), "{name}");
+        }
+        for name in ["e", "ex2", "notIgnored", "unexpected"] {
+            assert!(at(name), "{name}");
+        }
+    }
+
+    #[test]
     fn files_a_rule_applies_to() {
         let at = |path: &str, to: &str| {
             !lines(path, "try { a() } catch (e) { }\n", "EmptyCatchBlock", to).is_empty()
@@ -1130,8 +1151,8 @@ pub(super) mod tests {
         for (rule, src, to, usual, then) in [
             (
                 "EmptyCatchBlock",
-                "try { a() } catch (e) { }\ntry { a() } catch (E ignored) { }\ntry { a() } catch (E expected) { }\n",
-                "{ ignoreRegex = \"e|expected\" }",
+                "try { a() } catch (e) { }\ntry { a() } catch (E ignored) { }\ntry { a() } catch (E handled) { }\n",
+                "{ ignoreRegex = \"e|handled\" }",
                 vec![1, 3],
                 vec![2],
             ),
