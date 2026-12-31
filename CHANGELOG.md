@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.36.1 (2026-12-30)
 
 ### Fixed
 
+- UnnecessarySemicolon keeps the `;` after `x as Map<A, List<B>>`. Groovy 2.4 and 2.5 don't compile the file without it, so `--fix` broke such a file for them. Groovy 3 and later never needed it.
 - These are read now, as Groovy 2.4 and 4 read them. Each was skipped with a `ParseError` (#472):
   - a modifier beside `def` on a local variable: `def private a = 1`, `def static d`, `def final A.B a = g()`, `private def a = 1`
   - a comma after the last index: `new Server()[port: 1,]`
@@ -11,7 +12,6 @@
   - a name after a quoted command name, before an `else`: `'error-code' key`
 - A parameter with `private`, `protected`, `public` or `static`, `Server(private Log log)`, is read, as Groovy 4 reads it (#472).
 - `def final String c = 'x'` is one declaration. It was read as a variable `String` and a value for `c`, so `UnusedVariable` could report `String` (#472).
-- UnnecessarySemicolon keeps the `;` after `x as Map<A, List<B>>`. Groovy 2.4 and 2.5 don't compile the file without it, so `--fix` broke such a file for them. Groovy 3 and later never needed it.
 - ModifiedWhileIterating no longer reports a script that changes Jenkins' extension lists during the walk, as the well-known one that turns off the CLI does. Jenkins allows it (#473). The same goes for `folder.healthMetrics`, `job.buildersList` and Jenkins' other lists of this kind.
 - ModifiedWhileIterating no longer reports a change in an `if` when a `return` or `throw` after the `if` ends the walk.
 
