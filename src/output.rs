@@ -1,20 +1,46 @@
-//! What the command line prints: report lines, `--diff` patches, the JSON and SARIF
-//! documents (through `report`), and fatal errors.
+//! What the command line prints: report lines, `--diff` patches, the documents of the other
+//! formats (through `report`), and fatal errors.
 
+use crate::lint::Severity;
 use crate::report::{self, Diagnostic, FileReport};
 use crate::syntax::{self, SyntaxError};
-use crate::{diff, display_path, lint, printable};
+use crate::{diff, display_path, lint, printable, unsafe_char};
 use std::io::Write;
 use std::path::Path;
+use std::time::Instant;
 /// `--output-format`: report lines as text or as GitHub Actions workflow commands, or one
-/// JSON or SARIF document on stdout instead.
-#[derive(Clone, Copy, Default, PartialEq)]
+/// document on stdout instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum OutputFormat {
     #[default]
     Text,
     Github,
     Json,
     Sarif,
+    Checkstyle,
+    Gitlab,
+    Html,
+}
+
+impl OutputFormat {
+    pub const ALL: [(&str, OutputFormat); 7] = [
+        ("text", OutputFormat::Text),
+        ("github", OutputFormat::Github),
+        ("json", OutputFormat::Json),
+        ("sarif", OutputFormat::Sarif),
+        ("checkstyle", OutputFormat::Checkstyle),
+        ("gitlab", OutputFormat::Gitlab),
+        ("html", OutputFormat::Html),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|f| f.1 == self).map_or("", |f| f.0)
+    }
+
+    /// Whether it prints what tells a violation from the others, however lines move.
+    pub fn fingerprints(self) -> bool {
+        matches!(self, OutputFormat::Sarif | OutputFormat::Gitlab)
+    }
 }
 
 pub fn die(msg: impl std::fmt::Display) -> ! {
@@ -43,10 +69,10 @@ pub fn shown(p: &Path) -> String {
 /// Where a file failed to parse: the first places, and how many there are in all.
 pub type Diag = (Vec<SyntaxError>, usize);
 
-/// `diag` for a skipped file whose reasons are listed (`-v`, `--strict`), else nothing.
-pub fn diag_if(listed: bool, src: &str) -> Diag {
+/// The places in `src`, the text of `path`, a skipped file whose reasons are listed (`-v`, `--strict`), else nothing.
+pub fn diag_if(listed: bool, path: &Path, src: &str) -> Diag {
     if listed {
-        syntax::check(src)
+        syntax::check(path, src)
     } else {
         Diag::default()
     }
@@ -88,25 +114,26 @@ pub fn print_raw(s: &str) {
 /// A patch has to print the file name and content as they are, so it is withheld when
 /// either could act on a terminal, a CI log or the patch itself:
 /// - the name goes into the `---` / `+++` headers before anything else is looked at: any
-///   control character there (a line break would start a header of its own, naming
+///   `unsafe_char` there (a line break would start a header of its own, naming
 ///   another file), or a `"` or `\`, which git would quote, withholds it;
 /// - the patch is then scanned as a whole, not line by line (splitting into lines would
 ///   hide a CR): no control character but a tab, a line feed, and a CR right before a line
 ///   feed (CR LF files diff as they are; that CR ends a line, so nothing can follow it on
-///   that line); no `##[` anywhere; no line starting `::` after leading whitespace.
+///   that line); no bidi embedding, override or isolate, which reorder the code shown (the
+///   marks U+200E and U+200F are common in right-to-left text); no `##[` anywhere; no line starting `::` after leading whitespace.
 ///
 /// `git apply` and `patch` skip a `#` line between files, so the rest still applies.
 pub fn patch_for(path: &Path, old: &str, new: &str) -> String {
     let name = display_path(path);
     let withheld = || {
         format!(
-            "# groovyfmt: {}: diff not shown, as the file name or a changed line holds a control character or a CI workflow command\n",
+            "# groovyfmt: {}: diff not shown, as the file name or a changed line holds a control character, a text direction control or a CI workflow command\n",
             shown(path)
         )
     };
     if name
         .chars()
-        .any(|c| c.is_control() || c == '"' || c == '\\')
+        .any(|c| unsafe_char(c) || c == '"' || c == '\\')
     {
         return withheld();
     }
@@ -114,7 +141,8 @@ pub fn patch_for(path: &Path, old: &str, new: &str) -> String {
     let mut chars = patch.chars().peekable();
     while let Some(c) = chars.next() {
         let crlf = c == '\r' && chars.peek() == Some(&'\n');
-        if c.is_control() && !matches!(c, '\t' | '\n') && !crlf {
+        let reorders = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if reorders || (c.is_control() && !matches!(c, '\t' | '\n') && !crlf) {
             return withheld();
         }
     }
@@ -132,30 +160,39 @@ pub fn parse_diagnostics((errs, _): Diag) -> Vec<Diagnostic> {
     errs.into_iter()
         .map(|e| Diagnostic {
             rule: report::PARSE_RULE,
+            severity: Severity::Warning,
             message: e.message,
             line: e.line,
             col: e.col,
             end_line: e.end_line,
             end_col: e.end_col,
             fixable: false,
+            fingerprint: None,
         })
         .collect()
 }
 
-pub fn lint_diagnostic(v: lint::Violation) -> Diagnostic {
+/// `fingerprint`: the violation's baseline fingerprint and index, for a format that has them.
+pub fn lint_diagnostic(
+    v: lint::Violation,
+    severity: Severity,
+    fingerprint: Option<(String, usize)>,
+) -> Diagnostic {
     Diagnostic {
         rule: v.rule,
+        severity,
         message: v.message,
         line: v.line,
         col: v.col,
         end_line: v.end_line,
         end_col: v.end_col,
         fixable: v.fix.is_some(),
+        fingerprint,
     }
 }
 
 /// Where a run's results go. As text (or GitHub lines), each mode prints its own lines as it
-/// goes and the summary line here; with `--output-format json` or `sarif`, the files are
+/// goes and the summary line here; with any other `--output-format`, the files are
 /// collected and printed as one document on stdout instead, with no summary line (errors
 /// still go to stderr).
 pub struct Out {
@@ -163,15 +200,25 @@ pub struct Out {
     files: Vec<FileReport>,
     /// More counts for the JSON summary
     pub extra: Vec<(&'static str, usize)>,
+    /// Name each skipped file, with where it failed to parse (`-v` or `--strict`, as text)
+    pub listed: bool,
+    pub skipped: usize,
+    /// A file couldn't be read or written, so the run fails with 2
+    pub failed: bool,
 }
 
 impl Out {
-    pub fn new(format: OutputFormat) -> Out {
-        Out {
+    pub fn new(format: OutputFormat, listed: bool) -> Out {
+        let mut out = Out {
             format,
             files: Vec::new(),
             extra: Vec::new(),
-        }
+            listed: false,
+            skipped: 0,
+            failed: false,
+        };
+        out.listed = listed && out.text();
+        out
     }
 
     /// Report lines, as text or GitHub workflow commands, rather than one document.
@@ -196,17 +243,69 @@ impl Out {
         }
     }
 
-    /// `e` names the file first (`read` errors) or not (write errors); the record doesn't.
+    /// A file that couldn't be handled. `e` names it first (`read` errors) or not (write
+    /// errors); the line on stderr always does, and the record doesn't.
     pub fn error(&mut self, path: &Path, e: &str) {
-        let e = e.strip_prefix(&format!("{}: ", shown(path))).unwrap_or(e);
-        self.file(path, "error", Some(e), Vec::new());
+        let name = format!("{}: ", shown(path));
+        let why = e.strip_prefix(&name).unwrap_or(e);
+        eprintln!("groovyfmt: {name}{why}");
+        self.failed = true;
+        self.file(path, "error", Some(why), Vec::new());
     }
 
-    pub fn summary(self, line: &str) {
+    /// A file left alone, and where it failed to parse if that is why.
+    pub fn skip(&mut self, path: &Path, why: &str, diag: Diag) {
+        self.skipped += 1;
+        if self.listed {
+            eprintln!("skipped {}: {why}", shown(path));
+            report_syntax(&shown(path), &diag, false, to_stderr);
+        }
+        self.file(path, "skipped", Some(why), parse_diagnostics(diag));
+    }
+
+    /// The summary line, with the files skipped and, given `since`, the time taken; and the
+    /// exit status: 2 after an error, 1 when something was `found` or, if `strict`, skipped.
+    pub fn finish(
+        self,
+        mut line: String,
+        since: Option<Instant>,
+        found: bool,
+        strict: bool,
+    ) -> i32 {
+        let (failed, skipped) = (self.failed, self.skipped);
+        if skipped > 0 {
+            line += &format!(", {skipped} skipped");
+            // these have no place for a file without a line to point at
+            if matches!(
+                self.format,
+                OutputFormat::Sarif | OutputFormat::Checkstyle | OutputFormat::Gitlab
+            ) {
+                eprintln!("groovyfmt: {skipped} skipped (the text output with -v shows why)");
+            }
+            // the page says why itself
+            if self.format != OutputFormat::Html {
+                line += " (-v shows why)";
+            }
+        }
+        if let Some(t) = since {
+            line += &format!(" in {:.2}s", t.elapsed().as_secs_f64());
+        }
+        self.summary(&line);
+        if failed {
+            2
+        } else {
+            i32::from(found || (strict && skipped > 0))
+        }
+    }
+
+    fn summary(self, line: &str) {
         let doc = match self.format {
             OutputFormat::Text | OutputFormat::Github => return eprintln!("{line}"),
             OutputFormat::Json => report::json_with(&self.files, &self.extra),
             OutputFormat::Sarif => report::sarif(&self.files, env!("CARGO_PKG_VERSION")),
+            OutputFormat::Checkstyle => report::checkstyle(&self.files, env!("CARGO_PKG_VERSION")),
+            OutputFormat::Gitlab => report::gitlab(&self.files),
+            OutputFormat::Html => report::html(&self.files, line),
         };
         let _ = std::io::stdout().lock().write_all(doc.as_bytes());
     }
@@ -223,6 +322,12 @@ mod tests {
             "a\\n::set-env name=X::y\\r"
         );
         assert_eq!(printable("plain é"), "plain é");
+        // #310: text that reads in another order; an emoji's joiner stays
+        assert_eq!(
+            printable("a\u{202e}b\u{2066}c\u{2028}"),
+            "a\\u{202e}b\\u{2066}c\\u{2028}"
+        );
+        assert_eq!(printable("👩\u{200d}💻"), "👩\u{200d}💻");
     }
 
     #[test]
@@ -299,6 +404,15 @@ mod tests {
             );
         }
         // a leading `::` in a name lands after `--- a/`, never at a line start
+        // #310: text shown in another order; a right-to-left mark in the code is common
+        assert!(withheld("a\u{202e}b.groovy"));
+        let code = |c: char| {
+            let old = format!("x = 1  // {c}\n");
+            patch_for(Path::new("A.groovy"), &old, &old.replace("  ", " "))
+        };
+        assert!(code('\u{202e}').starts_with("# groovyfmt: "));
+        assert!(code('\u{2066}').starts_with("# groovyfmt: "));
+        assert!(code('\u{200f}').starts_with("--- a/A.groovy"));
         let p = patch_for(Path::new("::warning::x.groovy"), UGLY, PRETTY);
         assert!(p.starts_with("--- a/::warning::x.groovy\n"), "{p}");
         assert!(p.split('\n').all(|l| !l.trim_start().starts_with("::")));

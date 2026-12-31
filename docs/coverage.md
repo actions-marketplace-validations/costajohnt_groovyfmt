@@ -2,23 +2,27 @@
 
 groovyfmt only touches files it can parse.
 
-- On a corpus of 23,766 files from grails-core, groovy, gradle, spock, CodeNarc, nextflow and Jenkins pipeline repositories, 99.6% parse cleanly (85 files are skipped).
-- On [OpenBoxes](https://github.com/openboxes/openboxes), a production Grails application that isn't in the corpus, 99.5% of its 1,327 files do.
+- On a corpus of 24,019 files from grails-core, groovy, gradle, spock, CodeNarc, nextflow and a Jenkins pipeline library, 99.6% parse cleanly (84 files are skipped).
+- On [OpenBoxes](https://github.com/openboxes/openboxes), a production Grails application that isn't in the corpus, 99.5% of its 1,386 files do.
+
+Measured on 2026-12-26 with the development version after 0.32.1.
 
 ## What still fails
 
-Of the 85 corpus files still skipped, 80 aren't Groovy source:
+Of the 84 corpus files still skipped, 73 aren't Groovy source:
 
-- 70 Grails, Gradle and CodeNarc templates with `@artifact.package@`, `<% %>` or `${className}` placeholders
+- 63 Grails, Gradle and CodeNarc templates with `@artifact.package@`, `<% %>` or `${className}` placeholders
 - 9 Spock AST snapshots
 - 1 deliberately broken groovydoc fixture
 
-The other 5 use forms the grammar doesn't parse yet:
+The other 11 are in the groovy repository's development branch:
 
-- Groovy 5 list patterns (`case [var only] ->`) and map destructuring (`def (from: a, to: b) = r`)
-- a guard whose last operand is a bare name before `->`
-- a multiple assignment and comma-separated updates in a `for` header
+- 7 tests of GINQ, whose queries nest a query in parentheses or end in a window's `over(partitionby … orderby …)`
+- Groovy 5 list patterns (`case [var only] ->`) and map destructuring (`def (from: a, to: b) = r`), one file each
 - a spread first command argument (`bridgedClasses *list, 'x'`)
+- a closure that only throws in a GString (`"${-> throw e}"`)
+
+One Groovy 2.4 form is left out on purpose: a declaration as an argument, `new StringReader(String s = 'abc')` or `foo(String s = 'abc')`. Groovy 3 and 4 reject the first, and their grammars read the second as a command call, `foo(String(s = 'abc'))`, so reading it as a declaration would be wrong there. A file with either is skipped; declaring the variable on its own line before the call works in every version.
 
 ## The grammar
 
@@ -42,14 +46,29 @@ How each step changed the share of corpus files that parse cleanly:
 
 ## Speed
 
-Against [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) 19.0.1 (CodeNarc 3.7.0) on the [spock](https://github.com/spockframework/spock) repository, 635 files, 4-core Linux box:
+Against [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) 19.0.3 (CodeNarc 3.7.0, Temurin 21, its default heap and 4 threads) on the [spock](https://github.com/spockframework/spock) repository at 16fda0ec, 638 files. Both ran on the same 6-core arm64 Linux VM. Times are medians of 5 to 20 runs.
 
 | task | npm-groovy-lint | groovyfmt |
 |---|---|---|
-| lint, the same four rules | 19.5 s | 0.11 s (all 14 rules then on by default) |
-| lint, npm-groovy-lint's default rule set | 30.3 s | |
-| format | did not finish in 15 min (two attempts) | 0.19 s |
+| lint, the 368 rules both have, from a cold start | 20.5 s | 0.167 s |
+| the same, server running, every file changed | 10.2 s | |
+| the same, server running, no file changed | 3.6 s | |
+| lint, each tool's default rules, from a cold start | 12.7 s | 0.053 s |
+| the same, server running, every file changed | 5.5 s | |
+| format, server running, `--nolintafter` | 7.1 s | 0.130 s |
+| format, from a cold start, `--nolintafter` | 17.7 s | |
 
-The groovyfmt figures were measured on 2026-11-10 with a build between 0.5.0 and 0.6.0, when 14 rules were on by default. `groovyfmt --rules` lists the rules on today.
+How the two compare on 27 projects that use npm-groovy-lint, in reports, fixes and time, is on [a page of its own](comparison.md).
 
-The comparison flatters groovyfmt somewhat. It skips the 9 spock files it can't parse, which npm-groovy-lint still processes, and CodeNarc's default rule set is far larger. All 9 are generated AST snapshots used as test fixtures, and 8 of them aren't valid Groovy source.
+npm-groovy-lint starts a server that later runs reuse, and caches the results of files that haven't changed. groovyfmt has neither, so it has one time per task.
+
+Measured on 2026-12-29. The groovyfmt figures are for the static Linux binary of 0.34.0. The Linux binaries of 0.32.1 and earlier are slower: their memory allocator held them back ([changelog](../CHANGELOG.md)).
+
+What to know when reading them:
+
+- The 368 rules are those with the same name in both, each with its default options. npm-groovy-lint has 22 more, on layout, which groovyfmt's formatter covers.
+- With the 368 shared rules npm-groovy-lint reports 28,387 violations and groovyfmt 27,202. We didn't compare them one by one.
+- The default rule sets differ: npm-groovy-lint's has 149 rules, and groovyfmt has 87 on by default.
+- The two formatters don't do the same work. npm-groovy-lint applies the fixes of 40 layout rules (indentation, braces, blank lines, spacing), and groovyfmt by default re-indents, trims trailing whitespace and collapses blank lines.
+- Without `--nolintafter`, `npm-groovy-lint --format` lints everything again once it has formatted. That run hadn't finished after 10 minutes, when we stopped it, and we don't know why. Earlier versions of this page gave only that result.
+- groovyfmt skips the 9 spock files it can't parse, which npm-groovy-lint still processes. All 9 are generated AST snapshots used as test fixtures, and 8 of them aren't valid Groovy source.

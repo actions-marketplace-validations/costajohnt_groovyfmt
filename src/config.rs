@@ -10,6 +10,7 @@
 //! use_tabs = false            # a tab per `indent` columns of leading indentation
 //! indent_after_labels = false # indent Spock when:/then: blocks under their label
 //! normalize_spacing = false   # also fix the spaces between tokens within a line
+//! map_entry_colon = "after"   # and those around the `:` of a map entry: `key: value`
 //! max_line_length = 120       # wrap longer lines where that is safe, 40..=400 (default: none)
 //! exclude = ["generated/**"]  # globs relative to this file's directory
 //! baseline = ".groovyfmt-baseline.json" # lint reports only what this file doesn't hold
@@ -17,11 +18,18 @@
 //! [lint]                      # rule name = on/off; omitted rules use their default
 //! UnnecessaryGString = true
 //! UnusedImport = false
+//! DeadCode = "error"          # on, with a severity: "error", "warning" (true) or "info"
+//! UnusedVariable = { ignoreVariableNames = "tmp*", severity = "info" } # with its options
+//! extends = ["recommended", "gradle"] # start from these presets instead of the defaults
+//! fail_on = "warning"         # exit 1 only from this severity up, or "none" (default: "info")
 //! gradle_compile_replacement = "implementation" # or "api": lets --fix replace `compile`
 //! ```
 
-use crate::format::Style;
-use crate::lint::RULES;
+use crate::codenarc;
+use crate::format::{MapColon, Style};
+use crate::lint::options::{Options, repeats};
+use crate::lint::pattern;
+use crate::lint::{self, FailOn, PRESETS, RULES, Rule, Severity};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -49,13 +57,28 @@ fn edits(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The first of `names` within two edits of `rule`, whatever its case and underscores:
+/// `UNUSEDIMPORT` and `unused_import` are typos too.
+pub fn near<'a>(rule: &str, mut names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let norm = |s: &str| s.to_lowercase().replace('_', "");
+    names.find(|n| edits(&norm(n), &norm(rule)) <= 2)
+}
+
 pub const FILE_NAMES: [&str; 2] = [".groovyfmt.toml", "groovyfmt.toml"];
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
     pub style: Style,
-    /// Explicit rule settings from the file; rules not listed use `lint::RULES` defaults.
-    pub rules: BTreeMap<String, bool>,
+    /// Explicit rule settings from the file; rules not listed are as `extends` says.
+    /// `None` is off.
+    pub rules: BTreeMap<String, Option<Severity>>,
+    /// What the file tells the rules besides that.
+    pub options: Options,
+    /// The presets a rule not in `rules` is on in, if the file names any; without the key,
+    /// `recommended`.
+    pub extends: Option<Vec<String>>,
+    /// The lowest severity that fails the run, if the file sets one.
+    pub fail_on: Option<FailOn>,
     /// Glob patterns of files and directories to skip, relative to `root`.
     pub exclude: Vec<String>,
     /// The config file's directory, absolute; set by `load`.
@@ -67,15 +90,59 @@ pub struct Config {
     /// What `--fix` replaces a removed `compile` dependency with, `implementation` or
     /// `api`; without it, that report isn't fixed (only the build's author knows which).
     pub gradle_compile_replacement: Option<String>,
+    /// What a run says of a configuration for npm-groovy-lint: what it leaves out of `file`,
+    /// or, without a `file`, that there is one it doesn't read.
+    pub notice: Option<String>,
+    /// What a run that lints says of the rules on layout that `file`, a configuration for
+    /// npm-groovy-lint, turns on: the formatter covers them, so no report would tell.
+    pub layout: Option<String>,
 }
 
 impl Config {
     pub fn rule_enabled(&self, rule: &str) -> bool {
-        self.rules.get(rule).copied().unwrap_or_else(|| {
-            RULES
+        self.severity(rule).is_some()
+    }
+
+    /// `rule_enabled` for a rule of the table, without a search for it.
+    pub(crate) fn on(&self, rule: &Rule) -> bool {
+        match self.rules.get(rule.name) {
+            Some(set) => set.is_some(),
+            None => self.preset_with(rule).is_some(),
+        }
+    }
+
+    /// The severity of `rule`'s violations; `None` when it is off.
+    pub fn severity(&self, rule: &str) -> Option<Severity> {
+        self.rules
+            .get(rule)
+            .copied()
+            .unwrap_or_else(|| self.preset_of(rule).map(|_| Severity::Warning))
+    }
+
+    /// The first preset in play that holds `rule`.
+    fn preset_of(&self, rule: &str) -> Option<&str> {
+        self.preset_with(RULES.iter().find(|r| r.name == rule)?)
+    }
+
+    fn preset_with(&self, rule: &Rule) -> Option<&str> {
+        match &self.extends {
+            None => rule.default.then_some("recommended"),
+            Some(ps) => ps
                 .iter()
-                .find(|r| r.name == rule)
-                .is_some_and(|r| r.default)
+                .map(String::as_str)
+                .find(|p| lint::in_preset(p, rule)),
+        }
+    }
+
+    /// What decides `rule`'s state, for `--rules`; `None` where the file says nothing about it.
+    pub fn source(&self, rule: &str) -> Option<String> {
+        if self.rules.contains_key(rule) {
+            return Some("config".into());
+        }
+        self.extends.as_ref()?;
+        Some(match self.preset_of(rule) {
+            Some(p) => format!("preset {p}"),
+            None => "in no preset used".into(),
         })
     }
 
@@ -116,6 +183,11 @@ impl Config {
                 ("normalize_spacing", _) => {
                     return Err("`normalize_spacing` must be true or false".into());
                 }
+                ("map_entry_colon", v) => {
+                    cfg.style.map_entry_colon = v.as_str().and_then(MapColon::from_name).ok_or(
+                        "`map_entry_colon` must be \"after\", \"before\", \"both\" or \"none\"",
+                    )?
+                }
                 ("max_line_length", toml::Value::Integer(n))
                     if usize::try_from(*n).is_ok_and(|n| crate::wrap::WIDTHS.contains(&n)) =>
                 {
@@ -137,15 +209,38 @@ impl Config {
                             }
                             continue;
                         }
-                        if !RULES.iter().any(|r| r.name == rule) {
-                            // `UNUSEDIMPORT` and `unused_import` are typos too
-                            let norm = |s: &str| s.to_lowercase().replace('_', "");
-                            if let Some(near) = RULES
-                                .iter()
-                                .map(|r| r.name)
-                                .chain(["gradle_compile_replacement"])
-                                .find(|r| edits(&norm(r), &norm(rule)) <= 2)
-                            {
+                        if rule == "extends" {
+                            let names = on.as_array().and_then(|a| {
+                                a.iter()
+                                    .map(|p| p.as_str().map(String::from))
+                                    .collect::<Option<Vec<_>>>()
+                            });
+                            let names =
+                                names.ok_or("`lint.extends` must be a list of preset names")?;
+                            // always an error: without the preset, its rules would be off
+                            if let Some(p) = names.iter().find(|p| !PRESETS.contains(&p.as_str())) {
+                                return Err(format!(
+                                    "unknown preset `{p}` in `lint.extends` (known: {})",
+                                    PRESETS.join(", ")
+                                ));
+                            }
+                            cfg.extends = Some(names);
+                            continue;
+                        }
+                        if rule == "fail_on" {
+                            let level = on.as_str().and_then(Severity::parse_fail_on);
+                            cfg.fail_on = Some(level.ok_or(
+                                "`lint.fail_on` must be \"error\", \"warning\", \"info\" or \"none\"",
+                            )?);
+                            continue;
+                        }
+                        let Some(known) = RULES.iter().find(|r| r.name == rule) else {
+                            let names = RULES.iter().map(|r| r.name).chain([
+                                "gradle_compile_replacement",
+                                "fail_on",
+                                "extends",
+                            ]);
+                            if let Some(near) = near(rule, names) {
                                 return Err(format!(
                                     "unknown lint rule `{rule}` (did you mean `{near}`?)"
                                 ));
@@ -159,14 +254,47 @@ impl Config {
                             }
                             ignored.push(rule.clone());
                             continue;
-                        }
-                        let Some(on) = on.as_bool() else {
-                            return Err(format!("`lint.{rule}` must be true or false"));
                         };
-                        cfg.rules.insert(rule.clone(), on);
+                        let state = match on {
+                            toml::Value::Table(to) => {
+                                Some(Some(settings(known, to, &mut cfg.options)?))
+                            }
+                            // several settings of one rule, which has the highest severity
+                            toml::Value::Array(all) if repeats(rule) => {
+                                let mut severity = None;
+                                for to in all {
+                                    let to = to.as_table().ok_or_else(|| {
+                                        format!("`lint.{rule}` must be a list of tables of options")
+                                    })?;
+                                    let mut read = |options: &mut Options| {
+                                        severity =
+                                            severity.max(Some(settings(known, to, options)?));
+                                        Ok(())
+                                    };
+                                    if cfg.rules.contains_key(rule) {
+                                        cfg.options.add(known, read)?;
+                                    } else {
+                                        read(&mut cfg.options)?;
+                                        cfg.rules.insert(rule.clone(), None);
+                                    }
+                                }
+                                Some(severity)
+                            }
+                            toml::Value::Boolean(on) => Some(on.then_some(Severity::Warning)),
+                            toml::Value::String(s) => Severity::parse(s).map(Some),
+                            _ => None,
+                        };
+                        let Some(state) = state else {
+                            return Err(format!(
+                                "`lint.{rule}` must be true, false, \"error\", \"warning\", \"info\" or a table of options"
+                            ));
+                        };
+                        cfg.rules.insert(rule.clone(), state);
                     }
                 }
-                ("lint", _) => return Err("`lint` must be a table of rule = true/false".into()),
+                ("lint", _) => {
+                    return Err("`lint` must be a table of rule = true, false or a severity".into());
+                }
                 ("exclude", toml::Value::Array(pats)) if pats.iter().all(|p| p.is_str()) => {
                     cfg.exclude = pats
                         .iter()
@@ -197,17 +325,78 @@ impl Config {
                 }
                 (other, _) => {
                     return Err(format!(
-                        "unknown key `{other}` (expected `indent`, `continuation_indent`, `use_tabs`, `indent_after_labels`, `normalize_spacing`, `max_line_length`, `exclude`, `baseline` or `[lint]`)"
+                        "unknown key `{other}` (expected `indent`, `continuation_indent`, `use_tabs`, `indent_after_labels`, `normalize_spacing`, `map_entry_colon`, `max_line_length`, `exclude`, `baseline` or `[lint]`)"
                     ));
                 }
             }
         }
+        if let Some(most) = cfg.style.max_line_length
+            && cfg.rule_enabled("LineLength")
+        {
+            cfg.options.default_length(most, cfg.style.indent);
+        }
         Ok((cfg, ignored))
     }
 
-    /// The config file at `path`, of at most `MAX_FILE_BYTES`. An ignored
-    /// `[lint]` name (`parse_noting`) is a warning on stderr, once per file and name.
+    /// The config file at `path`: groovyfmt's own, or by its name one for npm-groovy-lint,
+    /// which is as if `--import-codenarc` had converted it.
     pub fn load(path: &Path) -> Result<Config, String> {
+        Config::load_noting(path, &mut Vec::new())
+    }
+
+    /// `load`, and the other files it depends on, as they are now.
+    fn load_noting(path: &Path, others: &mut Vec<Seen>) -> Result<Config, String> {
+        let _hold = pattern::hold();
+        let mut cfg = if codenarc::for_npm(path) {
+            let mut im = codenarc::import(&[path.to_path_buf()])?;
+            others.extend(im.looked.drain());
+            let name = shown(path);
+            // the text is made from the rules' own tables, so this is not the file's fault
+            let mut cfg = Config::parse(&im.toml()).map_err(|e| format!("{name}: {e}"))?;
+            if let Some(why) = im.lost().filter(|_| STRICT.load(Ordering::Relaxed)) {
+                return Err(format!("{name}: rules are missing ({why})"));
+            }
+            let level = im.lost().map_or("", |_| "warning: ");
+            cfg.notice = im.unused().map(|left| {
+                let file = shell_word(&name);
+                format!("{level}{name}: {left}; `groovyfmt --import-codenarc {file}` lists them")
+            });
+            cfg.layout = im.layout().map(|rules| {
+                format!(
+                    "{name} turns on {rules}. --lint doesn't report layout; `groovyfmt --check` fails on files that aren't formatted"
+                )
+            });
+            cfg
+        } else {
+            Config::load_own(path)?
+        };
+        let abs = normalize(&std::env::current_dir().unwrap_or_default().join(path));
+        cfg.root = abs.parent().map(Path::to_path_buf).unwrap_or_default();
+        cfg.file = Some(path.to_path_buf());
+        cfg.baseline = cfg.baseline.map(|b| cfg.root.join(b));
+        Ok(cfg)
+    }
+
+    /// The defaults, for a configuration at `path` that isn't read, and why. With `--strict`
+    /// that is an error.
+    fn unread(path: &Path, why: &str) -> Result<Config, String> {
+        let name = shown(path);
+        let what = format!("{name} is not read, {why}");
+        let instead = "Convert it once to .groovylintrc.json, or write a .groovyfmt.toml";
+        if STRICT.load(Ordering::Relaxed) {
+            return Err(format!("{what}. {instead}."));
+        }
+        Ok(Config {
+            notice: Some(format!(
+                "warning: {what}: the rules and the indentation are groovyfmt's defaults, not the project's. {instead} (an empty one keeps the defaults)."
+            )),
+            ..Config::default()
+        })
+    }
+
+    /// The `.groovyfmt.toml` at `path`, of at most `MAX_FILE_BYTES`. An ignored
+    /// `[lint]` name (`parse_noting`) is a warning on stderr, once per file and name.
+    fn load_own(path: &Path) -> Result<Config, String> {
         let name = crate::display_path(path);
         let err = |e: &dyn std::fmt::Display| format!("{name}: {e}");
         // no regular-file check: `--config <(...)` is a FIFO; discovery takes only files
@@ -220,7 +409,7 @@ impl Config {
             return Err(err(&"config file is too large (over 10 MB)"));
         }
         let text = String::from_utf8(bytes).map_err(|_| err(&"not UTF-8"))?;
-        let (mut cfg, ignored) = Config::parse_noting(&text).map_err(|e| err(&e))?;
+        let (cfg, ignored) = Config::parse_noting(&text).map_err(|e| err(&e))?;
         // the LSP server reads the config again for each request: say it once
         static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -229,14 +418,11 @@ impl Config {
                 "groovyfmt: warning: {name}: unknown lint rule `{rule}` ignored (from a newer groovyfmt? --strict makes it an error)"
             );
             if !warned.contains(&w) {
-                eprintln!("{w}");
+                // the rule name is the repository's text
+                eprintln!("{}", crate::printable(&w));
                 warned.push(w);
             }
         }
-        let abs = normalize(&std::env::current_dir().unwrap_or_default().join(path));
-        cfg.root = abs.parent().map(Path::to_path_buf).unwrap_or_default();
-        cfg.file = Some(path.to_path_buf());
-        cfg.baseline = cfg.baseline.map(|b| cfg.root.join(b));
         Ok(cfg)
     }
 
@@ -263,6 +449,41 @@ impl Config {
             (1..=segs.len()).any(|n| glob(&pat, &segs[..n]))
         })
     }
+}
+
+/// `name` as a word of a command to copy: a directory can have any name in a pull request.
+pub fn shell_word(name: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "_./-:".contains(c);
+    if !name.starts_with('-') && name.chars().all(plain) {
+        return name.into();
+    }
+    format!("'{}'", name.replace('\'', "'\\''"))
+}
+
+/// `path` as a notice names it: from the working directory if it is in there, as discovery's
+/// are absolute.
+fn shown(path: &Path) -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    crate::printable(&crate::display_path(path.strip_prefix(cwd).unwrap_or(path)))
+}
+
+/// Reads a table of options for `rule` into `options`, and says which severity it sets.
+fn settings(rule: &Rule, to: &toml::Table, options: &mut Options) -> Result<Severity, String> {
+    let mut severity = Severity::Warning;
+    for (name, to) in to {
+        if name == "severity" {
+            let of = to.as_str().and_then(Severity::parse);
+            severity = of.ok_or_else(|| {
+                format!(
+                    "`lint.{}.severity` must be \"error\", \"warning\" or \"info\"",
+                    rule.name
+                )
+            })?;
+        } else {
+            options.set(rule, name, to)?;
+        }
+    }
+    Ok(severity)
 }
 
 /// A config file found by discovery (not `--config`, the user's choice) that is a symlink
@@ -392,8 +613,19 @@ fn wildcard<P, S>(
     p[i..].iter().all(star)
 }
 
+/// A file, and how it was when it was read: `None` where there was none.
+type Seen = (PathBuf, Option<lint::Stamp>);
+
+/// Configs that stay loaded from one `Resolver` to the next, or why they can't be, by path. Each
+/// is loaded again when it, or a file it depends on, has changed.
+#[derive(Default)]
+pub struct Kept(HashMap<PathBuf, (Vec<Seen>, Loaded)>);
+
+type Loaded = Result<Arc<Config>, String>;
+
 /// The config governing each path, found once per directory: `fixed` for every path if
-/// set, else the nearest config file at or above the path's directory, else the defaults.
+/// set, else the nearest config file at or above the path's directory, else the nearest one
+/// for npm-groovy-lint (`codenarc::NPM_NAMES`), else the defaults.
 /// `indent` (`--indent`) overrides whichever applies. Paths are resolved lexically against
 /// the working directory, as typed, like `--stdin-filepath`.
 pub struct Resolver {
@@ -403,8 +635,11 @@ pub struct Resolver {
     defaults: Arc<Config>,
     /// The nearest config file at or above each directory looked at.
     found: HashMap<PathBuf, Option<PathBuf>>,
+    /// The same for the configurations of npm-groovy-lint.
+    found_npm: HashMap<PathBuf, Option<PathBuf>>,
     /// Each config file read, by path.
     loaded: HashMap<PathBuf, Arc<Config>>,
+    pub kept: Option<Kept>,
 }
 
 impl Resolver {
@@ -415,7 +650,9 @@ impl Resolver {
             fixed: None,
             defaults: Arc::default(),
             found: HashMap::new(),
+            found_npm: HashMap::new(),
             loaded: HashMap::new(),
+            kept: None,
         };
         r.fixed = fixed.map(|c| r.finish(c));
         r.defaults = r.finish(Config::default());
@@ -439,6 +676,7 @@ impl Resolver {
         // (config file, the deepest path it decides), nearest first
         let mut chain = Vec::new();
         let (mut dir, mut target) = (abs.parent().map(Path::to_path_buf), abs.clone());
+        // one for npm-groovy-lint has no excludes
         while let Some(file) = dir.and_then(|d| self.find(&d)) {
             let root = file.parent().map(Path::to_path_buf).unwrap_or_default();
             dir = root.parent().map(Path::to_path_buf);
@@ -472,7 +710,7 @@ impl Resolver {
         if let Some(c) = &self.fixed {
             return Ok(c.clone());
         }
-        match self.find(dir) {
+        match self.find(dir).or_else(|| self.find_npm(dir)) {
             Some(file) => self.load(&file),
             None => Ok(self.defaults.clone()),
         }
@@ -492,14 +730,56 @@ impl Resolver {
         found
     }
 
+    fn find_npm(&mut self, dir: &Path) -> Option<PathBuf> {
+        if let Some(found) = self.found_npm.get(dir) {
+            return found.clone();
+        }
+        let found =
+            codenarc::npm_file(dir).or_else(|| dir.parent().and_then(|up| self.find_npm(up)));
+        self.found_npm.insert(dir.to_path_buf(), found.clone());
+        found
+    }
+
     fn load(&mut self, file: &Path) -> Result<Arc<Config>, String> {
         if let Some(c) = self.loaded.get(file) {
             return Ok(c.clone());
         }
         linked_inside(file)?;
-        let cfg = self.finish(Config::load(file)?);
+        let same = |seen: &[Seen]| seen.iter().all(|(f, then)| lint::stamp(f) == *then);
+        let known = self.kept.as_ref().and_then(|k| k.0.get(file));
+        let cfg = match known.filter(|(seen, _)| same(seen)) {
+            Some((_, cfg)) => cfg.clone()?,
+            None => self.read(file)?,
+        };
         self.loaded.insert(file.to_path_buf(), cfg.clone());
         Ok(cfg)
+    }
+
+    /// The config in `file`, read again.
+    fn read(&mut self, file: &Path) -> Loaded {
+        let read = || {
+            let mut seen = vec![(file.to_path_buf(), lint::stamp(file))];
+            let cfg = match codenarc::unread(file) {
+                Some(why) => Config::unread(file, why),
+                None => Config::load_noting(file, &mut seen),
+            };
+            (seen, cfg)
+        };
+        let Some(kept) = &mut self.kept else {
+            return Ok(self.finish(read().1?));
+        };
+        kept.0.remove(file);
+        let mut made = read();
+        // those of other projects may take the room for its patterns
+        if made.1.is_err() && !kept.0.is_empty() {
+            kept.0.clear();
+            made = read();
+        }
+        let cfg = made.1.map(|c| self.finish(c));
+        if let Some(kept) = &mut self.kept {
+            kept.0.insert(file.to_path_buf(), (made.0, cfg.clone()));
+        }
+        cfg
     }
 
     /// The config governing files directly in `dir`, relative to the working directory or
@@ -567,6 +847,15 @@ mod tests {
                 .unwrap_err()
                 .contains("`normalize_spacing` must be true or false")
         );
+        let colon = |t: &str| Config::parse(t).map(|c| c.style.map_entry_colon);
+        assert_eq!(colon(""), Ok(MapColon::new(false, true)));
+        assert_eq!(
+            colon("map_entry_colon = \"both\""),
+            Ok(MapColon::new(true, true))
+        );
+        for bad in ["map_entry_colon = \" : \"", "map_entry_colon = true"] {
+            assert!(colon(bad).unwrap_err().contains("must be \"after\""));
+        }
         assert_eq!(Config::default().style.max_line_length, None);
         assert_eq!(
             Config::parse("max_line_length = 100")
@@ -593,6 +882,167 @@ mod tests {
             !Config::default().rule_enabled("UnnecessaryGString"),
             "off by default"
         );
+    }
+
+    #[test]
+    fn severities_and_the_fail_level() {
+        let c = Config::parse(
+            "[lint]\nUnusedImport = \"error\"\nUnnecessaryGString = \"info\"\nDeadCode = \"warning\"\nEmptyCatchBlock = false\nDuplicateImport = true\nfail_on = \"error\"\n",
+        )
+        .unwrap();
+        for (rule, want) in [
+            ("UnusedImport", Some(Severity::Error)),
+            // a severity turns on a rule that is off by default
+            ("UnnecessaryGString", Some(Severity::Info)),
+            ("DeadCode", Some(Severity::Warning)),
+            ("DuplicateImport", Some(Severity::Warning)),
+            ("EmptyCatchBlock", None),
+            ("EmptyIfStatement", Some(Severity::Warning)),
+            ("ComparisonWithSelf", None),
+        ] {
+            assert_eq!(c.severity(rule), want, "{rule}");
+            assert_eq!(c.rule_enabled(rule), want.is_some(), "{rule}");
+        }
+        assert_eq!(c.fail_on, Some(Some(Severity::Error)));
+        assert_eq!(Config::default().fail_on, None);
+        assert_eq!(
+            Config::parse("[lint]\nfail_on = \"none\"").unwrap().fail_on,
+            Some(None)
+        );
+        for bad in ["\"off\"", "true", "1"] {
+            let e = Config::parse(&format!("[lint]\nfail_on = {bad}")).unwrap_err();
+            assert!(e.contains("`lint.fail_on` must be"), "{e}");
+        }
+        assert!(
+            Config::parse("[lint]\nfailon = \"error\"")
+                .unwrap_err()
+                .contains("did you mean `fail_on`?")
+        );
+        assert!(Severity::Info < Severity::Warning && Severity::Warning < Severity::Error);
+    }
+
+    #[test]
+    fn a_rule_can_have_options() {
+        let c = Config::parse(
+            r#"
+[lint]
+UnusedVariable = { ignoreVariableNames = "tmp*, x" }
+CatchException = { doNotApplyToClassNames = "*Spec", severity = "error" }
+DeadCode = {}
+[lint.EmptyCatchBlock]
+ignoreRegex = 'expected\w*'
+severity = "info"
+"#,
+        )
+        .unwrap();
+        for (rule, want) in [
+            ("UnusedVariable", Severity::Warning),
+            // off by default: a table turns it on, as a severity does
+            ("CatchException", Severity::Error),
+            ("DeadCode", Severity::Warning),
+            ("EmptyCatchBlock", Severity::Info),
+        ] {
+            assert_eq!(c.severity(rule), Some(want), "{rule}");
+        }
+        let o = &c.options;
+        assert!(o.names("UnusedVariable", "ignoreVariableNames", "tmpA"));
+        let re = o.regex("EmptyCatchBlock", "ignoreRegex").unwrap();
+        assert!(re.matches("expectedHere") && !re.matches("ignored"));
+        assert_eq!(
+            o.shown("EmptyCatchBlock").unwrap(),
+            r"{ ignoreRegex = 'expected\w*' }"
+        );
+        for (rule, table, why) in [
+            (
+                "DeadCode",
+                "{ maxLines = 1 }",
+                "`lint.DeadCode` has no option `maxLines` (known: severity, and for every rule applyToFileNames,",
+            ),
+            (
+                "UnusedVariable",
+                "{ ignoreRegex = \"a\" }",
+                "`lint.UnusedVariable` has no option `ignoreRegex` (known: severity, ignoreVariableNames, and",
+            ),
+            (
+                "UnusedVariable",
+                "{ ignoreVariableNames = 1 }",
+                "`lint.UnusedVariable.ignoreVariableNames` must be a string of names",
+            ),
+            (
+                "EmptyCatchBlock",
+                "{ ignoreRegex = true }",
+                "`lint.EmptyCatchBlock.ignoreRegex` must be a string that holds a regular expression",
+            ),
+            (
+                "EmptyCatchBlock",
+                "{ ignoreRegex = \"(a\" }",
+                "`lint.EmptyCatchBlock.ignoreRegex`: ",
+            ),
+            (
+                "EmptyCatchBlock",
+                "{ ignoreRegex = \"(?=a)\" }",
+                "`lint.EmptyCatchBlock.ignoreRegex`: lookahead and lookbehind",
+            ),
+            (
+                "DeadCode",
+                "{ severity = true }",
+                "`lint.DeadCode.severity` must be \"error\", \"warning\" or \"info\"",
+            ),
+            (
+                "DeadCode",
+                "{ violationMessage = [] }",
+                "`lint.DeadCode.violationMessage` must be a string",
+            ),
+        ] {
+            let e = Config::parse(&format!("[lint]\n{rule} = {table}")).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn presets_and_explicit_rules() {
+        let on = |text: &str, rule: &str| Config::parse(text).unwrap().rule_enabled(rule);
+        // without the key, and with `recommended`, the defaults
+        for r in RULES {
+            let c = Config::parse("[lint]\nextends = [\"recommended\"]").unwrap();
+            assert_eq!(c.rule_enabled(r.name), r.default, "{}", r.name);
+            assert_eq!(Config::default().rule_enabled(r.name), r.default);
+            assert!(on("[lint]\nextends = [\"all\"]", r.name), "{}", r.name);
+            assert!(!on("[lint]\nextends = []", r.name), "{}", r.name);
+        }
+        // only the presets named, and all of what they hold
+        let gradle = "[lint]\nextends = [\"gradle\"]";
+        assert!(on(gradle, "GradleJcenter") && on(gradle, "GradleDynamicVersion"));
+        assert!(!on(gradle, "UnusedImport") && !on(gradle, "JenkinsStageName"));
+        let both = "[lint]\nextends = [\"recommended\", \"gradle\"]";
+        assert!(on(both, "GradleDynamicVersion") && on(both, "UnusedImport"));
+        assert!(!on(both, "UnnecessaryGString"));
+        // a rule's own setting wins, wherever it stands in the table
+        for text in [
+            "[lint]\nGradleJcenter = false\nUnusedImport = \"error\"\nextends = [\"gradle\"]",
+            "[lint]\nextends = [\"gradle\"]\nUnusedImport = \"error\"\nGradleJcenter = false",
+        ] {
+            let c = Config::parse(text).unwrap();
+            assert_eq!(c.severity("GradleJcenter"), None);
+            assert_eq!(c.severity("UnusedImport"), Some(Severity::Error));
+            assert_eq!(c.source("UnusedImport").as_deref(), Some("config"));
+            assert_eq!(c.source("GradleJcenter").as_deref(), Some("config"));
+            assert_eq!(
+                c.source("GradleRemovedApi").as_deref(),
+                Some("preset gradle")
+            );
+            assert_eq!(c.source("DeadCode").as_deref(), Some("in no preset used"));
+        }
+        assert_eq!(Config::default().source("DeadCode"), None);
+        for (bad, why) in [
+            ("[\"grails\"]", "unknown preset `grails`"),
+            ("[\"All\"]", "known: recommended, all, gradle"),
+            ("\"all\"", "must be a list of preset names"),
+            ("[1]", "must be a list of preset names"),
+        ] {
+            let e = Config::parse(&format!("[lint]\nextends = {bad}")).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 
     #[test]
@@ -645,7 +1095,10 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown lint rule")
         );
-        assert!(Config::parse("[lint]\nUnusedImport = 1").is_err());
+        for bad in ["1", "\"off\"", "\"Error\"", "[\"error\"]"] {
+            let e = Config::parse(&format!("[lint]\nUnusedImport = {bad}")).unwrap_err();
+            assert!(e.contains("must be true, false, \"error\""), "{bad}: {e}");
+        }
         // a name far from every rule is one a newer groovyfmt has: ignored, not an error
         let (cfg, ignored) = Config::parse_noting("[lint]\nSomeFutureRule = true").unwrap();
         assert_eq!(
@@ -811,6 +1264,92 @@ mod tests {
             let n = Path::new(deep).ancestors().count();
             assert!(n <= 4, "{deep}: {n}");
         }
+    }
+
+    /// A config with so many settings of one rule, each with a pattern of about 250 KB made of
+    /// what `mark` gives.
+    fn heavy(settings: usize, mark: impl Fn(usize) -> usize) -> String {
+        let one = |i| format!("{{ regex = '(?:a{{90}}){{40}}{}' }}", mark(i));
+        let all: Vec<String> = (0..settings).map(one).collect();
+        format!("[lint]\nIllegalRegex = [{}]\n", all.join(", "))
+    }
+
+    #[test]
+    fn all_patterns_have_one_limit() {
+        // the same one a hundred times is compiled once
+        let same = Config::parse(&heavy(100, |_| 0)).unwrap();
+        let few = Config::parse(&heavy(10, |i| i)).unwrap();
+        let e = Config::parse(&heavy(100, |i| 100 + i)).unwrap_err();
+        assert!(e.contains("`lint.IllegalRegex.regex`: "), "{e}");
+        assert!(e.contains("more than 8 MB of memory"), "{e}");
+        // what the refused one had is free again, and so is what is dropped
+        assert!(!pattern::over());
+        drop((same, few));
+        for round in 0..5 {
+            Config::parse(&heavy(25, |i| 100 * round + i)).unwrap();
+        }
+        // several configs together
+        let held: Vec<_> = (0..5)
+            .map(|round| Config::parse(&heavy(10, |i| 100 * round + i)))
+            .collect();
+        assert!(held[0].is_ok() && held[4].is_err());
+        drop(held);
+        // those that are too large to compile count for the time that took
+        let _hold = pattern::hold();
+        for i in 0..100 {
+            let p = pattern::Pattern::new(&format!("(?:(?:a{{90}}){{90}}){{90}}{i}")).unwrap();
+            assert!(p.check().is_err());
+        }
+        assert!(pattern::over());
+    }
+
+    #[test]
+    fn configs_are_kept_until_a_file_of_theirs_changes() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        let mut kept = Kept::default();
+        let mut of = || {
+            let mut r = Resolver::new(None, None);
+            r.kept = Some(std::mem::take(&mut kept));
+            let cfg = r.of(&root.join("sub/A.groovy"));
+            kept = r.kept.unwrap();
+            cfg
+        };
+        write(".groovyfmt.toml", "indent = 2\n");
+        let first = of().unwrap();
+        assert!(Arc::ptr_eq(&first, &of().unwrap()), "read once");
+        write(".groovyfmt.toml", "indent = 16\n");
+        assert_eq!(of().unwrap().style.indent, 16, "changed");
+        write(".groovyfmt.toml", "indent = \n");
+        assert!(of().is_err() && of().is_err());
+        write(".groovyfmt.toml", "indent = 5\n");
+        assert_eq!(of().unwrap().style.indent, 5, "mended");
+        write("sub/.groovyfmt.toml", "indent = 3\n");
+        assert_eq!(of().unwrap().style.indent, 3, "a nearer one");
+        std::fs::remove_file(root.join("sub/.groovyfmt.toml")).unwrap();
+        assert_eq!(of().unwrap().style.indent, 5, "which is gone");
+        std::fs::remove_file(root.join(".groovyfmt.toml")).unwrap();
+        // one for npm-groovy-lint, with a ruleset that comes and changes
+        write(".groovylintrc.json", "{\"codenarcRulesets\": \"r.xml\"}");
+        let set = |rule: &str| {
+            let class = format!("org.codenarc.rule.x.{rule}Rule");
+            write(
+                "r.xml",
+                &format!(
+                    "<ruleset xmlns=\"http://codenarc.org/ruleset/1.0\"><rule class=\"{class}\"/></ruleset>"
+                ),
+            );
+        };
+        assert!(!of().unwrap().rule_enabled("NoDef"));
+        set("NoDef");
+        assert!(of().unwrap().rule_enabled("NoDef"), "a new ruleset");
+        set("SystemExit");
+        let cfg = of().unwrap();
+        assert!(!cfg.rule_enabled("NoDef") && cfg.rule_enabled("SystemExit"));
+        assert!(Arc::ptr_eq(&cfg, &of().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

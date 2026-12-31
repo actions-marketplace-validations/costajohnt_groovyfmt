@@ -1,6 +1,6 @@
 # CI and pre-commit
 
-Add `--strict` to `--check` or `--lint` to fail the job when a file was skipped (it doesn't parse, isn't UTF-8 or is over 10 MB). It also fails when no Groovy file was found at all, so a job pointed at the wrong directory can't pass. Otherwise such a file passes unchecked.
+Add `--strict` to `--check` or `--lint` to fail the job when a file was skipped (it doesn't parse, isn't UTF-8, nests too deeply or is over 10 MB). It also fails when no Groovy file was found at all, so a job pointed at the wrong directory can't pass. Otherwise such a file passes unchecked.
 
 ## GitHub Actions
 
@@ -8,10 +8,10 @@ The action installs the release binary for the runner (Linux or macOS, x64 or ar
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: costajohnt/groovyfmt@v0.32.0
+- uses: costajohnt/groovyfmt@v0.36.2
   # with:
   #   args: --check --output-format github   # the default; "" only installs
-  #   version: 0.32.0                         # default: the release of the action ref used
+  #   version: 0.36.2                         # default: the release of the action ref used
   #   token: ${{ github.token }}             # the default
 - run: groovyfmt --lint --output-format github
 ```
@@ -38,14 +38,18 @@ On a Windows runner the action's steps run in bash (Git Bash, which GitHub's Win
 
 ### Code scanning
 
-`--output-format sarif` uploads lint results to GitHub code scanning ([output formats](output-formats.md#sarif)).
+`--output-format sarif` uploads lint results to GitHub code scanning ([output formats](output-formats.md#sarif)). `checkstyle` is for Jenkins and other tools that read Checkstyle XML, and `gitlab` for GitLab Code Quality.
+
+## MegaLinter
+
+The [MegaLinter plugin](../mega-linter-plugin-groovyfmt/README.md) runs the lint rules and the formatter inside [MegaLinter](https://megalinter.io).
 
 ## pre-commit
 
 ```yaml
 repos:
   - repo: https://github.com/costajohnt/groovyfmt
-    rev: v0.32.0
+    rev: v0.36.2
     hooks:
       - id: groovyfmt        # format in place; or groovyfmt-check to only report
       - id: groovyfmt-lint
@@ -82,7 +86,7 @@ The Gradle plugin (`gradle-plugin/`) adds three tasks:
 | `groovyfmtLint` | `groovyfmt --lint` | yes |
 | `groovyfmtFormat` | `groovyfmt` (formats in place) | no |
 
-It downloads the release binary for the machine (Linux or macOS, x86_64 or arm64, or Windows x86_64) into `~/.gradle/groovyfmt/<version>/<target>/`, checks it against its `.sha256` before unpacking it, and reuses it after that. It needs Gradle 7.6 or later on Java 11 or later, and works with the configuration cache.
+It downloads the release binary for the machine (Linux or macOS, x86_64 or arm64, or Windows x86_64) into `~/.gradle/groovyfmt/<version>/<target>/`, checks its SHA-256 before unpacking it, and reuses it after that. For the plugin's own version, the default, the plugin carries the checksum (since 0.33.0); for another version it reads the release's `.sha256`. It needs Gradle 7.6 or later on Java 11 or later, and works with the configuration cache.
 
 ### Applying it
 
@@ -90,11 +94,11 @@ It downloads the release binary for the machine (Linux or macOS, x86_64 or arm64
 // build.gradle
 plugins {
     id 'base'  // or any plugin that adds check, such as java
-    id 'io.github.costajohnt.groovyfmt' version '0.32.0'
+    id 'io.github.costajohnt.groovyfmt' version '0.36.2'
 }
 
 groovyfmt {
-    // version = '0.32.0'                          // default: the plugin's own version
+    // version = '0.36.2'                          // default: the plugin's own version
     // binary = file('/usr/local/bin/groovyfmt')  // run this binary and download nothing
     // args = ['--strict']                        // added to every run
     // paths = ['src', 'build.gradle']            // default: the project directory

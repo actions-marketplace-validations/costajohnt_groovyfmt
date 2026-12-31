@@ -9,7 +9,12 @@
 //! bundles and npm-groovy-lint's presets come from `codenarc_data.rs`, generated from their
 //! sources by `scripts/codenarc-data.py`.
 
-use crate::codenarc_data::{CODENARC_VERSION, NPM_GROOVY_LINT_VERSION, PRESETS, RULES, RULESETS};
+use crate::codenarc_data::{
+    CODENARC_VERSION, NPM_GROOVY_LINT_VERSION, PRESET_PROPERTIES, PRESETS, RULES, RULESETS,
+};
+use crate::format::MapColon;
+use crate::lint::pattern::Pattern;
+use crate::lint::{OTHER_NAMES, Severity, options};
 use crate::{display_path, printable, text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::{HashMap, HashSet};
@@ -24,11 +29,63 @@ const MAX_XML_DEPTH: usize = 8;
 const MAX_REFS: usize = 8;
 /// For a whole import: ruleset references followed, distinct files read and bytes read.
 /// Each file is read and interpreted once (`Import::cache`), and every rule list holds each
-/// rule at most twice (on and off), so a reference repeated or fanned out costs little.
-const MAX_REF_COUNT: usize = 100_000;
+/// rule at most once per state and severity. A reference copies the rules it names, which counts
+/// as so many bytes more.
+const MAX_REF_COUNT: usize = 10_000;
+/// The longest path a reference may have, in bytes. No system opens a longer one.
+const MAX_PATH: usize = 4_096;
 const MAX_FILES: usize = 256;
 const MAX_TOTAL_BYTES: u64 = 16 << 20;
 const NAMESPACE: &str = "http://codenarc.org/ruleset/1.0";
+
+/// The file names npm-groovy-lint finds a configuration by, in its order: the first one in a
+/// directory counts, and a `package.json` only with a `groovylintConfig`.
+pub const NPM_NAMES: [&str; 7] = [
+    ".groovylintrc.json",
+    ".groovylintrc.js",
+    ".groovylintrc.cjs",
+    ".groovylintrc.yml",
+    ".groovylintrc.yaml",
+    ".groovylintrc",
+    PACKAGE,
+];
+const PACKAGE: &str = "package.json";
+const PACKAGE_KEY: &str = "groovylintConfig";
+
+/// Why a configuration for npm-groovy-lint at `path` isn't read, for one of its forms that
+/// groovyfmt doesn't read.
+pub fn unread(path: &Path) -> Option<&'static str> {
+    if ["js", "cjs", "mjs"].iter().any(|e| has_ext(path, e)) {
+        Some("as groovyfmt doesn't run JavaScript")
+    } else if path.file_name().is_some_and(|n| n == ".groovylintrc") {
+        Some("as npm-groovy-lint 19 can't either: its name has to end in .json, .yml or .yaml")
+    } else {
+        None
+    }
+}
+
+/// Whether `path`, not one of groovyfmt's own names, is a configuration for npm-groovy-lint.
+pub fn for_npm(path: &Path) -> bool {
+    has_ext(path, "json") || is_yaml(path) || unread(path).is_some()
+}
+
+fn is_yaml(path: &Path) -> bool {
+    ["yml", "yaml"].iter().any(|e| has_ext(path, e))
+}
+
+/// The configuration npm-groovy-lint would use in `dir`, if there is one.
+pub fn npm_file(dir: &Path) -> Option<PathBuf> {
+    NPM_NAMES.iter().map(|n| dir.join(n)).find(|p| {
+        // one that can't be read or parsed is passed over, as npm-groovy-lint does
+        p.is_file()
+            && (!p.ends_with(PACKAGE)
+                || read(p).is_ok_and(|s| {
+                    s.contains(PACKAGE_KEY)
+                        && crate::json::parse(&strip_json_comments(&s))
+                            .is_ok_and(|v| !v.get(PACKAGE_KEY).is_null())
+                }))
+    })
+}
 
 /// The CodeNarc formatting rules groovyfmt's formatter covers, and how. Only rules whose
 /// violations formatting removes are here (checked against the formatter, not assumed from
@@ -57,16 +114,36 @@ const FORMATTER: &[(&str, &str)] = &[
     ("SpaceAfterIf", SPACING),
     ("SpaceAfterMethodCallName", SPACING),
     ("SpaceAfterMethodDeclarationName", SPACING),
+    ("SpaceAfterNotOperator", SPACING),
     ("SpaceAfterOpeningBrace", SPACING),
+    ("SpaceAfterSemicolon", SPACING),
     ("SpaceAfterSwitch", SPACING),
     ("SpaceAfterWhile", SPACING),
     ("SpaceAroundClosureArrow", SPACING),
+    (MAP_COLON, SPACING),
     ("SpaceAroundOperator", SPACING),
     ("SpaceBeforeClosingBrace", SPACING),
     ("SpaceBeforeOpeningBrace", SPACING),
     ("SpaceInsideParentheses", SPACING),
 ];
+/// CodeNarc's rule that needs more than the code to run.
+const COVERAGE: &str = "CrapMetric";
 const SPACING: &str = "normalize_spacing = true";
+/// The rule on the spaces around a map entry's colon, whose options say which it wants.
+const MAP_COLON: &str = "SpaceAroundMapEntryColon";
+/// The options that do, for before and after the colon. Both are `\S` out of the box, `key:value`.
+const COLON_SIDES: [&str; 2] = ["characterBeforeColonRegex", "characterAfterColonRegex"];
+
+/// The rules on spaces that bear on nearly every line. `normalize_spacing` is one style and has
+/// no parts, so it is set for a source that has all of these on. For one with only some, it
+/// would change spaces nobody asked it to, and it is left to the reader as a comment.
+const MAIN_SPACING: [&str; 5] = [
+    "SpaceAfterComma",
+    "SpaceAfterOpeningBrace",
+    "SpaceAroundOperator",
+    "SpaceBeforeClosingBrace",
+    "SpaceBeforeOpeningBrace",
+];
 
 /// A rule as CodeNarc would hold it after reading the configuration: CodeNarc runs each
 /// instance, so a rule is on when any instance of it is.
@@ -74,11 +151,37 @@ const SPACING: &str = "normalize_spacing = true";
 struct Inst {
     name: String,
     on: bool,
+    /// The severity its `priority` or npm-groovy-lint severity gives it, if the source sets one.
+    severity: Option<Severity>,
+    /// The other properties the source sets, for a rule groovyfmt has.
+    props: BTreeMap<String, Val>,
     /// Where it came from or was last switched, for `-v`.
     why: String,
 }
 
+impl Inst {
+    /// About the memory it takes.
+    fn size(&self) -> u64 {
+        let text = |v: &Val| match v {
+            Val::Lit(s) | Val::Code(s) => s.len(),
+        };
+        let props = self.props.iter().map(|(p, v)| 64 + p.len() + text(v));
+        (128 + self.name.len() + self.why.len() + props.sum::<usize>()) as u64
+    }
+
+    fn new(name: &str, on: bool, severity: Option<Severity>, why: String) -> Inst {
+        Inst {
+            name: name.into(),
+            on,
+            severity,
+            props: BTreeMap::new(),
+            why,
+        }
+    }
+}
+
 /// A property value from the source: a literal, or code that isn't evaluated.
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Val {
     Lit(String),
     Code(String),
@@ -100,6 +203,42 @@ impl Val {
     }
 }
 
+/// npm-groovy-lint's setting for a rule: whether it is on, and the severity it names.
+fn setting(s: &str) -> (bool, Option<Severity>) {
+    match s {
+        "error" | "err" => (true, Some(Severity::Error)),
+        "warning" | "warn" => (true, Some(Severity::Warning)),
+        "info" | "audi" => (true, Some(Severity::Info)),
+        s => (s != "off", None),
+    }
+}
+
+/// The severity of CodeNarc's `priority`, which is 1 to 3, as npm-groovy-lint pairs them.
+/// Only for a rule groovyfmt has: on any other it stays a property.
+fn priority(rule: &str, prop: &str, val: &str) -> Option<Severity> {
+    if prop != "priority" || !ours(rule) {
+        return None;
+    }
+    match val {
+        "1" => Some(Severity::Error),
+        "2" => Some(Severity::Warning),
+        "3" => Some(Severity::Info),
+        _ => None,
+    }
+}
+
+/// Whether groovyfmt has CodeNarc's `rule`, by that name or another.
+fn ours(rule: &str) -> bool {
+    let name = crate::lint::our_name(rule);
+    crate::lint::RULES.iter().any(|r| r.name == name)
+}
+
+/// CodeNarc's name for a rule of groovyfmt's.
+fn theirs(rule: &str) -> &str {
+    let other = OTHER_NAMES.iter().find(|(_, ours)| *ours == rule);
+    other.map_or(rule, |(theirs, _)| theirs)
+}
+
 /// The settings a ruleset reference applies to its rules: CodeNarc applies the configs,
 /// then keeps the rules matching an include (all if none) and no exclude.
 #[derive(Default)]
@@ -118,6 +257,8 @@ pub struct Import {
     props: BTreeSet<(String, String, String)>,
     /// What couldn't be read or interpreted, as `file:line: what`.
     notes: Vec<String>,
+    /// The sets of rules that couldn't be read, among the notes.
+    lost: Vec<String>,
     /// Rulesets read, for `-v`.
     rulesets: Vec<String>,
     /// The input files as named, for the header.
@@ -130,19 +271,60 @@ pub struct Import {
     cache: HashMap<PathBuf, Vec<Inst>>,
     refs: usize,
     bytes: u64,
+    /// The size of the rules that references copied, and of `looked`.
+    copied: u64,
+    /// Each file asked for, read or not there, and how it was then (`crate::lint::stamp`).
+    pub(crate) looked: HashMap<PathBuf, Option<crate::lint::Stamp>>,
     /// A whole-import limit was reached; the import fails with this.
     fatal: Option<String>,
 }
 
-/// Adds `more` to `out`, keeping one instance per rule and state: whether a rule is on
-/// depends only on whether some instance of it is, so the rest add nothing.
-fn merge(out: &mut Vec<Inst>, more: Vec<Inst>) {
-    let mut seen: HashSet<(String, bool)> = out.iter().map(|i| (i.name.clone(), i.on)).collect();
-    for i in more {
-        if seen.insert((i.name.clone(), i.on)) {
-            out.push(i);
+/// What an instance does: its rule, state, severity and properties.
+type Key = (String, bool, Option<Severity>, BTreeMap<String, Val>);
+
+/// The rules read so far, one instance for each rule, state, severity and set of properties:
+/// one that differs in nothing adds nothing.
+#[derive(Default)]
+struct Merged {
+    insts: Vec<Inst>,
+    seen: HashSet<Key>,
+    /// How many of each rule there are.
+    of: HashMap<String, usize>,
+}
+
+/// The most instances of one rule kept. Real configurations have up to about 20 of
+/// `IllegalRegex`, and rulesets that reference each other can make up any number.
+const MAX_INSTANCES: usize = 64;
+const _: () = assert!(MAX_INSTANCES <= options::MOST_SETTINGS);
+
+impl Merged {
+    fn add(&mut self, more: Vec<Inst>) {
+        for i in more {
+            let n = self.of.entry(i.name.clone()).or_default();
+            let key = (i.name.clone(), i.on, i.severity, i.props.clone());
+            if *n < MAX_INSTANCES && self.seen.insert(key) {
+                *n += 1;
+                self.insts.push(i);
+            }
         }
     }
+}
+
+/// What becomes of a configuration (`Import::carry`).
+struct Carried {
+    indent: Option<usize>,
+    /// Whether to set `normalize_spacing`, and `map_entry_colon` with it.
+    spacing: bool,
+    colon: MapColon,
+    /// The lines of the `[lint]` table.
+    lint: String,
+    /// Rules that are on and that groovyfmt doesn't have, and those that need types.
+    missing: Vec<String>,
+    typed: Vec<String>,
+    /// Rules that are on and that the formatter covers, and how.
+    formatter: Vec<(&'static str, &'static str)>,
+    /// Settings that aren't carried over, and why.
+    left: Vec<String>,
 }
 
 /// Reads each file in turn. An error is a file that can't be read or isn't a configuration
@@ -153,6 +335,7 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
         defines_set: false,
         props: BTreeSet::new(),
         notes: Vec::new(),
+        lost: Vec::new(),
         rulesets: Vec::new(),
         inputs: files.iter().map(|f| printable(&display_path(f))).collect(),
         root: PathBuf::new(),
@@ -160,10 +343,13 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
         cache: HashMap::new(),
         refs: 0,
         bytes: 0,
+        copied: 0,
+        looked: HashMap::new(),
         fatal: None,
     };
     // rulesets first: codenarc.properties adjusts the rules they define, as in CodeNarc
     let (props, sets): (Vec<_>, Vec<_>) = files.iter().partition(|f| has_ext(f, "properties"));
+    let mut all = Merged::default();
     for f in sets {
         let real = std::fs::canonicalize(f).map_err(|e| format!("{}: {e}", display_path(f)))?;
         im.root = real.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -173,12 +359,13 @@ pub fn import(files: &[PathBuf]) -> Result<Import, String> {
         let insts = im
             .load(f, &real, &src)
             .map_err(|e| format!("{}: {e}", display_path(f)))?;
-        merge(&mut im.insts, insts);
+        all.add(insts);
         im.defines_set = true;
         if let Some(e) = im.fatal.take() {
             return Err(format!("{}: {e}", display_path(f)));
         }
     }
+    im.insts = all.insts;
     for f in props {
         let src = read(f)?;
         im.properties(f, &src);
@@ -232,13 +419,23 @@ fn read(p: &Path) -> Result<String, String> {
 }
 
 fn known(name: &str) -> bool {
-    RULES.binary_search_by(|(n, _)| n.cmp(&name)).is_ok()
+    RULES.binary_search_by(|(n, ..)| n.cmp(&name)).is_ok()
 }
 
 fn needs_types(name: &str) -> bool {
     RULES
-        .binary_search_by(|(n, _)| n.cmp(&name))
+        .binary_search_by(|(n, ..)| n.cmp(&name))
         .is_ok_and(|i| RULES[i].1)
+}
+
+/// The severity npm-groovy-lint shows for a rule its configuration gives none: CodeNarc's own.
+fn default_severity(name: &str) -> Option<Severity> {
+    let i = RULES.binary_search_by(|(n, ..)| n.cmp(&name)).ok()?;
+    match RULES[i].2 {
+        1 => Some(Severity::Error),
+        2 => Some(Severity::Warning),
+        _ => Some(Severity::Info),
+    }
 }
 
 /// CodeNarc's WildcardPattern: a comma-separated list of names in which `*` and `?` match
@@ -299,14 +496,20 @@ impl Import {
         }
         self.reading.push(real.to_path_buf());
         let name = shown.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let r = if has_ext(shown, "xml") {
+        let r = if let Some(why) = unread(shown) {
+            Err(format!("not read, {why}"))
+        } else if has_ext(shown, "xml") {
             xml(src).and_then(|root| self.xml_ruleset(shown, &root))
-        } else if has_ext(shown, "json") || name.starts_with(".groovylintrc") {
-            if !has_ext(shown, "json") {
-                Err("only .groovylintrc.json is read, not the .js or YAML forms".into())
-            } else {
-                self.groovylintrc(shown, src)
-            }
+        } else if is_yaml(shown) {
+            crate::yaml::parse(src).and_then(|v| self.groovylintrc(shown, &v))
+        } else if has_ext(shown, "json") {
+            crate::json::parse(&strip_json_comments(src)).and_then(|v| match name {
+                PACKAGE => match v.get(PACKAGE_KEY) {
+                    crate::json::Value::Null => Err(format!("has no `{PACKAGE_KEY}`")),
+                    v => self.groovylintrc(shown, v),
+                },
+                _ => self.groovylintrc(shown, &v),
+            })
         } else {
             self.dsl(shown, src)
         };
@@ -332,12 +535,34 @@ impl Import {
         self.push_note(format!("{}: {what}", place(file, line)));
     }
 
+    /// `note`, on a whole set of rules that is missing for it.
+    fn lose(&mut self, file: &Path, line: usize, what: String) {
+        self.lost.push(printable(&shorten_to(&what, 160)));
+        self.note(file, line, what);
+    }
+
     /// The rules of the ruleset at `path`, referenced from `from`: one CodeNarc bundles, or a
     /// file inside the input's directory. `None`, with a note, for one that can't be read.
     fn ruleset(&mut self, path: &str, from: &Path, line: usize) -> Option<Vec<Inst>> {
         if self.fatal.is_some() {
             return None;
         }
+        let rules = self.referenced(path, from, line)?;
+        self.copied += rules.iter().map(Inst::size).sum::<u64>();
+        (!self.copies_too_much()).then_some(rules)
+    }
+
+    fn copies_too_much(&mut self) -> bool {
+        let over = self.copied > MAX_TOTAL_BYTES;
+        if over {
+            self.fatal = Some(format!(
+                "its ruleset references, with the rules they copy, take more than {MAX_TOTAL_BYTES} bytes"
+            ));
+        }
+        over
+    }
+
+    fn referenced(&mut self, path: &str, from: &Path, line: usize) -> Option<Vec<Inst>> {
         self.refs += 1;
         if self.refs > MAX_REF_COUNT {
             self.fatal = Some(format!(
@@ -352,14 +577,9 @@ impl Import {
             return Some(
                 members
                     .iter()
-                    .map(|&(n, on)| Inst {
-                        name: n.into(),
-                        on,
-                        why: if on {
-                            format!("in {p}")
-                        } else {
-                            format!("off in {p}")
-                        },
+                    .map(|&(n, on)| {
+                        let why = format!("{} {p}", if on { "in" } else { "off in" });
+                        Inst::new(n, on, None, why)
                     })
                     .collect(),
             );
@@ -371,7 +591,7 @@ impl Import {
                     .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
         });
         if scheme {
-            self.note(
+            self.lose(
                 from,
                 line,
                 format!("{path}: not read, only local files are"),
@@ -385,16 +605,32 @@ impl Import {
                 .next()
                 .is_some_and(|c| matches!(c, std::path::Component::Prefix(_)))
         {
-            self.note(from, line, format!("{path}: not read, an absolute path"));
+            self.lose(from, line, format!("{path}: not read, an absolute path"));
+            return None;
+        }
+        if rel.len() > MAX_PATH {
+            self.lose(
+                from,
+                line,
+                format!("not read, a path of over {MAX_PATH} bytes"),
+            );
             return None;
         }
         // relative to the referencing file's directory, or to a directory above it (CodeNarc
         // reads `file:` paths from where the build runs), but only ever inside the input's
-        // own directory
+        // own directory. Each place looked in counts.
         let mut outside = false;
         let here = self.reading.last().cloned().unwrap_or_default();
         for d in here.ancestors().skip(1) {
-            let Ok(real) = std::fs::canonicalize(d.join(rel)) else {
+            let at = d.join(rel);
+            self.copied += 128 + at.as_os_str().len() as u64;
+            // before the read, so a change after it is seen
+            let seen = self.looked.entry(at.clone());
+            seen.or_insert_with(|| crate::lint::stamp(&at));
+            if self.copies_too_much() {
+                return None;
+            }
+            let Ok(real) = std::fs::canonicalize(&at) else {
                 continue;
             };
             if !real.is_file() {
@@ -419,7 +655,7 @@ impl Import {
             return match r {
                 Ok(v) => Some(v),
                 Err(e) => {
-                    self.note(from, line, format!("{path}: {e}"));
+                    self.lose(from, line, format!("{path}: {e}"));
                     None
                 }
             };
@@ -429,7 +665,7 @@ impl Import {
         } else {
             "not found (a ruleset on the classpath, or a path relative to another directory)"
         };
-        self.note(from, line, format!("{path}: {why}"));
+        self.lose(from, line, format!("{path}: {why}"));
         None
     }
 
@@ -455,8 +691,15 @@ impl Import {
                         val.text()
                     )),
                 }
+            } else if let Some(s) = priority(&rule, &prop, &val.text()) {
+                for r in rules.iter_mut().filter(|r| r.name == rule) {
+                    r.severity = Some(s);
+                }
             } else {
-                self.add_prop((rule, prop, val.text()));
+                self.add_prop((rule.clone(), prop.clone(), val.text()));
+                for r in rules.iter_mut().filter(|r| r.name == rule) {
+                    r.props.insert(prop.clone(), val.clone());
+                }
             }
         }
         let mut kept = Vec::new();
@@ -482,7 +725,7 @@ impl Import {
 
     fn xml_ruleset(&mut self, file: &Path, root: &El) -> Result<Vec<Inst>, String> {
         let at = |e: &El| place(file, e.line);
-        let mut out = Vec::new();
+        let mut out = Merged::default();
         for e in &root.kids {
             match e.name.as_str() {
                 "description" => {}
@@ -509,10 +752,7 @@ impl Import {
                         }
                     }
                     if let Some(rules) = self.ruleset(path, file, e.line) {
-                        {
-                            let kept = self.filter(rules, f);
-                            merge(&mut out, kept);
-                        }
+                        out.add(self.filter(rules, f));
                     }
                 }
                 "rule" => {
@@ -527,17 +767,13 @@ impl Import {
                         );
                         continue;
                     }
-                    let mut inst = Inst {
-                        name: name.into(),
-                        on: true,
-                        why: format!("named at {}", at(e)),
-                    };
+                    let mut inst = Inst::new(name, true, None, format!("named at {}", at(e)));
                     for p in &e.kids {
                         p.expect("property")?;
                         let (prop, val) = (p.need("name")?, p.need("value")?);
                         self.rule_prop(&mut inst, prop, Val::Lit(val.into()), &at(p));
                     }
-                    merge(&mut out, vec![inst]);
+                    out.add(vec![inst]);
                 }
                 "rule-script" => {
                     self.note(
@@ -549,13 +785,18 @@ impl Import {
                 other => return Err(format!("line {}: unexpected <{other}>", e.line)),
             }
         }
-        Ok(out)
+        Ok(out.insts)
     }
 
     /// A property set on a rule named on its own (not through a ruleset).
     fn rule_prop(&mut self, inst: &mut Inst, prop: &str, val: Val, at: &str) {
+        if let Some(s) = priority(&inst.name, prop, &val.text()) {
+            inst.severity = Some(s);
+            return;
+        }
         if prop != "enabled" {
             self.add_prop((inst.name.clone(), prop.into(), val.text()));
+            inst.props.insert(prop.into(), val);
             return;
         }
         match val.bool() {
@@ -577,13 +818,13 @@ impl Import {
     /// and rule settings.
     fn dsl(&mut self, file: &Path, src: &str) -> Result<Vec<Inst>, String> {
         let tree = crate::parse(src);
-        if let Some(e) = crate::first_error(&tree) {
+        if let Some((e, _)) = crate::first_error(&tree) {
             return Err(format!(
                 "line {}: doesn't parse as Groovy",
                 e.start_position().row + 1
             ));
         }
-        let mut out = Vec::new();
+        let mut out = Merged::default();
         let mut found = false;
         let root = tree.root_node();
         for n in named(root) {
@@ -607,10 +848,10 @@ impl Import {
         if !found {
             return Err("no `ruleset { }` block: not a CodeNarc ruleset".into());
         }
-        Ok(out)
+        Ok(out.insts)
     }
 
-    fn dsl_top(&mut self, file: &Path, src: &str, body: Node, out: &mut Vec<Inst>) {
+    fn dsl_top(&mut self, file: &Path, src: &str, body: Node, out: &mut Merged) {
         let at = |n: Node| place(file, line(n));
         for n in named(body) {
             let Some(c) = call(n, src) else {
@@ -638,12 +879,9 @@ impl Import {
                         self.dsl_ruleset_body(file, src, cl, &mut f, &mut extra);
                     }
                     if let Some(rules) = self.ruleset(&path, file, line(n)) {
-                        {
-                        let kept = self.filter(rules, f);
-                        merge(out, kept);
+                        out.add(self.filter(rules, f));
                     }
-                    }
-                    merge(out, extra);
+                    out.add(extra);
                 }
                 "rule" => self.note(
                     file,
@@ -651,15 +889,11 @@ impl Import {
                     format!("{}: a custom rule", snippet(n, src)),
                 ),
                 name if known(name) => {
-                    let mut inst = Inst {
-                        name: name.into(),
-                        on: true,
-                        why: format!("named at {}", at(n)),
-                    };
+                    let mut inst = Inst::new(name, true, None, format!("named at {}", at(n)));
                     for (prop, val, pn) in self.settings(file, src, &c) {
                         self.rule_prop(&mut inst, &prop, val, &at(pn));
                     }
-                    merge(out, vec![inst]);
+                    out.add(vec![inst]);
                 }
                 name => self.note(
                     file,
@@ -704,11 +938,14 @@ impl Import {
                         ),
                     }
                 }
-                Some(c) if c.bare && known(&c.name) => extra.push(Inst {
-                    name: c.name.clone(),
-                    on: true,
-                    why: format!("named at {}", at(n)),
-                }),
+                Some(c) if c.bare && known(&c.name) => {
+                    extra.push(Inst::new(
+                        &c.name,
+                        true,
+                        None,
+                        format!("named at {}", at(n)),
+                    ));
+                }
                 Some(c) if !c.bare && known(&c.name) => {
                     for (prop, val, pn) in self.settings(file, src, &c) {
                         f.configs.push((c.name.clone(), prop, val, at(pn)));
@@ -778,13 +1015,25 @@ impl Import {
         out
     }
 
-    /// `.groovylintrc.json`, as npm-groovy-lint reads it: `extends` presets, then `rules`,
+    /// `.groovylintrc.json`, or its YAML form, as npm-groovy-lint reads it: `extends` presets, then `rules`,
     /// where a rule is off as "off" or with `enabled: false`, `disabled: true` or
-    /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`.
-    fn groovylintrc(&mut self, file: &Path, src: &str) -> Result<Vec<Inst>, String> {
-        let v = crate::json::parse(&strip_json_comments(src))?;
-        let crate::json::Value::Obj(top) = &v else {
-            return Err("not a .groovylintrc.json (not a JSON object)".into());
+    /// `severity: "off"`. With `codenarcRulesets`, those files replace `rules`. A rule without a
+    /// severity has the one npm-groovy-lint shows for it.
+    fn groovylintrc(&mut self, file: &Path, v: &crate::json::Value) -> Result<Vec<Inst>, String> {
+        let mut insts = self.groovylintrc_rules(file, v)?;
+        for i in insts.iter_mut().filter(|i| i.on) {
+            i.severity = i.severity.or_else(|| default_severity(&i.name));
+        }
+        Ok(insts)
+    }
+
+    fn groovylintrc_rules(
+        &mut self,
+        file: &Path,
+        v: &crate::json::Value,
+    ) -> Result<Vec<Inst>, String> {
+        let crate::json::Value::Obj(top) = v else {
+            return Err("not a configuration for npm-groovy-lint (not a JSON object)".into());
         };
         let shown = printable(&display_path(file));
         if let Some(sets) = v.get("codenarcRulesets").str() {
@@ -795,28 +1044,28 @@ impl Import {
                     "rules: ignored, as npm-groovy-lint does when codenarcRulesets is set",
                 );
             }
-            let mut out = Vec::new();
+            let mut out = Merged::default();
             for s in sets.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(r) = self.ruleset(s, file, 0) {
-                    merge(&mut out, r);
+                    out.add(r);
                 }
             }
-            return Ok(out);
+            return Ok(out.insts);
         }
         for (k, _) in top {
             if !matches!(k.as_str(), "extends" | "rules") {
                 self.note(file, 0, format!("{k}: not about rules, ignored"));
             }
         }
-        // rule -> (on, why), in the order npm-groovy-lint merges them
-        let mut rules: BTreeMap<String, (bool, String)> = BTreeMap::new();
+        // each rule once, in the order npm-groovy-lint merges them: a later one replaces it
+        let mut rules: BTreeMap<String, Inst> = BTreeMap::new();
         let ext: Vec<&str> = match v.get("extends") {
             crate::json::Value::Str(s) => vec![s.as_str()],
             e => e.arr().iter().filter_map(|x| x.str()).collect(),
         };
         for e in ext {
             if !self.preset(e, &mut rules, 0) {
-                self.note(
+                self.lose(
                     file,
                     0,
                     format!("extends {e}: not an npm-groovy-lint {NPM_GROOVY_LINT_VERSION} preset"),
@@ -835,44 +1084,45 @@ impl Import {
                     );
                     continue;
                 }
-                use crate::json::Value::{Bool, Obj, Str};
-                let off = match val {
-                    Str(s) => s == "off",
-                    Obj(_) => {
-                        val.get("severity").str() == Some("off")
-                            || *val.get("disabled") == Bool(true)
-                            || *val.get("enabled") == Bool(false)
-                    }
-                    _ => false,
+                use crate::json::Value::{Arr, Bool, Obj, Str};
+                let (mut on, mut severity) = match val {
+                    Str(s) => setting(s),
+                    _ => setting(val.get("severity").str().unwrap_or("")),
                 };
+                let mut props = BTreeMap::new();
                 if let Obj(m) = val {
+                    on &= *val.get("disabled") != Bool(true) && *val.get("enabled") != Bool(false);
                     for (p, pv) in m {
-                        if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
+                        // a priority of its own wins over the one the severity stands for
+                        if let Some(s) = priority(name, p, &json_text(pv)) {
+                            severity = Some(s);
+                        } else if !matches!(p.as_str(), "enabled" | "disabled" | "severity") {
                             self.add_prop((name.into(), p.clone(), json_text(pv)));
+                            let v = match pv {
+                                Obj(_) => Val::Code(json_text(pv)),
+                                Arr(a) => json_list(name, p, a)
+                                    .map_or_else(|| Val::Code(json_text(pv)), Val::Lit),
+                                _ => Val::Lit(json_text(pv)),
+                            };
+                            props.insert(p.clone(), v);
                         }
                     }
                 }
-                let why = if off {
-                    format!("disabled in {shown}")
-                } else {
+                let why = if on {
                     format!("named in {shown}")
+                } else {
+                    format!("disabled in {shown}")
                 };
-                rules.insert(name.into(), (!off, why));
+                let mut inst = Inst::new(name, on, severity, why);
+                inst.props = props;
+                rules.insert(name.to_string(), inst);
             }
         }
-        Ok(rules
-            .into_iter()
-            .map(|(name, (on, why))| Inst { name, on, why })
-            .collect())
+        Ok(rules.into_values().collect())
     }
 
     /// Merges npm-groovy-lint's preset `name` (and the ones it extends) into `rules`.
-    fn preset(
-        &mut self,
-        name: &str,
-        rules: &mut BTreeMap<String, (bool, String)>,
-        depth: usize,
-    ) -> bool {
+    fn preset(&mut self, name: &str, rules: &mut BTreeMap<String, Inst>, depth: usize) -> bool {
         let Some((_, ext, rs)) = PRESETS.iter().find(|(n, _, _)| *n == name) else {
             return false;
         };
@@ -881,13 +1131,19 @@ impl Import {
                 self.preset(e, rules, depth + 1);
             }
         }
-        for &(r, on) in *rs {
+        for &(r, how) in *rs {
+            let (on, severity) = setting(how);
             let why = if on {
                 format!("in preset {name}")
             } else {
                 format!("off in preset {name}")
             };
-            rules.insert(r.into(), (on, why));
+            let mut inst = Inst::new(r, on, severity, why);
+            for (_, _, p, v) in PRESET_PROPERTIES.iter().filter(|o| (o.0, o.1) == (name, r)) {
+                self.add_prop((r.into(), (*p).into(), (*v).into()));
+                inst.props.insert((*p).into(), Val::Lit((*v).into()));
+            }
+            rules.insert(r.to_string(), inst);
         }
         true
     }
@@ -928,8 +1184,20 @@ impl Import {
                 ));
                 continue;
             }
+            if let Some(s) = priority(rule, prop, val)
+                && self.insts.iter().any(|r| r.name == rule)
+            {
+                for r in self.insts.iter_mut().filter(|r| r.name == rule) {
+                    r.severity = Some(s);
+                }
+                continue;
+            }
             if prop != "enabled" {
-                self.add_prop((rule.into(), prop.into(), val.into()));
+                let val = unescape_java(val);
+                self.add_prop((rule.into(), prop.into(), val.clone()));
+                for r in self.insts.iter_mut().filter(|r| r.name == rule) {
+                    r.props.insert(prop.into(), Val::Lit(val.clone()));
+                }
                 continue;
             }
             let Some(on) = Val::Lit(val.into()).bool() else {
@@ -947,11 +1215,7 @@ impl Import {
                     "{at}: {rule} isn't in the rulesets, so this does nothing (as in CodeNarc)"
                 ));
             } else if !found {
-                self.insts.push(Inst {
-                    name: rule.into(),
-                    on,
-                    why,
-                });
+                self.insts.push(Inst::new(rule, on, None, why));
             }
         }
     }
@@ -965,60 +1229,288 @@ impl Import {
         m
     }
 
-    /// The `.groovyfmt.toml` text: suggested formatter settings, the `[lint]` table, and
-    /// the report of what isn't carried over, as comments.
-    pub fn toml(&self) -> String {
-        let states = self.states();
-        let ours = |n: &str| crate::lint::RULES.iter().any(|r| r.name == n);
-        let on: Vec<&str> = states
+    /// The value for `rule` in the `[lint]` table, with the options that carry over the
+    /// properties the source sets on it, and a line for each that can't be, with why.
+    ///
+    /// CodeNarc runs each instance of a rule. For the rules that can have several settings,
+    /// so does groovyfmt; for another it is the last one's.
+    fn setting(&self, rule: &str) -> (String, Vec<String>) {
+        let mut all: Vec<(&BTreeMap<String, Val>, Severity)> = Vec::new();
+        let repeats = options::repeats(rule);
+        for i in (self.insts.iter()).filter(|i| i.on && i.name == theirs(rule)) {
+            let severity = match i.severity {
+                Some(s) if repeats => s,
+                None if repeats => Severity::Warning,
+                _ => self.severity(rule),
+            };
+            if !all.contains(&(&i.props, severity)) {
+                all.push((&i.props, severity));
+            }
+        }
+        let mut left = Vec::new();
+        if !repeats && all.len() > 1 {
+            left.push(format!(
+                "{rule} is set up in {} ways, which CodeNarc runs one after another: only the last is carried over",
+                all.len()
+            ));
+            all.drain(..all.len() - 1);
+        }
+        let mut tables: Vec<(Vec<String>, Severity)> = Vec::new();
+        for (props, severity) in all {
+            let mut set = Vec::new();
+            // a rule's description isn't in a report
+            for (p, v) in props.iter().filter(|(p, _)| *p != "description") {
+                let to = match v {
+                    Val::Lit(t) => options::from_codenarc(rule, p, t),
+                    Val::Code(_) => Err("not a plain value, and a ruleset's code isn't run".into()),
+                };
+                match to {
+                    Ok(to) => set.push(format!("{p} = {}", options::toml_text(&to))),
+                    Err(why) => {
+                        // text from the source, which goes in a comment
+                        let of = printable(&format!("{rule}.{p} = {}", shorten(&v.text())));
+                        left.push(format!("{of}: {}", printable(&why)));
+                    }
+                }
+            }
+            tables.push((set, severity));
+        }
+        // one that does nothing says no more than another
+        if tables.len() > 1 && options::needs_option(rule) {
+            tables.retain(|(set, _)| !set.is_empty());
+        }
+        let table = |(set, severity): &(Vec<String>, Severity)| {
+            let mut set = set.clone();
+            if *severity != Severity::Warning {
+                set.push(format!("severity = \"{}\"", severity.name()));
+            }
+            match set.as_slice() {
+                [] => "{}".to_string(),
+                set => format!("{{ {} }}", set.join(", ")),
+            }
+        };
+        let to = match tables.as_slice() {
+            [] => "true".to_string(),
+            [(set, Severity::Warning)] if set.is_empty() => "true".to_string(),
+            [(set, severity)] if set.is_empty() => format!("\"{}\"", severity.name()),
+            [one] => table(one),
+            more => {
+                let more = more.iter().map(|t| format!("    {},\n", table(t)));
+                format!("[\n{}]", more.collect::<String>())
+            }
+        };
+        (to, left)
+    }
+
+    /// The severity the source gives `rule`, the highest when instances of it differ (each
+    /// reports the same places); a warning, as `true` is, for an instance without one.
+    fn severity(&self, rule: &str) -> Severity {
+        self.insts
             .iter()
-            .filter(|(_, on)| **on)
-            .map(|(n, _)| *n)
-            .collect();
-        let fmt: Vec<(&str, &str)> = FORMATTER
+            .filter(|i| i.on && i.name == theirs(rule))
+            .map(|i| i.severity.unwrap_or(Severity::Warning))
+            .max()
+            .unwrap_or(Severity::Warning)
+    }
+
+    /// The spaces around a map entry's colon that satisfy the source's rule on them, if it is
+    /// on, and its options that say nothing about spaces.
+    fn colon(&self) -> (MapColon, Vec<String>) {
+        let usual = MapColon::default();
+        let last = self.insts.iter().rfind(|i| i.on && i.name == MAP_COLON);
+        let Some(last) = last else {
+            return (usual, Vec::new());
+        };
+        let mut left = Vec::new();
+        let mut side = |option: &str, usual: bool| {
+            let (text, regex) = match last.props.get(option) {
+                None => return false,
+                Some(Val::Code(t)) => (t, None),
+                Some(Val::Lit(t)) => (t, Pattern::new(t).ok().filter(|p| p.check().is_ok())),
+            };
+            let takes = |c: &str| regex.as_ref().is_some_and(|r| r.matches(c));
+            // the end of a key and the start of a value
+            let other = ["a", "'", "\"", ")", "1"].iter().all(|c| takes(c));
+            match (takes(" "), other) {
+                (true, true) => usual,
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => {
+                    left.push(format!("{MAP_COLON}.{option} = {}", shorten(text)));
+                    usual
+                }
+            }
+        };
+        let [before, after] = COLON_SIDES;
+        let colon = MapColon::new(side(before, usual.before), side(after, usual.after));
+        (colon, left)
+    }
+
+    /// Whether the source has the rules on that make up most of `normalize_spacing`.
+    fn spacing(&self) -> bool {
+        let states = self.states();
+        MAIN_SPACING.iter().all(|r| states.get(r) == Some(&true))
+    }
+
+    /// The spaces of a level that the source sets for Indentation, if `indent` can take them.
+    fn indent(&self) -> Option<usize> {
+        let last = self
+            .insts
+            .iter()
+            .rfind(|i| i.on && i.name == "Indentation")?;
+        let Some(Val::Lit(n)) = last.props.get("spacesPerIndentLevel") else {
+            return None;
+        };
+        (1..=16).find(|i| i.to_string() == *n)
+    }
+
+    /// The rules and settings of the source, sorted by what groovyfmt does with them.
+    fn carry(&self) -> Carried {
+        let states = self.states();
+        let on = || states.iter().filter(|(_, on)| **on).map(|(n, _)| *n);
+        let formatter: Vec<(&'static str, &'static str)> = FORMATTER
             .iter()
             .filter(|(n, _)| states.get(n) == Some(&true))
             .copied()
             .collect();
-        let typed: Vec<&str> = on.iter().copied().filter(|n| needs_types(n)).collect();
-        let missing: Vec<&str> = on
-            .iter()
-            .copied()
-            .filter(|n| !ours(n) && !needs_types(n) && !fmt.iter().any(|(f, _)| f == n))
-            .collect();
+        let names = |f: &dyn Fn(&str) -> bool| on().filter(|n| f(n)).map(String::from).collect();
+        let typed = names(&|n| !ours(n) && needs_types(n));
+        let missing =
+            names(&|n| !ours(n) && !needs_types(n) && !formatter.iter().any(|(f, _)| *f == n));
+        let (mut lint, mut left) = (String::new(), Vec::new());
+        for r in crate::lint::RULES {
+            let name = theirs(r.name);
+            if name != r.name {
+                // one of groovyfmt's own: it keeps its default unless the source has CodeNarc's on
+                if states.get(name) == Some(&true) {
+                    let (to, not) = self.setting(r.name);
+                    left.extend(not);
+                    lint += &format!("{} = {to} # {name} in CodeNarc\n", r.name);
+                }
+            } else if let Some(&on) = states.get(name) {
+                if on {
+                    let (to, not) = self.setting(r.name);
+                    left.extend(not);
+                    lint += &format!("{} = {to}\n", r.name);
+                } else {
+                    lint += &format!("{} = false\n", r.name);
+                }
+            } else if self.defines_set && known(r.name) {
+                lint += &format!("{} = false\n", r.name);
+            }
+        }
+        // of the rules that aren't carried over, only the formatter's have a use for them
+        let indent = self.indent();
+        let (colon, not) = self.colon();
+        left.extend(not);
+        left.extend(
+            self.props
+                .iter()
+                .filter(|(r, p, _)| r != MAP_COLON || !COLON_SIDES.contains(&p.as_str()))
+                .filter(|(r, p, _)| p != "priority" && formatter.iter().any(|(f, _)| f == r))
+                .filter(|(_, p, _)| indent.is_none() || p != "spacesPerIndentLevel")
+                .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v))),
+        );
+        Carried {
+            indent,
+            spacing: self.spacing(),
+            colon,
+            lint,
+            missing,
+            typed,
+            formatter,
+            left,
+        }
+    }
 
+    /// The first set of rules that couldn't be read, if any.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.first().map(String::as_str)
+    }
+
+    /// One line on what a run with this configuration leaves out; `None` when that is nothing.
+    pub fn unused(&self) -> Option<String> {
+        let c = self.carry();
+        // of the rules the formatter covers, those that take a setting which isn't made
+        let spacing = match c.spacing {
+            true => 0,
+            false => c
+                .formatter
+                .iter()
+                .filter(|(_, how)| *how == SPACING)
+                .count(),
+        };
+        let rules = c.missing.len() + c.typed.len() + spacing;
+        let mut parts = Vec::new();
+        for (n, what) in [
+            (rules, "of its rules"),
+            (c.left.len(), "of its settings"),
+            (self.notes.len(), "other parts of it"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
+        let last = parts.pop()?;
+        let parts = match parts.is_empty() {
+            true => last,
+            false => format!("{} and {last}", parts.join(", ")),
+        };
+        Some(match self.lost() {
+            None => format!("{parts} not used"),
+            Some(one) => format!("rules are missing ({one}); {parts} not used"),
+        })
+    }
+
+    /// The rules on layout that are on and that formatting covers: `A, B and 3 rules on spaces`.
+    /// Without `spacing`, those on spaces are among what `unused` counts.
+    pub fn layout(&self) -> Option<String> {
+        let c = self.carry();
+        let (spaces, others): (Vec<_>, Vec<_>) =
+            c.formatter.iter().partition(|(_, how)| *how == SPACING);
+        let spaces = format!("{} rules on spaces", spaces.len());
+        let mut names: Vec<&str> = others.iter().map(|(n, _)| *n).collect();
+        if c.spacing {
+            names.push(&spaces);
+        }
+        let (last, others) = names.split_last()?;
+        Some(match others.join(", ") {
+            o if o.is_empty() => last.to_string(),
+            o => format!("{o} and {last}"),
+        })
+    }
+
+    /// The `.groovyfmt.toml` text: formatter settings, the `[lint]` table, and the report of
+    /// what isn't carried over, as comments.
+    pub fn toml(&self) -> String {
+        let states = self.states();
+        let c = self.carry();
         let mut o = format!(
             "# groovyfmt --import-codenarc {}\n# (CodeNarc {CODENARC_VERSION} rulesets, npm-groovy-lint {NPM_GROOVY_LINT_VERSION} presets)\n",
             self.inputs.join(" ")
         );
-        // formatter settings go before [lint]; commented out, since they reformat files
-        let indent = self
-            .props
-            .iter()
-            .find(|(r, p, v)| {
-                r == "Indentation"
-                    && p == "spacesPerIndentLevel"
-                    && v.parse::<u8>().is_ok_and(|n| (1..=16).contains(&n))
-            })
-            .filter(|_| states.get("Indentation") == Some(&true));
-        let spacing = fmt.iter().any(|(_, how)| *how == SPACING);
-        if indent.is_some() || spacing {
-            o += "\n# The formatter covers some formatting rules the source enables with these settings:\n";
-            if let Some(n) = indent.and_then(|(_, _, n)| n.parse::<u8>().ok()) {
-                o += &format!("# indent = {n}\n");
-            }
-            if spacing {
-                o += &format!("# {SPACING}\n");
+        // formatter settings go before [lint]
+        if let Some(n) = c.indent {
+            o += &format!("\nindent = {n}\n");
+        }
+        if c.formatter.iter().any(|(_, how)| *how == SPACING) {
+            let set = match c.spacing {
+                true => {
+                    o += "\n# for the rules on spaces the source turns on\n";
+                    ""
+                }
+                false => {
+                    o += "\n# This setting covers the few rules on spaces the source turns on, and changes other spaces too:\n";
+                    "# "
+                }
+            };
+            o += &format!("{set}{SPACING}\n");
+            if c.colon != MapColon::default() {
+                o += &format!("{set}map_entry_colon = \"{}\"\n", c.colon.name());
             }
         }
         o += "\n[lint]\n";
-        for r in crate::lint::RULES {
-            if let Some(&on) = states.get(r.name) {
-                o += &format!("{} = {on}\n", r.name);
-            } else if self.defines_set && known(r.name) {
-                o += &format!("{} = false\n", r.name);
-            }
-        }
+        o += &c.lint;
         if self.defines_set {
             o += "# groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.\n";
         }
@@ -1030,29 +1522,39 @@ impl Import {
             o += &format!("\n# {title} ({}):\n", items.len());
             o += &wrap(&items);
         };
+        let (coverage, missing) = c.missing.into_iter().partition(|n| n == COVERAGE);
         list(
             "Enabled in the source, no groovyfmt equivalent yet",
-            missing.iter().map(|s| s.to_string()).collect(),
+            missing,
+        );
+        list(
+            "Enabled in the source, needs a report on test coverage, which groovyfmt doesn't read",
+            coverage,
         );
         list(
             "Enabled in the source, needs type information (CodeNarc compiles the code for it), out of scope",
-            typed.iter().map(|s| s.to_string()).collect(),
+            c.typed,
         );
         list(
             "Formatting rules groovyfmt's formatter covers",
-            fmt.iter().map(|(n, how)| format!("{n}: {how}")).collect(),
-        );
-        // properties matter only on rules carried over
-        let kept =
-            |r: &str| states.get(r) == Some(&true) && (ours(r) || fmt.iter().any(|(f, _)| *f == r));
-        list(
-            "Rule properties ignored",
-            self.props
-                .iter()
-                .filter(|(r, _, _)| kept(r))
-                .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v)))
+            (c.formatter.iter())
+                .map(|(n, how)| format!("{n}: {how}"))
                 .collect(),
         );
+        list("Rule properties not carried over", c.left);
+        if !self.defines_set {
+            // codenarc.properties alone: it doesn't say which rules run
+            let other = self
+                .props
+                .iter()
+                .filter(|(r, _, _)| !states.contains_key(r.as_str()));
+            list(
+                "Properties of rules it doesn't turn on (name the ruleset file as well to carry them over)",
+                other
+                    .map(|(r, p, v)| format!("{r}.{p} = {}", shorten(v)))
+                    .collect(),
+            );
+        }
         list("Could not interpret", self.notes.clone());
         o
     }
@@ -1064,8 +1566,12 @@ impl Import {
             o += &format!("ruleset {r}\n");
         }
         for i in &self.insts {
+            let severity = i
+                .severity
+                .filter(|_| i.on)
+                .map_or(String::new(), |s| format!(" ({})", s.name()));
             o += &format!(
-                "rule {} {}: {}\n",
+                "rule {} {}{severity}: {}\n",
                 i.name,
                 if i.on { "on" } else { "off" },
                 i.why
@@ -1105,9 +1611,13 @@ fn wrap(items: &[String]) -> String {
 
 /// A value on one line, at most 60 characters.
 fn shorten(v: &str) -> String {
+    shorten_to(v, 60)
+}
+
+fn shorten_to(v: &str, most: usize) -> String {
     let one: String = v.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > 60 {
-        format!("{}...", one.chars().take(57).collect::<String>())
+    if one.chars().count() > most {
+        format!("{}...", one.chars().take(most - 3).collect::<String>())
     } else {
         one
     }
@@ -1126,6 +1636,15 @@ fn json_text(v: &crate::json::Value) -> String {
         ),
         Obj(_) => "{...}".into(),
     }
+}
+
+/// A JSON list as the text option `name` of `rule` takes: `[0, 1]` as `0,1`. CodeNarc makes `[0`
+/// and `1]` of it, so it ignores neither, but what is meant is clear.
+fn json_list(rule: &str, name: &str, list: &[crate::json::Value]) -> Option<String> {
+    use crate::json::Value::{Num, Str};
+    let plain = list.iter().all(|v| matches!(v, Num(_) | Str(_)));
+    let items: Vec<String> = list.iter().map(json_text).collect();
+    plain.then(|| options::joined(rule, name, &items)).flatten()
 }
 
 /// `//` and `/* */` comments outside strings removed, as npm-groovy-lint does.
@@ -1256,7 +1775,7 @@ fn name_of(n: Node, src: &str) -> Option<String> {
     }
 }
 
-/// The text of a string literal without interpolation.
+/// The text a string literal without interpolation stands for.
 fn literal(n: Node, src: &str) -> Option<String> {
     if n.kind() != "string_literal" || {
         let mut c = n.walk();
@@ -1269,13 +1788,84 @@ fn literal(n: Node, src: &str) -> Option<String> {
     let q = ["'''", "\"\"\"", "'", "\"", "/"]
         .iter()
         .find(|q| t.starts_with(**q) && t.ends_with(**q) && t.len() >= 2 * q.len())?;
-    Some(t[q.len()..t.len() - q.len()].to_string())
+    let t = &t[q.len()..t.len() - q.len()];
+    if *q == "/" {
+        // a slashy string escapes only its own quote
+        return Some(t.replace("\\/", "/"));
+    }
+    Some(unescape_java(t))
+}
+
+/// `t` with the escapes of a Groovy or Java string, or of a properties file, worked out. A `\`
+/// before any other character is dropped, as in a properties file; Groovy has none such.
+fn unescape_java(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(at) = rest.find('\\') {
+        out += &rest[..at];
+        rest = &rest[at + 1..];
+        let Some(c) = rest.chars().next() else { break };
+        let mut used = c.len_utf8();
+        match c {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'f' => out.push('\u{c}'),
+            'b' => out.push('\u{8}'),
+            // a line that goes on after the break
+            '\n' => {}
+            'u' => {
+                let hex = rest.trim_start_matches('u');
+                let code = hex.get(..4).and_then(|h| u32::from_str_radix(h, 16).ok());
+                match code.and_then(char::from_u32) {
+                    Some(x) => {
+                        out.push(x);
+                        used = rest.len() - hex.len() + 4;
+                    }
+                    None => out.push('u'),
+                }
+            }
+            c => out.push(c),
+        }
+        rest = &rest[used..];
+    }
+    out + rest
 }
 
 fn value(n: Node, src: &str) -> Val {
+    let code = || Val::Code(text(n, src).into());
     match n.kind() {
         "boolean_literal" | "number_literal" => Val::Lit(text(n, src).into()),
-        _ => literal(n, src).map_or_else(|| Val::Code(text(n, src).into()), Val::Lit),
+        // `'A,B,' + 'C'`, one literal over several lines
+        "binary_expression" => {
+            let mut parts = Vec::new();
+            let mut left = n;
+            while left.kind() == "binary_expression" {
+                let plus = left
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| o.kind() == "+");
+                let right = left.child_by_field_name("right").filter(|_| plus);
+                match (
+                    right.and_then(|r| literal(r, src)),
+                    left.child_by_field_name("left"),
+                ) {
+                    (Some(r), Some(l)) => {
+                        parts.push(r);
+                        left = l;
+                    }
+                    _ => return code(),
+                }
+            }
+            match literal(left, src) {
+                Some(first) => {
+                    parts.push(first);
+                    parts.reverse();
+                    Val::Lit(parts.concat())
+                }
+                None => code(),
+            }
+        }
+        _ => literal(n, src).map_or_else(code, Val::Lit),
     }
 }
 
@@ -1558,17 +2148,24 @@ mod tests {
         for (n, _) in FORMATTER {
             assert!(known(n), "{n}");
         }
+        assert!(known(COVERAGE) && !ours(COVERAGE));
+        for (n, other) in OTHER_NAMES {
+            assert!(known(n) && !known(other) && ours(n) && theirs(other) == *n);
+            assert!(crate::lint::RULES.iter().all(|r| r.name != *n), "{n}");
+        }
         // every general groovyfmt rule named after CodeNarc is a CodeNarc rule
         for r in crate::lint::RULES {
             let ours = ["Jenkins", "Gradle", "Spock"]
                 .iter()
-                .any(|p| r.name.starts_with(p))
+                .any(|p| r.name.starts_with(p) && r.name != "SpockIgnoreRestUsed")
                 || matches!(
                     r.name,
                     "UnusedSuppression"
                         | "Groovy24EmptyElement"
                         | "StringLeftShiftDiscarded"
                         | "NegatedInCheck"
+                        | "VoidMethodReturnsValue"
+                        | "UnescapedDollar"
                         | "UnintendedRegexPattern"
                         | "ContradictoryComparison"
                         | "ImpossibleSizeCheck"
@@ -1579,6 +2176,80 @@ mod tests {
                 );
             assert_eq!(known(r.name), !ours, "{}", r.name);
         }
+    }
+
+    #[test]
+    fn a_rule_with_another_name() {
+        let d = Dir::new("names");
+        let toml = |rules: &str| {
+            let f = d.write(".groovylintrc.json", &format!("{{\"rules\": {{{rules}}}}}"));
+            import(&[f]).unwrap()
+        };
+        let line = "SpockUnassertedCondition = ";
+        // the severity npm-groovy-lint shows for it, or the one it has there
+        for (to, out) in [
+            ("\"warning\"", "true"),
+            ("\"error\"", "\"error\""),
+            ("{\"enabled\": true}", "\"info\""),
+            (
+                "{\"severity\": \"warning\", \"applyToClassNames\": \"A*\"}",
+                "{ applyToClassNames = \"A*\" }",
+            ),
+        ] {
+            let im = toml(&format!("\"spock.SpockMissingAssert\": {to}"));
+            let t = im.toml();
+            let there = format!("\n{line}{out} # SpockMissingAssert in CodeNarc\n");
+            assert!(t.contains(&there), "{t}");
+            assert!(!t.contains("no groovyfmt equivalent"), "{t}");
+            assert_eq!(im.unused(), None);
+            crate::config::Config::parse(&t).unwrap();
+        }
+        let yaml = d.write(
+            ".groovylintrc.yml",
+            "rules:\n  spock.SpockMissingAssert:\n    severity: error\n",
+        );
+        let t = import(&[yaml]).unwrap().toml();
+        let there = format!("\n{line}\"error\" # SpockMissingAssert in CodeNarc\n");
+        assert!(t.contains(&there), "{t}");
+        // off, or not there: groovyfmt's own rules keep their defaults
+        for rules in ["\"SpockMissingAssert\": \"off\"", "\"DeadCode\": \"error\""] {
+            assert!(!toml(rules).toml().contains(line));
+        }
+    }
+
+    #[test]
+    fn why_a_rule_is_not_carried_over() {
+        let typed = [
+            "ClassNotSerializable",
+            "CpsCallFromNonCpsMethod",
+            "ExpressionInCpsMethodNotSerializable",
+            "ForbiddenCallInCpsMethod",
+            "ParameterOrReturnTypeNotSerializable",
+        ];
+        let d = Dir::new("why");
+        let rules: Vec<String> = (typed.iter().chain(&[COVERAGE, "OneTopLevelClass"]))
+            .map(|r| format!("\"{r}\": \"error\""))
+            .collect();
+        let f = d.write(
+            ".groovylintrc.json",
+            &format!("{{\"rules\": {{{}}}}}", rules.join(", ")),
+        );
+        let im = import(&[f]).unwrap();
+        let t = im.toml().replace("\n#   ", " ");
+        for (why, names) in [
+            ("no groovyfmt equivalent yet (1):", "OneTopLevelClass"),
+            (
+                "needs a report on test coverage, which groovyfmt doesn't read (1):",
+                COVERAGE,
+            ),
+            (
+                "needs type information (CodeNarc compiles the code for it), out of scope (5):",
+                &typed.join(", "),
+            ),
+        ] {
+            assert!(t.contains(&format!("{why} {names}")), "{t}");
+        }
+        assert_eq!(im.unused().as_deref(), Some("7 of its rules not used"));
     }
 
     #[test]
@@ -1609,10 +2280,11 @@ mod tests {
         assert!(!s["UnnecessaryGroovyImport"]);
         assert!(s["UnnecessaryGString"]);
         let t = im.toml();
-        assert!(t.contains("\nDeadCode = true\n"), "{t}");
+        // CodeNarc's priority 1 is an error, and isn't a property that was dropped
+        assert!(t.contains("\nDeadCode = \"error\"\n"), "{t}");
+        assert!(!t.contains("DeadCode.priority"), "{t}");
         assert!(t.contains("\nUnnecessaryGroovyImport = false\n"), "{t}");
         assert!(t.contains("\nEmptyCatchBlock = false\n"), "{t}");
-        assert!(t.contains("DeadCode.priority = 1"), "{t}");
         assert!(t.contains("com.example.MyRule\">: a custom rule"), "{t}");
         // basic's rules groovyfmt lacks
         assert!(t.contains("ExplicitGarbageCollection"), "{t}");
@@ -1729,7 +2401,7 @@ mod tests {
         let d = Dir::new("dsl");
         let f = d.write(
             "rules.groovy",
-            "import foo.Bar\n// a comment\nruleset {\n    description 'mine'\n    ruleset('rulesets/basic.xml') {\n        exclude 'EmptyCatchBlock'\n        'DeadCode' {\n            priority = 1\n            enabled = false\n        }\n        ComparisonWithSelf(enabled: false)\n        EmptyIfStatement enabled: false\n        UnnecessaryGString\n        EmptyClass { doNotApplyToClassNames = 'A, B' }\n        println 'hi'\n    }\n    UnusedImport\n    LineLength { length = 120 }\n    Indentation(spacesPerIndentLevel: 2)\n    TrailingWhitespace\n    rule(com.example.MyRule)\n    NoSuchRule\n    DuplicateImport { enabled = flag }\n}\nprintln 'x'\n",
+            "import foo.Bar\n// a comment\nruleset {\n    description 'mine'\n    ruleset('rulesets/basic.xml') {\n        exclude 'EmptyCatchBlock'\n        'DeadCode' {\n            priority = 1\n            enabled = false\n        }\n        ComparisonWithSelf(enabled: false)\n        EmptyIfStatement enabled: false\n        UnnecessaryGString\n        AbstractClassName { doNotApplyToClassNames = 'A, B' }\n        println 'hi'\n    }\n    UnusedImport\n    LineLength { length = 120 }\n    Indentation(spacesPerIndentLevel: 2)\n    TrailingWhitespace\n    rule(com.example.MyRule)\n    NoSuchRule\n    DuplicateImport { enabled = flag }\n}\nprintln 'x'\n",
         );
         let (s, im) = states(&[f]);
         let t = im.toml();
@@ -1751,7 +2423,7 @@ mod tests {
             t.contains("DuplicateImport.enabled = flag: not a literal"),
             "{t}"
         );
-        assert!(t.contains("# indent = 2\n"), "{t}");
+        assert!(t.contains("\nindent = 2\n"), "{t}");
         assert!(
             t.contains("TrailingWhitespace: trailing whitespace is always removed"),
             "{t}"
@@ -1794,7 +2466,11 @@ mod tests {
         assert!(!s["UnusedImport"]);
         assert!(s["UnnecessaryGString"]);
         assert!(s["EmptyIfStatement"], "from recommended");
-        assert!(t.contains("# indent = 2"), "{t}");
+        assert!(
+            t.contains("\nUnnecessaryGString = true\n"),
+            "a warning: {t}"
+        );
+        assert!(t.contains("\nindent = 2\n"), "{t}");
         assert!(t.contains("rules.NoSuch: not a CodeNarc"), "{t}");
         assert!(t.contains("env: not about rules"), "{t}");
         // jenkinsfile extends recommended and turns rules off
@@ -1805,6 +2481,118 @@ mod tests {
         let (s, _) = states(&[f]);
         assert!(!s["VariableName"]);
         assert!(s["DeadCode"]);
+    }
+
+    #[test]
+    fn json_lists_as_option_values() {
+        let d = Dir::new("lists");
+        let f = d.write(
+            ".groovylintrc.json",
+            r#"{"rules": {"DuplicateNumberLiteral": {"ignoreNumbers": [0, 1, -1]},
+                "UnusedVariable": {"ignoreVariableNames": ["tmp*", "x"]}, "DeadCode": {"doNotApplyToClassNames": []},
+                "DuplicateStringLiteral": {"ignoreStrings": ["a, b", "c"]}, "LineLength": {"length": [120]},
+                "MethodName": {"regex": ["a", "b"]},
+                "JUnitTestMethodWithoutAssert": {"assertMethodPatterns": ["check.*", "is[AB]"]}, "UnusedImport": {"applyToFileNames": [["a"]]}}}"#,
+        );
+        let t = import(&[f]).unwrap().toml();
+        for want in [
+            "DuplicateNumberLiteral = { ignoreNumbers = \"0,1,-1\" }",
+            "UnusedVariable = { ignoreVariableNames = \"tmp*,x\" }",
+            "JUnitTestMethodWithoutAssert = { assertMethodPatterns = \"check.*,is[AB]\" }",
+            "DeadCode = { doNotApplyToClassNames = \"\" }",
+            // one text holding a comma, a number, a pattern and a list in a list aren't lists
+            "DuplicateStringLiteral = true",
+            "LineLength = true",
+            "MethodName = true",
+            "UnusedImport = \"info\"",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        assert_eq!(t.matches(": not a plain value").count(), 4, "{t}");
+        crate::config::Config::parse(&t).unwrap();
+    }
+
+    #[test]
+    fn severities_and_priorities_are_carried_over() {
+        let d = Dir::new("sev");
+        let lint = |name: &str, text: &str| {
+            let im = import(&[d.write(name, text)]).unwrap();
+            (im.toml(), im.details())
+        };
+        // the preset's severity, a severity alone or as a property, and priority over severity
+        let (t, v) = lint(
+            "a/.groovylintrc.json",
+            r#"{"extends": "recommended", "rules": {"UnusedImport": "error", "EmptyClass": "info",
+                "EmptyIfStatement": {"severity": "error"}, "EmptyElseBlock": {"severity": "error", "priority": 3},
+                "EmptyTryBlock": {"severity": "error", "enabled": false}, "DuplicateImport": "warning"}}"#,
+        );
+        for want in [
+            "DeadCode = \"error\"",
+            "UnusedImport = \"error\"",
+            "EmptyIfStatement = \"error\"",
+            "EmptyElseBlock = \"info\"",
+            "EmptyTryBlock = false",
+            "DuplicateImport = true",
+            "EmptyFinallyBlock = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        assert!(
+            v.contains("rule DeadCode on (error): in preset recommended"),
+            "{v}"
+        );
+        let cfg = crate::config::Config::parse(&t).unwrap();
+        assert_eq!(cfg.severity("UnusedImport"), Some(Severity::Error));
+        // a rule's own severity replaces the preset's, as npm-groovy-lint replaces the rule
+        let (t, _) = lint(
+            "b/.groovylintrc.json",
+            r#"{"extends": "recommended", "rules": {"DeadCode": {}}}"#,
+        );
+        assert!(t.contains("\nDeadCode = true\n"), "{t}");
+        // without a severity, the one npm-groovy-lint shows: the rule's own in CodeNarc
+        let (t, _) = lint(
+            "c/.groovylintrc.json",
+            r#"{"extends": "all", "rules": {"UnnecessaryGString": "warning", "NoDef": {"severity": "error"},
+                "UnusedImport": {}, "UnnecessarySemicolon": {"enabled": true}}}"#,
+        );
+        for want in [
+            "UnnecessaryGString = true",
+            "NoDef = \"error\"",
+            "UnusedImport = \"info\"",
+            "UnnecessarySemicolon = \"info\"",
+            "ImportFromSamePackage = \"info\"",
+            "DeadCode = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        // also for a ruleset it names, but not where CodeNarc's own configuration is converted
+        d.write("d/r.groovy", "ruleset { UnusedImport }\n");
+        let (t, _) = lint(
+            "d/.groovylintrc.json",
+            r#"{"codenarcRulesets": "r.groovy"}"#,
+        );
+        assert!(t.contains("\nUnusedImport = \"info\"\n"), "{t}");
+        let (t, _) = lint("d/r.groovy", "ruleset { UnusedImport }\n");
+        assert!(t.contains("\nUnusedImport = true\n"), "{t}");
+
+        // the DSL; two instances of a rule report the same places, so the higher counts
+        let (t, _) = lint(
+            "r.groovy",
+            "ruleset {\n    DeadCode(priority: 1)\n    EmptyIfStatement { priority = 3 }\n    EmptyElseBlock { priority = 2 }\n    EmptyTryBlock { priority = 4 }\n    ruleset('rulesets/imports.xml') { UnusedImport { priority = 3 } }\n    UnusedImport { priority = 1 }\n    EmptyFinallyBlock { priority = 3 }\n    EmptyFinallyBlock\n}\n",
+        );
+        for want in [
+            "DeadCode = \"error\"",
+            "EmptyIfStatement = \"info\"",
+            "EmptyElseBlock = true",
+            "EmptyTryBlock = true",
+            "UnusedImport = \"error\"",
+            "EmptyFinallyBlock = true",
+        ] {
+            assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        }
+        // a priority CodeNarc doesn't have is only reported
+        assert!(t.contains("EmptyTryBlock.priority = 4"), "{t}");
+        assert_eq!(t.matches(".priority").count(), 1, "{t}");
     }
 
     #[test]
@@ -1822,9 +2610,10 @@ mod tests {
         assert!(!s["DeadCode"]);
         assert!(!s.contains_key("UnusedImport"));
         let t = im.toml();
+        assert!(t.contains("\nEmptyCatchBlock = \"error\"\n"), "{t}");
         assert!(t.contains("UnusedImport isn't in the rulesets"), "{t}");
         assert!(
-            t.contains("DuplicateMapKey.doNotApplyToFileNames = a,b"),
+            t.contains("\nDuplicateMapKey = { doNotApplyToFileNames = \"a,b\" }\n"),
             "{t}"
         );
         // alone, it sets only what it names
@@ -1836,6 +2625,128 @@ mod tests {
             "{t}"
         );
         assert!(!t.contains("EmptyIfStatement"), "{t}");
+        // which rules run isn't known, so their properties are only listed
+        assert!(
+            t.contains("#   DuplicateMapKey.doNotApplyToFileNames = a,b\n"),
+            "{t}"
+        );
+        assert_eq!(
+            unescape_java(r"^[A-Z][\$\\w]\t\u0041\q\uZZ"),
+            "^[A-Z][$\\w]\tAquZZ"
+        );
+    }
+
+    #[test]
+    fn properties_become_options() {
+        let d = Dir::new("options");
+        let toml = |name: &str, text: &str| {
+            let t = import(&[d.write(name, text)]).unwrap().toml();
+            crate::config::Config::parse(&t).unwrap_or_else(|e| panic!("{e}: {t}"));
+            t
+        };
+        let has = |t: &str, want: &str| assert!(t.contains(&format!("\n{want}\n")), "{want}: {t}");
+        let t = toml(
+            "c.groovy",
+            r#"ruleset {
+    ruleset('rulesets/unused.xml') {
+        UnusedVariable { ignoreVariableNames = 'a,' + 'b*' }
+        'UnusedPrivateField' doNotApplyToFileNames: '*Spec.groovy', priority: 1
+    }
+    EmptyCatchBlock { ignoreRegex = /ignored?|\w+Expected|a\/b/ }
+    BuilderMethodWithSideEffects { methodNameRegex = '^create[\\w\$]*\'?' }
+    CatchException { doNotApplyToFilesMatching = /.*(?<!Unit)Test\.groovy/ }
+    CatchThrowable { doNotApplyToFilesMatching = TEST_FILES }
+    CatchError { noSuchProperty = 1; doNotApplyToClassNames = 'A' }
+    EmptyMethod { violationMessage = "two\nlines ##[x]" }
+    EmptyClass { doNotApplyToClassNames = 'A' }
+    EmptyClass { doNotApplyToClassNames = 'B' }
+}
+"#,
+        );
+        has(&t, "UnusedVariable = { ignoreVariableNames = \"a,b*\" }");
+        has(
+            &t,
+            "UnusedPrivateField = { doNotApplyToFileNames = \"*Spec.groovy\", severity = \"error\" }",
+        );
+        has(
+            &t,
+            r"EmptyCatchBlock = { ignoreRegex = 'ignored?|\w+Expected|a/b' }",
+        );
+        has(
+            &t,
+            r#"BuilderMethodWithSideEffects = { methodNameRegex = "^create[\\w$]*'?" }"#,
+        );
+        has(&t, "CatchException = true");
+        assert!(t.contains("Test\\.groovy: lookahead and lookbehind"), "{t}");
+        has(&t, "CatchThrowable = true");
+        assert!(t.contains("= TEST_FILES: not a plain value"), "{t}");
+        has(&t, "CatchError = { doNotApplyToClassNames = \"A\" }");
+        assert!(
+            t.contains("CatchError.noSuchProperty = 1: groovyfmt has no such option"),
+            "{t}"
+        );
+        has(
+            &t,
+            r#"EmptyMethod = { violationMessage = "two\nlines #\u0023[x]" }"#,
+        );
+        has(&t, "EmptyClass = { doNotApplyToClassNames = \"B\" }");
+        assert!(t.contains("EmptyClass is set up in 2 ways"), "{t}");
+
+        // rules that can have several settings keep each
+        let t = toml(
+            "d.groovy",
+            r#"ruleset {
+    IllegalRegex
+    IllegalRegex { regex = /a\.b/; priority = 1 }
+    IllegalRegex { regex = 'c'; violationMessage = 'no c' }
+    IllegalRegex { regex = 'c'; violationMessage = 'no c' }
+    IllegalString
+    RequiredString { string = TEXT }
+    LineLength
+    LineLength { length = 160; applyToFileNames = '*Spec.groovy' }
+    ClassSize { priority = 3 }
+    MethodSize { maxLines = 9 }
+    IllegalClassMember { allowedFieldModifiers = 'static final, private'; applyToClassNames = 'A' }
+}
+"#,
+        );
+        has(
+            &t,
+            "IllegalRegex = [\n    { regex = 'a\\.b', severity = \"error\" },\n    { regex = \"c\", violationMessage = \"no c\" },\n]",
+        );
+        has(
+            &t,
+            "LineLength = [\n    {},\n    { applyToFileNames = \"*Spec.groovy\", length = 160 },\n]",
+        );
+        has(&t, "IllegalString = true");
+        has(&t, "RequiredString = true");
+        has(&t, "ClassSize = \"info\"");
+        has(&t, "MethodSize = { maxLines = 9 }");
+        has(
+            &t,
+            "IllegalClassMember = { allowedFieldModifiers = \"static final, private\", applyToClassNames = \"A\" }",
+        );
+        assert!(!t.contains(" ways"), "{t}");
+
+        let t = toml(
+            "c.xml",
+            &format!(
+                "{NS}<ruleset-ref path='rulesets/basic.xml'><rule-config name='EmptyCatchBlock'><property name='ignoreRegex' value='a&lt;b|\\w'/></rule-config></ruleset-ref>\n<rule class='org.codenarc.rule.unused.UnusedVariableRule'><property name='applyToClassNames' value='A'/></rule></ruleset>"
+            ),
+        );
+        has(&t, r"EmptyCatchBlock = { ignoreRegex = 'a<b|\w' }");
+        has(&t, "UnusedVariable = { applyToClassNames = \"A\" }");
+
+        // its preset's option, and one of the file's own
+        let t = toml(
+            ".groovylintrc.json",
+            r#"{"extends": "recommended-jenkinsfile", "rules": {"exceptions.CatchException": {"severity": "info", "doNotApplyToFilesMatching": ".*\\.gradle"}}}"#,
+        );
+        has(&t, "UnusedVariable = { ignoreVariableNames = \"_\" }");
+        has(
+            &t,
+            r#"CatchException = { doNotApplyToFilesMatching = '.*\.gradle', severity = "info" }"#,
+        );
     }
 
     #[test]
@@ -1845,7 +2756,72 @@ mod tests {
         let a = import(std::slice::from_ref(&f)).unwrap().toml();
         let b = import(&[f]).unwrap().toml();
         assert_eq!(a, b);
-        assert!(a.contains("# normalize_spacing = true\n"), "{a}");
+        assert!(a.contains("\nnormalize_spacing = true\n"), "{a}");
+    }
+
+    #[test]
+    fn a_map_entrys_colon_gets_the_spaces_the_source_asks_for() {
+        let d = Dir::new("colon");
+        for (options, name, left) in [
+            ("", "none", 0),
+            (r"characterAfterColonRegex = /\s/", "after", 0),
+            (r"characterAfterColonRegex = / /", "after", 0),
+            (r"characterBeforeColonRegex = /\s/", "before", 0),
+            (
+                "characterBeforeColonRegex = /\\s/\n characterAfterColonRegex = /\\s/",
+                "both",
+                0,
+            ),
+            // either will do: as without the rule
+            (
+                "characterBeforeColonRegex = /./\n characterAfterColonRegex = /.*/",
+                "after",
+                0,
+            ),
+            // neither is about spaces, or can be read
+            (
+                "characterBeforeColonRegex = /x/\n characterAfterColonRegex = X.y",
+                "after",
+                2,
+            ),
+        ] {
+            let f = d.write(
+                "c.groovy",
+                &format!("ruleset {{\n    ruleset('rulesets/formatting.xml')\n    SpaceAroundMapEntryColon {{\n{options}\n    }}\n}}\n"),
+            );
+            let t = import(&[f]).unwrap().toml();
+            let doc: toml::Table = t.parse().unwrap();
+            assert_eq!(doc["normalize_spacing"].as_bool(), Some(true), "{t}");
+            let colon = doc.get("map_entry_colon").and_then(|c| c.as_str());
+            assert_eq!(colon.unwrap_or("after"), name, "{t}");
+            assert_eq!(t.matches("ColonRegex").count(), left, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_few_rules_on_spaces_only_suggest_the_setting() {
+        let d = Dir::new("spaces");
+        let of = |rules: &str| {
+            let text = format!("{{\"extends\": \"format\", \"rules\": {{{rules}}}}}");
+            import(&[d.write(".groovylintrc.json", &text)]).unwrap()
+        };
+        let has = |i: &Import, line: &str| i.toml().lines().any(|l| l == line);
+        let all = of("");
+        assert!(has(&all, "normalize_spacing = true"), "{}", all.toml());
+        assert!(all.layout().unwrap().ends_with(" and 15 rules on spaces"));
+        let most = of("\"SpaceInsideParentheses\": \"off\", \"SpaceAfterIf\": \"off\"");
+        assert!(has(&most, "normalize_spacing = true"));
+        // it would also put spaces around operators
+        let few = of("\"SpaceAroundOperator\": \"off\", \"SpaceAroundMapEntryColon\": \"info\"");
+        assert!(has(&few, "# normalize_spacing = true"), "{}", few.toml());
+        assert!(has(&few, "# map_entry_colon = \"none\""), "{}", few.toml());
+        assert!(!few.layout().unwrap().contains("spaces"));
+        assert!(few.unused().unwrap().contains("15 of its rules"));
+        assert!(
+            !of("\"SpaceAroundOperator\": \"off\"")
+                .toml()
+                .contains("map_entry_colon")
+        );
     }
 
     #[test]
@@ -1914,13 +2890,20 @@ mod tests {
             "one.groovy",
             "ruleset {\n    ruleset('rulesets/basic.xml')\n}\n",
         );
-        let many = "    ruleset('one.groovy')\n".repeat(10_000);
+        let many = "    ruleset('one.groovy')\n".repeat(1_000);
         let f = d.write("many.groovy", &format!("ruleset {{\n{many}}}\n"));
         let im = import(&[f]).unwrap();
         assert_eq!(im.cache.len(), 2);
         assert_eq!(im.bytes, cached(&im));
         assert!(im.insts.len() <= 2 * RULES.len());
         assert!(im.states()["DeadCode"]);
+        // each with a setting of its own: a bounded number is kept
+        let own: String = (0..500)
+            .map(|k| format!("    ruleset('one.groovy') {{ DeadCode {{ x = {k} }} }}\n"))
+            .collect();
+        let f = d.write("own.groovy", &format!("ruleset {{\n{own}}}\n"));
+        let im = import(&[f]).unwrap();
+        assert!(im.insts.len() <= 2 * RULES.len() + MAX_INSTANCES);
         // a diamond 30 levels deep, each level referencing the next twice: 2^30 paths
         for k in 0..30 {
             let next = if k == 29 {
@@ -1970,6 +2953,44 @@ mod tests {
         let f = d.write("cap/top.groovy", &format!("ruleset {{\n{refs}}}\n"));
         let e = import(&[f]).err().unwrap();
         assert!(e.contains(&format!("more than {MAX_FILES} files")), "{e}");
+        // a reference counts what it copies: a file of 0.9 MB, 2,000 times
+        let long = "x".repeat(15_000);
+        let rule = format!(
+            "<rule class=\"org.codenarc.rule.size.LineLengthRule\"><property name=\"ignoreLineRegex\" value=\"{long}N\"/></rule>"
+        );
+        let rules: String = (0..60).map(|k| rule.replace('N', &k.to_string())).collect();
+        let xml = |inside: &str| format!("<ruleset xmlns=\"{NAMESPACE}\">{inside}</ruleset>");
+        d.write("big.xml", &xml(&rules));
+        let refs = "<ruleset-ref path=\"big.xml\"/>";
+        let few = d.write("few.xml", &xml(&refs.repeat(10)));
+        assert!(import(&[few]).is_ok());
+        let many = d.write("many.xml", &xml(&refs.repeat(2_000)));
+        let e = import(&[many]).err().unwrap();
+        assert!(e.contains("with the rules they copy, take more"), "{e}");
+        // so does each place it is looked for in
+        let long = "y".repeat(1_500);
+        let refs = |n: usize| -> String {
+            (0..n)
+                .map(|k| format!("<ruleset-ref path=\"{long}{k}.xml\"/>"))
+                .collect()
+        };
+        d.write("1/2/3/far.xml", &xml(&refs(100)));
+        let top = d.write("top.xml", &xml("<ruleset-ref path=\"1/2/3/far.xml\"/>"));
+        let im = import(std::slice::from_ref(&top)).unwrap();
+        assert!(im.looked.len() > 4 * 100);
+        let size: usize = im.looked.keys().map(|p| p.as_os_str().len()).sum();
+        assert!(im.copied > size as u64);
+        for k in 0..5 {
+            let refs = refs(600).replace("yyy", &format!("y{k}y"));
+            d.write(&format!("1/2/3/{k}.xml"), &xml(&refs));
+        }
+        let all = (0..5).map(|k| format!("<ruleset-ref path=\"1/2/3/{k}.xml\"/>"));
+        d.write("top.xml", &xml(&all.collect::<String>()));
+        let e = import(&[top]).err().unwrap();
+        assert!(e.contains("with the rules they copy, take more"), "{e}");
+        let far = format!("<ruleset-ref path=\"{}\"/>", "z".repeat(MAX_PATH + 1));
+        let im = import(&[d.write("path.xml", &xml(&far))]).unwrap();
+        assert!(im.looked.is_empty() && im.toml().contains("a path of over 4096 bytes"));
     }
 
     #[test]

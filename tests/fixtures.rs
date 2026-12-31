@@ -33,7 +33,7 @@ fn scramble(src: &str, code_only: bool) -> String {
             true
         });
         kept.extend(
-            groovyfmt::format::off_lines(src)
+            groovyfmt::format::off_lines(src, &Default::default())
                 .into_iter()
                 .map(|(a, b)| (a - 1, b.saturating_sub(1))),
         );
@@ -208,9 +208,7 @@ fn mutation_check_over_a_corpus() {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut stack: Vec<PathBuf> = dirs.split(':').map(PathBuf::from).collect();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
+        let rd = std::fs::read_dir(&d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
         for e in rd.flatten() {
             let p = e.path();
             let Ok(t) = e.file_type() else { continue };
@@ -221,6 +219,7 @@ fn mutation_check_over_a_corpus() {
             }
         }
     }
+    assert!(!files.is_empty(), "no Groovy files under {dirs}");
     files.sort();
     let pipeline: Vec<(String, Style)> = [false, true]
         .into_iter()
@@ -423,7 +422,7 @@ fn fixtures_format_whitespace_only_and_idempotently() {
     for line in [
         "        a  | b  || c",
         "        a -b",
-        "        foo (x).bar()",
+        "        foo(x).bar()",
         "        y [1]",
         "        println \"keep ${a+b}   as is\"",
         "   c  =  d'''  +'e'",

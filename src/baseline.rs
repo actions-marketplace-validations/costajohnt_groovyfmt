@@ -40,11 +40,12 @@ pub struct Baseline {
     files: HashMap<String, (HashMap<Key, usize>, usize)>,
 }
 
-/// FNV-1a, 64 bits: stable across runs, platforms and Rust versions, unlike std's hasher.
-fn fnv1a(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+/// FNV-1a, 64 bits, in hex: stable across runs, platforms and Rust versions, unlike std's hasher.
+pub fn hash(s: &str) -> String {
+    let h = s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    });
+    format!("{h:016x}")
 }
 
 /// The fingerprint of a line: its text with every whitespace run made one space, the ends
@@ -53,7 +54,7 @@ fn fnv1a(s: &str) -> u64 {
 pub fn fingerprint(line: &str) -> String {
     let collapsed: Vec<&str> = line.split_whitespace().collect();
     let text = collapsed.join(" ");
-    format!("{:016x}", fnv1a(text.trim_end_matches(';').trim_end()))
+    hash(text.trim_end_matches(';').trim_end())
 }
 
 /// A file's violations as (rule, fingerprint, index).
@@ -66,8 +67,14 @@ pub fn keys(src: &str, vs: &[Violation]) -> Keys {
     order.sort_by_key(|&i| (vs[i].line, vs[i].col));
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
     let mut out = vec![(String::new(), String::new(), 0); vs.len()];
+    let mut last = (0, String::new());
     for i in order {
-        let fp = fingerprint(lines.get(vs[i].line - 1).copied().unwrap_or(""));
+        // in line order, so a line's text is hashed once, however many violations it has
+        if last.0 != vs[i].line {
+            let line = lines.get(vs[i].line - 1).copied().unwrap_or("");
+            last = (vs[i].line, fingerprint(line));
+        }
+        let fp = last.1.clone();
         let n = seen
             .entry((vs[i].rule.to_string(), fp.clone()))
             .or_default();
@@ -159,15 +166,16 @@ impl Baseline {
         Ok(Baseline { files })
     }
 
-    /// Read `file` as source files are read: a regular file (checked on the opened handle,
-    /// so not a directory, FIFO or device), at most `MAX_FILE_BYTES`, UTF-8. Errors name the
+    /// Read `file` as source files are read: a regular file (checked before it is opened, as
+    /// opening a FIFO waits for a writer, and on the opened handle), at most `MAX_FILE_BYTES`, UTF-8. Errors name the
     /// file and the problem, never its content.
     pub fn load(file: &Path) -> Result<Baseline, String> {
         let err = |e: &dyn std::fmt::Display| format!("{}: {e}", crate::display_path(file));
         let not_file = || err(&"the baseline is not a regular file");
-        // Windows refuses to open a directory at all, with "Access is denied"
-        let f = std::fs::File::open(file)
-            .map_err(|e| if file.is_dir() { not_file() } else { err(&e) })?;
+        if !std::fs::metadata(file).map_err(|e| err(&e))?.is_file() {
+            return Err(not_file());
+        }
+        let f = std::fs::File::open(file).map_err(|e| err(&e))?;
         let meta = f.metadata().map_err(|e| err(&e))?;
         if !meta.is_file() {
             return Err(not_file());
@@ -214,6 +222,17 @@ impl Baseline {
             }
         }
         (kept, baselined, in_file - baselined)
+    }
+
+    /// How many violations of `rule` on lines with fingerprint `fp` the baseline has for
+    /// `path`: the first that many are the ones `filter` holds back, so this is the index of
+    /// the first one it keeps.
+    pub fn count(&self, path: &str, rule: &str, fp: &str) -> usize {
+        self.files
+            .get(path)
+            .and_then(|(counts, _)| counts.get(&(rule.to_string(), fp.to_string())))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The paths with entries.
@@ -290,7 +309,13 @@ pub fn confined(root: &Path, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lint::lint;
+
+    /// `lint` without the layout rules.
+    fn lint(src: &str) -> Result<Vec<Violation>, &'static str> {
+        let mut vs = crate::lint::lint(src)?;
+        vs.retain(|v| !crate::lint::is_layout(v.rule));
+        Ok(vs)
+    }
 
     fn kept(b: &Baseline, src: &str) -> (Vec<(&'static str, usize)>, usize, usize) {
         let (vs, held, stale) = b.filter("A.groovy", src, lint(src).unwrap());
@@ -307,17 +332,17 @@ mod tests {
 
     #[test]
     fn matches_survive_unrelated_edits() {
-        let src = "import a.B\nx = 1;\n";
+        let src = "import a.B\nx.y = 1;\n";
         let b = baseline_of(src);
         assert_eq!(kept(&b, src), (vec![], 2, 0));
         // lines above, re-indented, CR LF: still the same violations
         assert_eq!(
-            kept(&b, "// new\n\nimport a.B\n   x  =  1;\r\n"),
+            kept(&b, "// new\n\nimport a.B\n   x.y  =  1;\r\n"),
             (vec![], 2, 0)
         );
         // a new violation is new
         assert_eq!(
-            kept(&b, "import a.B\nimport c.D\nx = 1;\n"),
+            kept(&b, "import a.B\nimport c.D\nx.y = 1;\n"),
             (vec![("UnusedImport", 2)], 2, 0)
         );
     }
@@ -331,13 +356,13 @@ mod tests {
 
     #[test]
     fn identical_violations_count_by_occurrence() {
-        let src = "x = 1;\nx = 1;\nx = 1;\n";
+        let src = "f(1);\nf(1);\nf(1);\n";
         let b = baseline_of(src);
         // one fixed: the baseline still holds the other two, and one entry is stale
-        assert_eq!(kept(&b, "x = 1;\nx = 1\nx = 1;\n"), (vec![], 2, 1));
+        assert_eq!(kept(&b, "f(1);\nf(1)\nf(1);\n"), (vec![], 2, 1));
         // a fourth copy is new, wherever it is
         assert_eq!(
-            kept(&b, "x = 1;\nx = 1;\nx = 1;\nx = 1;\n"),
+            kept(&b, "f(1);\nf(1);\nf(1);\nf(1);\n"),
             (vec![("UnnecessarySemicolon", 4)], 3, 0)
         );
     }
@@ -448,6 +473,19 @@ mod tests {
         let e = Baseline::load(&secret).unwrap_err();
         assert!(!e.contains("SECRET") && !e.contains("root:x"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_line_of_violations_is_keyed_in_linear_time() {
+        // SARIF and GitLab fingerprints: 20,000 on one line of 200 KB took 11 s, as the line
+        // was hashed for each
+        let run = |n: usize| {
+            let src = format!("m = [z: 1{}]\n", ", a: 1".repeat(n));
+            let vs = crate::lint::lint(&src).unwrap();
+            let ks = keys(&src, &vs);
+            assert_eq!(ks.last().map(|k| k.2), Some(n - 2));
+        };
+        crate::scaling::assert_scales_up_to("keys on a line", run, 1_000, 64_000, 4, 8);
     }
 
     #[test]

@@ -140,7 +140,8 @@ function gstringPart($, textRule) {
  * A method's name, parameters, throws clause and body. A method without a
  * body (abstract, or in an interface) carries a negative dynamic
  * precedence: in a block, `(Type) x` followed by `setup(test)` on the next
- * line can also read as `(Type)` and a bodiless method `x setup(test)`.
+ * line can also read as `(Type)` and a bodiless method `x setup(test)`, and
+ * `version gitVersion()` as a method and not as two expression statements.
  *
  * @param {GrammarSymbols<string>} $ Grammar reference symbols.
  * @returns {ChoiceRule} The method tail.
@@ -153,7 +154,7 @@ function methodNameToBody($) {
       optional($.throws_clause),
       field('body', $.block),
     ),
-    prec.dynamic(-1, seq(
+    prec.dynamic(-20, seq(
       field('name', $._method_name),
       field('parameters', $.formal_parameters),
       optional($.throws_clause),
@@ -184,14 +185,31 @@ function memberModifiers($) {
  * @param {GrammarSymbols<string>} $ Grammar reference symbols.
  * @returns {RuleOrLiteral[]} The modifiers, to spread into a `seq`.
  */
+// The end of a statement at a line break, and the comment that hides it.
+function lineBreak($) {
+  return choice(
+    $._line_break,
+    alias($._comment_break, $.block_comment),
+    alias($._groovydoc_break, $.groovydoc_comment),
+  );
+}
+
 // A closure after its `{`.
 function closureBody($) {
   return [
-    optional(seq(optional($._line_break), $.closure_parameters)),
     choice(
-      repeat(choice($._statement, ';', $._line_break)),
-      alias($._closure_command, $.command_chain),
-      alias($._closure_declaration, $.local_variable_declaration),
+      seq(
+        optional(seq(optional(lineBreak($)), $.closure_parameters)),
+        choice(
+          repeat(choice($._statement, ';', lineBreak($))),
+          alias($._closure_command, $.command_chain),
+        ),
+      ),
+      // Not after parameters, where `as` must stay a name: `{ String as -> as }`.
+      seq(
+        alias($._closure_as_call, $.method_invocation),
+        repeat(choice($._statement, ';', lineBreak($))),
+      ),
     ),
     '}',
   ];
@@ -351,8 +369,8 @@ module.exports = grammar({
     // after a space: `configurations.all (Configuration it) -> { }`. The
     // scanner finds the balanced `(…)` and then `->`; otherwise it is a call's.
     $._command_lambda_open,
-    // Zero-width: a closure's or block's whole body is a declaration with no
-    // value, `{ Foo bar }`, not a command call (see _closure_declaration).
+    // Zero-width: the statement is a declaration whose first name has no value,
+    // `Foo bar` or `Foo a, b = 1`, not a command call (see _closure_declaration).
     $._closure_declaration_start,
     // §3.2 — `!in` right before `[`, `(` or `{`, ending before it.
     $._not_in_open,
@@ -375,6 +393,21 @@ module.exports = grammar({
     // name an index or a binary operator follows on its line, which starts an
     // expression: `if (a.b c[0] - n)`, `while (a.b c - 1)`.
     $._paren_command_start,
+    // §5.5 — zero-width: `_command_named_key`, `_closure_command_argument` and
+    // `_command_operand` where a space follows the name. The scanner has to look
+    // past the spaces to tell these from a name whose argument goes on on the next
+    // line, and by then can't end the token at the name.
+    $._command_key_start,
+    $._closure_argument_start,
+    $._command_operand_start,
+    // §5.5 — zero-width: the statement is a command call whose first argument
+    // starts with a name (see _name_command).
+    $._command_call_start,
+    // §5.10 — a block or groovydoc comment at the start of a line, before a
+    // statement on that line: `_line_break` and the comment in one token, as the
+    // scanner can't end a token before the comment once it has looked past it.
+    $._comment_break,
+    $._groovydoc_break,
     // Never referenced by a rule: valid only during error recovery, when
     // the scanner must not emit context-sensitive tokens.
     $._error_sentinel,
@@ -383,6 +416,8 @@ module.exports = grammar({
   conflicts: $ => [
     // `final def x` / `final x = 1` in a block vs. a modified member at top level.
     [$._modifier, $.local_variable_declaration],
+    // `{ def final x`: a closure's parameter, or a declaration in its body or a block.
+    [$._modifier, $.closure_parameter],
     // `for (final int i; …)`: the for loop's bare declaration or a `final`
     // typed declaration, which read the same.
     [$._for_bare_declaration, $.local_variable_declaration],
@@ -402,7 +437,7 @@ module.exports = grammar({
     // argument, or the start of a trailing method_invocation's function
     // expression; only `(` would make it the latter.
     [$._command_argument, $._expression],
-    // `foo bar, baz` is a call; `foo bar` alone is two statements. The
+    // `foo bar, baz` is a call; `foo bar baz` reads as separate statements. The
     // comma decides, so both readings stay alive until then.
     [$.command_chain, $._expression],
     [$.command_chain, $._expression, $._type],
@@ -540,6 +575,7 @@ module.exports = grammar({
     // §5.5 — `assert x = cmd a, 'k': v`: a quoted named argument, or the
     // assert's message after `:`.
     [$._command_quoted_named_argument, $._expression],
+    [$._command_parenthesized_named_argument, $._expression],
 
     // §5.8 — `{ a = 1` is a closure parameter with a default value or a
     // closure body's assignment; `->` decides.
@@ -578,7 +614,7 @@ module.exports = grammar({
     // SPECIFICATION.md §4 (statement and declaration coverage).
     source_file: $ => seq(
       repeat($.shebang),
-      repeat(choice($._statement, ';', $._line_break)),
+      repeat(choice($._statement, ';', lineBreak($))),
     ),
 
     // §4 — `#!/usr/bin/env groovy` line at file start. Single
@@ -624,6 +660,42 @@ module.exports = grammar({
       alias($._script_untyped_method, $.method_declaration),
       $.labeled_statement,
       $.command_chain,
+      alias($._name_command, $.command_chain),
+      alias($._closure_declaration, $.local_variable_declaration),
+    ),
+
+    // §5.5 — a command call whose first argument starts with a name, `foo bar`,
+    // `delete fileTree(dir) { include x }`, `a?.foo b + c`. The scanner sees from
+    // the first name's lower-case letter that it is no type, as Groovy does.
+    _name_command: $ => prec.dynamic(-2, prec.right(seq(
+      $._command_call_start,
+      field('receiver', $._receiver_object),
+      field('argument', $._expression),
+      repeat($._command_later_argument),
+    ))),
+
+    // The dotted names of a `_name_command`, apart from the rules of an expression,
+    // so that the name after the last one can only be the argument.
+    _receiver_object: $ => choice(
+      $.identifier,
+      alias($._receiver_field_access, $.field_access),
+      alias($._receiver_safe_navigation, $.safe_navigation_expression),
+      alias($._receiver_spread_dot, $.spread_dot_expression),
+    ),
+    _receiver_field_access: $ => seq(
+      field('object', $._receiver_object),
+      '.',
+      field('field', reserved('properties', $.identifier)),
+    ),
+    _receiver_safe_navigation: $ => seq(
+      field('object', $._receiver_object),
+      '?.',
+      field('property', reserved('properties', $.identifier)),
+    ),
+    _receiver_spread_dot: $ => seq(
+      field('object', $._receiver_object),
+      '*.',
+      field('property', reserved('properties', $.identifier)),
     ),
 
     // prec: after modifiers, a name and `(` start this, never a declarator.
@@ -640,28 +712,23 @@ module.exports = grammar({
     )),
 
     // §5.5 — command_chain is the parenthesis-free method-call
-    // form (`println 'hello'`, `events 'a', 'b', 'c'`). v1 is
-    // intentionally conservative: receiver is a bare identifier
-    // and arguments are restricted to literal-shaped expressions
-    // and closures (no risk of mis-parsing `foo bar` as a command
-    // call on a bare identifier). Multi-argument lists are supported
-    // (comma-separated literal arguments per Gradle / Jenkins DSL
-    // idioms). Chained `foo bar baz` and complex argument shapes
-    // land later. Closes a subset of murtaza64 #5.
+    // form (`println 'hello'`, `events 'a', 'b', 'c'`). A call whose
+    // first argument starts with a name, `foo bar`, is a `_name_command`
+    // where a statement starts. A longer chain, `foo bar baz qux`, still
+    // reads as separate statements.
     //
     // The receiver may also be a dotted path (`script.writeFile file: f`,
     // `response.setHeader 'k', v`). A first argument that starts with a
     // string or a number may be any expression (`log.warn '*' * 80`,
     // `myActor 10 as BigDecimal`); the zero-width `_command_literal_start`
     // only matches when it starts on the receiver's line. A dotted receiver
-    // takes no closure, since `list.each { … }` is a method_invocation. A
-    // closure on a bare receiver's line may likewise lead a longer expression
-    // (`thrownException { f() } instanceof IllegalStateException`). An
+    // takes no closure, since `list.each { … }` is a method_invocation. An
     // identifier, dotted or call-shaped first argument needs a comma after
-    // it (`bind Foo, Bar`), because `foo bar` alone is two statements or a
-    // declaration. That last form carries no precedence, so the parser
-    // keeps both readings until the comma (or its absence) decides.
-    command_chain: $ => choice(
+    // it here (`bind Foo, Bar`). That last form carries no precedence, so the
+    // parser keeps both readings until the comma (or its absence) decides.
+    // Scored as an expression_statement: `p++` and then `Map<S, O> r = x` aren't
+    // the one call `p(++Map < S, O > r = x)`.
+    command_chain: $ => prec.dynamic(-2, choice(
       prec(2, seq(
         field('receiver', $.identifier),
         choice(
@@ -727,12 +794,12 @@ module.exports = grammar({
         field('argument', alias($._command_keyword_argument, $.identifier)),
       ),
       // `if (c) a.b key` then `else`: a name alone after a dotted receiver,
-      // with the statement ending after it.
+      // with the statement ending after it. Or after a quoted one: `'error-code' key`.
       seq(
-        field('receiver', $.field_access),
+        field('receiver', choice($.field_access, $.string_literal)),
         $._command_name,
       ),
-    ),
+    )),
 
     // Also an argument: `f(a(x) or(b(y)))`.
     _call_chain: $ => prec.right(seq(
@@ -752,14 +819,13 @@ module.exports = grammar({
     // receiver's one cast argument. Elsewhere the line reads as two
     // statements, `render` and `result as JSON`; prec.dynamic keeps that
     // reading wherever both parse, so only the `else` decides.
-    _bare_cast_command: $ => prec.dynamic(-1, seq(
+    _bare_cast_command: $ => prec.dynamic(-6, seq(
       field('receiver', $.identifier),
       field('argument', alias($._bare_cast_argument, $.cast_expression)),
     )),
 
     // `if (c) o.f a - b` then `else` on the next line: an operator expression as
-    // the one argument, `o.f(a - b)` (Groovy 2.4, 3 and 4), which elsewhere reads
-    // as two statements. The scanner gives its first name as `_command_operand`
+    // the one argument, `o.f(a - b)` (Groovy 2.4, 3 and 4). The scanner gives its first name as `_command_operand`
     // only when an `else` starts the next line.
     _bare_operator_command: $ => seq(
       field('receiver', choice($.identifier, $.field_access)),
@@ -767,9 +833,14 @@ module.exports = grammar({
     ),
 
     _operand_binary: $ => binaryOperators($, $._expression, choice(
-      alias($._command_operand, $.identifier),
+      $._operand_name,
       alias($._operand_binary, $.binary_expression),
     )),
+
+    _operand_name: $ => choice(
+      alias($._command_operand, $.identifier),
+      seq($._command_operand_start, $.identifier),
+    ),
 
     _bare_cast_argument: $ => seq(
       field('value', $.identifier),
@@ -790,6 +861,7 @@ module.exports = grammar({
       $._expression,
       alias($._command_named_argument, $.named_argument),
       alias($._command_quoted_named_argument, $.named_argument),
+      alias($._command_parenthesized_named_argument, $.named_argument),
       $.spread_arguments,
     ))),
 
@@ -800,7 +872,10 @@ module.exports = grammar({
     // line, so `Type name = …` and a bare statement followed by a Spock
     // label on the next line are unaffected.
     _command_named_argument: $ => seq(
-      field('key', alias($._command_named_key, $.identifier)),
+      choice(
+        field('key', alias($._command_named_key, $.identifier)),
+        seq($._command_key_start, field('key', reserved('properties', $.identifier))),
+      ),
       ':',
       field('value', $._expression),
     ),
@@ -810,6 +885,14 @@ module.exports = grammar({
     // So does a number, `select 1: -1`, `select 1.5: 2, 3: 4`.
     _command_quoted_named_argument: $ => seq(
       field('key', choice($.string_literal, $.number_literal)),
+      ':',
+      field('value', $._expression),
+    ),
+
+    // A key in parentheses, after a comma only: `href 'page', (TITLE): 'Back'`. Groovy
+    // rejects it as the first argument.
+    _command_parenthesized_named_argument: $ => seq(
+      field('key', $.parenthesized_expression),
       ':',
       field('value', $._expression),
     ),
@@ -877,7 +960,6 @@ module.exports = grammar({
     _command_argument: $ => choice(
       $.boolean_literal,
       $.null_literal,
-      $.closure,
     ),
 
     // §5.3 — `label: stmt`. Required only at statement-start
@@ -902,15 +984,18 @@ module.exports = grammar({
     // are valid alternatives (e.g. the body slot of `if` / `while`).
     // One command call as the whole body, as for a closure (see closure):
     // `for (k in m) { println k }`.
-    block: $ => prec(1, seq(
+    // prec.dynamic: where a block may stand, `{ T f = a -> b }` is never a closure
+    // with the parameter `f`: the body of an `if`, a loop, a lambda or a method.
+    // Rules that take a block and compete with a call that takes a closure
+    // allow for the 50.
+    block: $ => prec(1, prec.dynamic(50, seq(
       '{',
       choice(
-        repeat(choice($._statement, ';', $._line_break)),
+        repeat(choice($._statement, ';', lineBreak($))),
         alias($._closure_command, $.command_chain),
-        alias($._closure_declaration, $.local_variable_declaration),
       ),
       '}',
-    )),
+    ))),
 
     // §4 — if / else. `prec.right` resolves the dangling-else
     // ambiguity in favour of the closest `if`. Body accepts either
@@ -921,6 +1006,10 @@ module.exports = grammar({
     // enclosing statement list (§5.10) and the `else` is severed. It
     // sits outside the else clause so the no-else form (`if (x) a();
     // b()`) does not require an `else` after eating the `;`.
+    // Groovy 3 to 5 also take a lone `;` as either body, `if (x);` and
+    // `if (x) a(); else;`, as every loop here does. Not read: each of the two
+    // gives the lexer three more states, however it is written, and gcc's code
+    // for it then takes 6% more instructions to parse a file.
     if_statement: $ => prec.right(seq(
       'if',
       '(',
@@ -931,7 +1020,7 @@ module.exports = grammar({
       )),
       ')',
       // `if (follower) follower value` then `else` on the next line: a bare
-      // receiver's one name argument, which elsewhere would be two statements.
+      // receiver's one name argument.
       field('consequence', choice(
         $.block,
         $._statement,
@@ -1024,7 +1113,7 @@ module.exports = grammar({
     // form); without it the `;` errors since `while` is required next.
     do_while_statement: $ => seq(
       'do',
-      field('body', choice($.block, $._statement)),
+      field('body', choice($.block, $._statement, ';')),
       optional(';'),
       'while',
       '(',
@@ -1092,7 +1181,7 @@ module.exports = grammar({
     resource_specification: $ => seq(
       '(',
       $.resource,
-      repeat(seq(choice(';', $._line_break), $.resource)),
+      repeat(seq(choice(';', lineBreak($)), $.resource)),
       optional(';'),
       ')',
     ),
@@ -1209,16 +1298,18 @@ module.exports = grammar({
         alias($._untyped_abstract_method, $.method_declaration),
         $.instance_initializer,
         ';',
-        $._line_break,
+        lineBreak($),
       )),
       '}',
     ),
 
-    _untyped_abstract_method: $ => seq(
+    // prec.dynamic: `@A String f()` is one method, not a field `String` and
+    // then `f()`.
+    _untyped_abstract_method: $ => prec.dynamic(-20, seq(
       field('name', $.identifier),
       field('parameters', $.formal_parameters),
       optional($.throws_clause),
-    ),
+    )),
 
     // §4 / §5.14 — generic type parameter list on a class /
     // interface / trait / method declaration. After the declared name
@@ -1320,7 +1411,7 @@ module.exports = grammar({
         $._class_member,
         alias($._annotation_type_element, $.method_declaration),
         ';',
-        $._line_break,
+        lineBreak($),
       )),
       '}',
     ),
@@ -1350,7 +1441,7 @@ module.exports = grammar({
     // a no-op member. `;` is anonymous, so it never appears in the AST.
     class_body: $ => seq(
       '{',
-      repeat(choice($._class_member, $.instance_initializer, ';', $._line_break)),
+      repeat(choice($._class_member, $.instance_initializer, ';', lineBreak($))),
       '}',
     ),
 
@@ -1381,13 +1472,14 @@ module.exports = grammar({
     // tell constructors apart from methods. `prec(3, …)` wins over
     // both field and method when the identifier is followed by `(`
     // and no return type precedes it.
-    constructor_declaration: $ => prec.right(3, seq(
+    // prec.dynamic: `@A def void f() { }` is one method, not a field `void` and this.
+    constructor_declaration: $ => prec.right(3, prec.dynamic(-1, seq(
       ...memberModifiers($),
       field('name', $.identifier),
       field('parameters', $.formal_parameters),
       optional($.throws_clause),
       field('body', $.block),
-    )),
+    ))),
 
     // §4 — `static { … }` class-body initializer block. Runs once
     // when the class is loaded. Distinct node kind so downstream
@@ -1487,7 +1579,7 @@ module.exports = grammar({
           ),
         ),
       ),
-      prec.dynamic(-3, seq(
+      prec.dynamic(-58, seq(
         ...memberModifiers($),
         optional(field('type_parameters', $.method_type_parameters)),
         field('return_type', $._type),
@@ -1566,12 +1658,14 @@ module.exports = grammar({
     // on framework-facing methods), optional type, optional varargs
     // marker (`Type... name`), and optional default value
     // (`name = expr`).
-    // `final` is the one modifier a parameter takes, as in Java.
+    // `final` is the one modifier a parameter takes, as in Java. Groovy 4 reads others
+    // too: `Server(private Log log)`. Only one, as `private final` here gives the lexer
+    // three more states, and gcc's code for it then takes 13% longer to parse a file.
     // `def` may stand before the type, or for it: `def Object x`, `def x`.
     formal_parameter: $ => seq(
       repeat($.annotation),
       // annotations may follow `final`: `final @DelegatesTo(X) Closure c`
-      optional(seq('final', repeat($.annotation))),
+      optional(seq(choice('final', 'private', 'protected', 'public', 'static'), repeat($.annotation))),
       optional('def'),
       optional(field('type', choice($._type, $.varargs_type))),
       field('name', $.identifier),
@@ -1599,13 +1693,13 @@ module.exports = grammar({
 
     enum_body: $ => seq(
       '{',
-      optional($._line_break),
+      optional(lineBreak($)),
       optional(seq(
         $._enum_item,
-        repeat(seq(',', optional($._line_break), $._enum_item)),
+        repeat(seq(',', optional(lineBreak($)), $._enum_item)),
         optional(','),
       )),
-      repeat(choice($._class_member, ';', $._line_break)),
+      repeat(choice($._class_member, ';', lineBreak($))),
       '}',
     ),
 
@@ -1623,7 +1717,7 @@ module.exports = grammar({
     // `THREE() { … },`: arguments and a body, which a following `,` tells
     // apart from a constructor. prec.dynamic: where both fit, the
     // constructor wins as before.
-    _enum_constant_with_body: $ => prec.dynamic(-1, seq(
+    _enum_constant_with_body: $ => prec.dynamic(-2, seq(
       repeat($.annotation),
       field('name', $.identifier),
       field('arguments', $.argument_list),
@@ -1642,7 +1736,7 @@ module.exports = grammar({
     // variable named `record`.
     // prec.dynamic: with modifiers, `private static record R(…) { … }` can
     // also read as a method returning `record`; the record wins.
-    record_declaration: $ => prec.right(prec.dynamic(1, seq(
+    record_declaration: $ => prec.right(prec.dynamic(52, seq(
       repeat($.annotation),
       repeat(choice('public', 'protected', 'private', 'static')),
       alias($._record_keyword, 'record'),
@@ -1663,7 +1757,7 @@ module.exports = grammar({
         alias($._compact_constructor, $.constructor_declaration),
         $.instance_initializer,
         ';',
-        $._line_break,
+        lineBreak($),
       )),
       '}',
     ),
@@ -1739,8 +1833,48 @@ module.exports = grammar({
     local_variable_declaration: $ => prec.right(choice(
       seq(
         optional('final'),
-        // `def final x = 1` puts the modifier after `def`.
-        choice('def', seq('def', 'final'), alias($._var_keyword, 'var'), seq('def', field('type', $._type))),
+        // `var` may precede a type as `def` does: `var Map<K, V> m`.
+        choice(
+          'def',
+          alias($._var_keyword, 'var'),
+          seq(choice('def', alias($._var_keyword, 'var')), field('type', $._type)),
+        ),
+        $.variable_declarator,
+        repeat(seq(',', $.variable_declarator)),
+      ),
+      // Modifiers after `def`, as on a field: `def private x = 1`, `def static x`,
+      // `def final A.B x = f()`. prec.dynamic: `def final String s = 'x'` is one
+      // declaration, not `def final String` and then `s = 'x'`.
+      prec.dynamic(1, seq(
+        optional('final'),
+        'def',
+        repeat1($._modifier),
+        field('type', $._type),
+        $.variable_declarator,
+        repeat(seq(',', $.variable_declarator)),
+      )),
+      seq(
+        optional('final'),
+        'def',
+        repeat1($._modifier),
+        $.variable_declarator,
+        repeat(seq(',', $.variable_declarator)),
+      ),
+      // Modifiers before `def`: `private static def x = 1`, `static def String x`.
+      prec.dynamic(1, seq(
+        optional('final'),
+        choice('public', 'protected', 'private', 'static'),
+        repeat($._modifier),
+        'def',
+        field('type', $._type),
+        $.variable_declarator,
+        repeat(seq(',', $.variable_declarator)),
+      )),
+      seq(
+        optional('final'),
+        choice('public', 'protected', 'private', 'static'),
+        repeat($._modifier),
+        'def',
         $.variable_declarator,
         repeat(seq(',', $.variable_declarator)),
       ),
@@ -1781,6 +1915,15 @@ module.exports = grammar({
         $._initialized_declarator,
         repeat(seq(',', $._initialized_declarator)),
       )),
+      // After a modifier and a type no declarator needs a value either:
+      // `private String a`, `static int a, b = 1`.
+      prec.dynamic(1, seq(
+        choice('public', 'protected', 'private', 'static'),
+        repeat($._modifier),
+        field('type', $._type),
+        alias($._bare_declarator, $.variable_declarator),
+        repeat(seq(',', $.variable_declarator)),
+      )),
       // The same with no type, a dynamically typed local in Groovy 2.4, 3 and
       // 4: `private static final X = 1`, `static final Y = 2`, `private z = 3`.
       // The token after the first name decides: `=` here, a name for the
@@ -1796,7 +1939,7 @@ module.exports = grammar({
       // loses to any other reading: `a.b` and then `bar = 1` on the next
       // line are two statements, though the parser split at the `.` before
       // it saw the line break.
-      prec.dynamic(-3, seq(
+      prec.dynamic(-8, seq(
         optional('final'),
         field('type', $._type),
         $._line_break,
@@ -1891,10 +2034,17 @@ module.exports = grammar({
       field('argument', alias($._command_lambda, $.lambda_expression)),
     ),
 
-    _command_lambda: $ => prec.right(PREC.ASSIGN, seq(
-      field('parameters', alias($._command_lambda_parameters, $.formal_parameters)),
-      '->',
-      field('body', choice($.block, $._value)),
+    _command_lambda: $ => prec.right(PREC.ASSIGN, choice(
+      prec.dynamic(-49, seq(
+        field('parameters', alias($._command_lambda_parameters, $.formal_parameters)),
+        '->',
+        field('body', $.block),
+      )),
+      seq(
+        field('parameters', alias($._command_lambda_parameters, $.formal_parameters)),
+        '->',
+        field('body', $._value),
+      ),
     )),
 
     _command_lambda_parameters: $ => seq(
@@ -2065,13 +2215,19 @@ module.exports = grammar({
       choice('in', ':'),
       field('value', $._expression),
       ')',
-      field('body', choice($.block, $._statement)),
+      field('body', choice($.block, $._statement, ';')),
     ),
 
-    expression_statement: $ => choice(
+    // prec.dynamic: `void f() { }` is one method, not `void` and then a call, and
+    // `foo bar(1), 2` one call, not `foo` and then another: statements need no
+    // separator in this grammar. Where both readings reach the end, the one with fewer
+    // expression statements wins; without a score the shape of the tree
+    // decided, which a comment before it changed. -2 outweighs the 1 of a
+    // declaration: `byte[] f(x) { }` is a method, not `byte[] f` and `(x) { }`.
+    expression_statement: $ => prec.dynamic(-2, choice(
       $._expression,
       alias($._static_assignment, $.assignment_expression),
-    ),
+    )),
 
     // §3.2 PRIMARY — minimal alternative set for now. Every primary
     // expression form from §3.2 / §5 will land in this choice over
@@ -2181,7 +2337,7 @@ module.exports = grammar({
       field('value', $._case_value),
       repeat(seq(',', field('value', $._case_value))),
       choice(':', alias($._expression_colon, ':')),
-      repeat(choice($._statement, ';', $._line_break)),
+      repeat(choice($._statement, ';', lineBreak($))),
     ),
 
     // The arrow body may be terminated by `;` (`case 1 -> foo();`),
@@ -2213,7 +2369,7 @@ module.exports = grammar({
     switch_default: $ => seq(
       'default',
       choice(
-        seq(':', repeat(choice($._statement, ';', $._line_break))),
+        seq(':', repeat(choice($._statement, ';', lineBreak($)))),
         seq('->', field('body', choice($.block, $._statement)), optional(';')),
       ),
     ),
@@ -2450,7 +2606,7 @@ module.exports = grammar({
       // A `(` value on the next line is a cast only on a path that loses
       // to any other reading: `v = (b)` and then `(a + b).c()` are two
       // statements.
-      prec.dynamic(-3, seq(
+      prec.dynamic(-8, seq(
         '(',
         repeat($.annotation),
         field('type', $._type),
@@ -2825,6 +2981,7 @@ module.exports = grammar({
     // controller action that ends in `[model: value]` on its own line returns
     // a map; it isn't a subscript of the statement before it.
     // Several indexes select several elements: `list[1, 2]`, `map['a', 'b']`.
+    // The last may have a comma after it, as in a list: `new Server()[port: 1,]`.
     // An index may be spread: `(1..5)[*1..3]`.
     // An empty map is an index too: `render [:] as JSON` is `render[:]`.
     // So are named entries, which make one map: `A[x: 1, y: 2]`, `A[*: m]`.
@@ -2835,6 +2992,7 @@ module.exports = grammar({
         seq(
           field('index', $._subscript_index),
           repeat(seq(',', field('index', $._subscript_index))),
+          optional(','),
         ),
         ':',
       ),
@@ -3023,9 +3181,15 @@ module.exports = grammar({
     // The parameters may start on the line after the `{`.
     // A body that is one command call with one name argument, `}` right after
     // it on its line, is read as that call, as Groovy reads it and as for a
-    // lambda's body: `{ x -> println x }`, `{ println it }`. Elsewhere
-    // `foo bar` stays two statements (see command_chain).
+    // lambda's body: `{ x -> println x }`, `{ println it }`.
     closure: $ => seq('{', ...closureBody($)),
+
+    // A method named `as` called first in a closure, `{ as(it, 1) }`, where a
+    // parameter may also be named `as` and so the word lexes as the keyword.
+    _closure_as_call: $ => seq(
+      field('function', alias('as', $.identifier)),
+      field('arguments', $.argument_list),
+    ),
 
     _closure_command: $ => seq(
       field('receiver', choice(
@@ -3034,47 +3198,67 @@ module.exports = grammar({
         $.safe_navigation_expression,
         $.spread_dot_expression,
       )),
-      field('argument', alias($._closure_command_argument, $.identifier)),
+      choice(
+        field('argument', alias($._closure_command_argument, $.identifier)),
+        seq($._closure_argument_start, field('argument', reserved('properties', $.identifier))),
+      ),
     ),
 
-    // The whole body a declaration with no value, when the type's last part
-    // starts with a capital letter: `{ Foo bar }`, `{ x -> java.util.List l }`,
-    // as Groovy reads it. `{ foo bar }` and `{ Foo.bar baz }` are command calls.
+    // A statement that declares a name with no value, when the type's last part
+    // starts with a capital letter or is a primitive: `Foo bar`, `java.util.List l`,
+    // `int i`, as Groovy reads it. `foo bar` and `Foo.bar baz` are command calls.
+    // More names may follow, with or without a value: `int i, j`, `Foo a, b = 1`.
     _closure_declaration: $ => seq(
       $._closure_declaration_start,
       field('type', choice(alias($.identifier, $.type_identifier), $.qualified_type)),
       alias($._bare_declarator, $.variable_declarator),
+      // Not `$.variable_declarator`: that gives the lexer three more states, and
+      // gcc's code for it then takes 6% more instructions to parse a file.
+      repeat(seq(',', choice(
+        alias($._bare_declarator, $.variable_declarator),
+        alias($._initialized_declarator, $.variable_declarator),
+      ))),
     ),
 
     // prec.dynamic: each parameter before a `,` outweighs a declaration and a
     // lambda, `{ Map<K, V> m, int n -> }` not `Map<K, V> m, int` and `n -> `,
     // as Groovy 2.4, 3 and 4 read it. 2, not 1: a default value costs its
     // parameter 1, and the declaration's reading has defaults only before a `,`.
-    closure_parameters: $ => seq(
-      optional(seq(
-        repeat(prec.dynamic(2, seq($.closure_parameter, ','))),
-        choice(
-          $.closure_parameter,
-          alias($._closure_parameter_name_default, $.closure_parameter),
-        ),
-      )),
-      '->',
-    ),
+    // prec.dynamic: 60 outweighs a block's 50, so `delete tree(d) { f -> … }` in a
+    // closure stays a call and isn't a method with a lambda in its body. Not for a name
+    // as the default, which in a block is a lambda: `if (c) { T f = a -> b }`.
+    closure_parameters: $ => {
+      // outweighs a default's -72: `{ Map m = [:], Closure c ->`
+      const before = repeat(prec.dynamic(77, seq($.closure_parameter, ',')));
+      return choice(
+        prec.dynamic(60, seq(optional(seq(before, $.closure_parameter)), '->')),
+        seq(before, alias($._closure_parameter_name_default, $.closure_parameter), '->'),
+      );
+    },
 
     // The last parameter with a name as its default, `{ a, List<String> e = g -> e }`:
     // the `->` after the name is the closure's, not a lambda's `g -> e`, as Groovy
     // reads it in any position. The prec on the name outranks the lambda's, and only
     // with `->` next, so `{ String e = g, f = h }` stays a declaration.
-    _closure_parameter_name_default: $ => seq(
-      optional('final'),
-      optional(choice('def', field('type', choice($._type, $.varargs_type)))),
-      field('name', $.identifier),
-      '=',
-      field('default', choice(
-        prec(PREC.ASSIGN + 1, $.identifier),
-        alias($._closure_default_binary, $.binary_expression),
-      )),
-    ),
+    // prec.dynamic: a lambda's body `{ T f = a -> b }` is a block with a declaration.
+    _closure_parameter_name_default: $ => {
+      const tail = [
+        field('name', $.identifier),
+        '=',
+        field('default', choice(
+          prec(PREC.ASSIGN + 1, $.identifier),
+          alias($._closure_default_binary, $.binary_expression),
+        )),
+      ];
+      return choice(
+        seq(optional('final'), optional('def'), ...tail),
+        prec.dynamic(-2, seq(
+          optional('final'),
+          field('type', choice($._type, $.varargs_type)),
+          ...tail,
+        )),
+      );
+    },
 
     // prec: in `{ x -> x }` the `x` is the closure's parameter, not the
     // parameter of a lambda in the closure body.
@@ -3104,7 +3288,9 @@ module.exports = grammar({
         field('type', choice($._type, $.varargs_type)),
         field('name', alias('in', $.identifier)),
       )),
-      prec.dynamic(-1, seq(
+      // It loses to a lambda as the assigned value: `if (c) { x = (T v) -> v }` holds an
+      // assignment, not a closure with the default `(T v)`.
+      prec.dynamic(-72, seq(
         optional('final'),
         optional(choice('def', field('type', choice($._type, $.varargs_type)))),
         field('name', choice($.identifier, alias('as', $.identifier))),
@@ -3120,7 +3306,7 @@ module.exports = grammar({
     // where a declaration may start, the scanner takes that `(` for a lambda's
     // (`_command_lambda_open`, as in `File f = d () -> 1`), but Groovy 2.4, 3 and 4
     // read the closure's parameter. prec.dynamic: it outweighs that reading.
-    _closure_default_call: $ => prec.dynamic(3, seq(
+    _closure_default_call: $ => prec.dynamic(90, seq(
       field('function', choice($.identifier, $.field_access)),
       field('arguments', alias($._closure_default_arguments, $.argument_list)),
     )),
@@ -3137,15 +3323,23 @@ module.exports = grammar({
     // `(a, b) -> { a + b }`, `(String s) -> s.trim()`. The body is a
     // block or an expression. prec.dynamic: `{ x -> x }` stays a closure
     // with a parameter, not a closure holding a lambda.
-    lambda_expression: $ => prec.right(PREC.ASSIGN, prec.dynamic(-1, seq(
-      field('parameters', choice(
-        alias($.identifier, $.formal_parameter),
-        alias($._lambda_parameters, $.formal_parameters),
-      )),
-      '->',
-      // The body may be a command call: `v -> println v` (Groovy 3+).
-      field('body', choice($.block, $._value)),
-    ))),
+    // -6 outweighs what the closure's own body scores as statements: `{`, `x ->` and
+    // `println x` on lines of their own (see expression_statement).
+    // -54 leaves a block as the body, which scores 50 itself, above a closure there.
+    lambda_expression: $ => {
+      const head = [
+        field('parameters', choice(
+          alias($.identifier, $.formal_parameter),
+          alias($._lambda_parameters, $.formal_parameters),
+        )),
+        '->',
+      ];
+      return prec.right(PREC.ASSIGN, choice(
+        prec.dynamic(-54, seq(...head, field('body', $.block))),
+        // The body may be a command call: `v -> println v` (Groovy 3+).
+        prec.dynamic(-6, seq(...head, field('body', $._value))),
+      ));
+    },
 
     // A lambda's `(` starts an expression, so it is the in-grammar `(`,
     // never `_call_open`.
@@ -3489,7 +3683,7 @@ module.exports = grammar({
           // `${-> x; return y}`
           $.return_statement,
           ';',
-          $._line_break,
+          lineBreak($),
         )),
         '}',
       ),

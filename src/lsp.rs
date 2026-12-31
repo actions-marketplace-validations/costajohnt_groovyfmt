@@ -2,24 +2,34 @@
 //! It formats, range-formats, publishes parse errors and lint violations, and offers the
 //! `--lint --fix` fixes as code actions, each exactly as the CLI would for the same text and
 //! file path (`--stdin --stdin-filepath`, `--lines`, `--lint`, `--syntax`, `--lint --fix`).
+//! It also finds the definition, the uses and the help of a Jenkins shared library step (`nav`).
 //!
 //! JSON-RPC 2.0 with `Content-Length` framing, one message at a time; logs go to stderr. The
 //! document text comes only from the client; the file path in its `file:` URI is used only to
-//! find the config and to pick the Jenkins, Gradle and Spock rules. Nothing is written to
+//! find the config, to pick the Jenkins, Gradle and Spock rules, and to find the other files of
+//! its project, which are read for the rules and definitions that need them. Nothing is written to
 //! disk and nothing is run. The config is looked up afresh for every request and every
 //! diagnostics run, so an edited `.groovyfmt.toml` applies from the next one.
 
 use crate::baseline::Baseline;
-use crate::config::{Config, Resolver};
+use crate::config::{Config, Kept, Resolver};
+use crate::equiv::non_whitespace;
 use crate::fix::{self, Fix};
 use crate::format::{Outcome, format};
 use crate::json::{self, Value};
 use crate::report::string as js;
-use crate::{MAX_FILE_BYTES, lint, syntax};
-use std::collections::HashMap;
+use crate::walk::par_map;
+use crate::{MAX_FILE_BYTES, lint, nav, syntax};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, sync_channel};
 
 /// A message body larger than this is skipped unread. A 10 MB document escaped as JSON fits.
 const MAX_MESSAGE: usize = 64 << 20;
@@ -29,14 +39,25 @@ const MAX_HEADERS: usize = 32;
 /// Quick fixes offered per code action request; each one re-lints the file.
 const MAX_QUICK_FIXES: usize = 10;
 
+/// Files parsed for one `textDocument/references` request, which nothing can interrupt.
+const MAX_FILES_PARSED: usize = 2_000;
+
+/// Bytes of a step's help shown in a hover.
+const MAX_HELP: usize = 16 * 1024;
+
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
 const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const SERVER_NOT_INITIALIZED: i32 = -32002;
+const CONTENT_MODIFIED: i32 = -32801;
+const REQUEST_FAILED: i32 = -32803;
 
 const FIX_ALL: &str = "source.fixAll.groovyfmt";
+/// Only a quick fix, and no part of "fix all", which editors run on save: a variable that was just
+/// declared has no use yet.
+const NOT_ON_SAVE: &str = "UnusedVariable";
 
 #[derive(Debug, PartialEq)]
 enum Frame {
@@ -99,17 +120,7 @@ fn read_frame(r: &mut impl BufRead) -> Result<Option<Frame>, String> {
 }
 
 fn log(msg: &str) {
-    let msg: String = msg
-        .chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_debug().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect();
-    eprintln!("groovyfmt --lsp: {msg}");
+    eprintln!("groovyfmt --lsp: {}", crate::printable(msg));
 }
 
 fn send(body: &str) {
@@ -165,6 +176,25 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
             s.len() >= 3 && s.as_bytes()[2] == b':' && s.as_bytes()[1].is_ascii_alphabetic();
         Some(PathBuf::from(if drive { &s[1..] } else { &s[..] }))
     }
+}
+
+/// The `file:` URI of an absolute path, which `uri_path` reads back.
+fn path_uri(path: &Path) -> String {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    #[cfg(not(unix))]
+    let path = format!("/{}", path.to_string_lossy().replace('\\', "/"));
+    #[cfg(not(unix))]
+    let bytes = path.as_bytes();
+    let mut out = String::from("file://");
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Positions in one text, between byte offsets, groovyfmt's (line, column) (1-based, lines
@@ -315,8 +345,9 @@ fn edits(lines: &Lines, new: &str) -> String {
     )
 }
 
-fn non_ws(s: &str) -> impl Iterator<Item = char> + '_ {
-    s.chars().filter(|c| !c.is_whitespace())
+/// A WorkspaceEdit turning the document at `uri` (a JSON string) into `new`.
+fn workspace_edit(uri: &str, lines: &Lines, new: &str) -> String {
+    format!("{{\"changes\":{{{uri}:{}}}}}", edits(lines, new))
 }
 
 struct Doc {
@@ -324,17 +355,70 @@ struct Doc {
     text: String,
     /// As the client sent it, a JSON integer.
     version: Option<String>,
+    /// What linting it found, and with which config.
+    found: RefCell<Option<(Arc<Config>, Rc<Found>)>>,
 }
 
-/// The config's baseline, read afresh like the config, and the document's path in it.
-fn baseline_of(doc: &Doc, cfg: &Config) -> Result<Option<(Baseline, String)>, String> {
-    let Some(f) = crate::baseline::file_for(cfg, None)? else {
-        return Ok(None);
-    };
-    let Some(rel) = crate::baseline::name_in(&doc.path, &f) else {
-        return Ok(None);
-    };
-    Ok(Some((Baseline::load(&f)?, rel)))
+type Found = Result<Vec<lint::Violation>, &'static str>;
+
+/// A shared library step that a request is about.
+struct Step<'a> {
+    doc: &'a Doc,
+    target: nav::Target,
+    /// The files that define it.
+    files: Vec<PathBuf>,
+}
+
+/// The text of the file at `path`; none if it can't be read.
+fn read_text(path: &Path) -> String {
+    let text = crate::fileio::read(path).ok().and_then(Result::ok);
+    text.unwrap_or_default()
+}
+
+/// The text of a step's help file, up to `MAX_HELP` bytes; `None` if there is none in the
+/// project of the calling file `from`. `fileio::read` takes only Groovy files.
+fn help(from: &Path, path: &Path) -> Option<String> {
+    let regular = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.is_file());
+    // before the open, which waits for a writer if this is a named pipe, and again on the
+    // file that was opened
+    if !regular(std::fs::metadata(path)) || !lint::in_project(from, path) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !regular(file.metadata()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_HELP as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let cut = bytes.len() > MAX_HELP;
+    if cut {
+        // not inside a character
+        let mut end = MAX_HELP;
+        while end > 0 && bytes[end] & 0xC0 == 0x80 {
+            end -= 1;
+        }
+        bytes.truncate(end);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim();
+    (!text.is_empty()).then(|| format!("{text}{}", if cut { "..." } else { "" }))
+}
+
+/// The `spans` of `text` as JSON Locations.
+fn locations(uri: &str, text: &str, spans: &[Range<usize>], utf8: bool) -> Vec<String> {
+    let lines = Lines::new(text, utf8);
+    spans
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"uri\":{},\"range\":{}}}",
+                js(uri),
+                lines.range(s.start, s.end)
+            )
+        })
+        .collect()
 }
 
 /// What applies to a document.
@@ -357,19 +441,53 @@ struct Server {
     /// The projects' other files, as on the command line; read again after a save or a
     /// change the client watched
     projects: lint::Projects,
+    /// Each baseline file, with its `Stamp` when read: parsed again only when it changed
+    baselines: RefCell<HashMap<PathBuf, (lint::Stamp, Arc<Baseline>)>>,
+    /// The configs read, each again only when it changed
+    configs: RefCell<Kept>,
+    /// What the client was told of configurations for npm-groovy-lint, each once
+    told: RefCell<HashSet<String>>,
+    /// The client asks for a code action's edit when the user picks it (`codeAction/resolve`)
+    resolves: bool,
 }
 
 type Reply = Result<String, (i32, String)>;
+/// A document's text after a fix, or why there is none.
+type Fixed = Result<String, &'static str>;
+
+/// The DiagnosticSeverity of `v`, a violation of a rule `cfg` enables.
+fn severity(cfg: &Config, v: &lint::Violation) -> u8 {
+    cfg.severity(v.rule)
+        .unwrap_or(lint::Severity::Warning)
+        .lsp()
+}
 
 impl Server {
+    fn new(fixed: Option<Config>, indent: Option<usize>) -> Server {
+        Server {
+            projects: lint::Projects::new(fixed.clone()),
+            fixed,
+            indent,
+            initialized: false,
+            shutdown: false,
+            utf8: false,
+            docs: HashMap::new(),
+            baselines: RefCell::default(),
+            configs: RefCell::default(),
+            told: RefCell::default(),
+            resolves: false,
+        }
+    }
+
     fn setup(&self, doc: &Doc) -> Setup {
         if doc.text.len() as u64 > MAX_FILE_BYTES {
             return Setup::Off;
         }
-        // ponytail: a fresh resolver per call re-reads the configs above the file each time
-        // (a few stats and small reads), so an edited config applies without file watching
+        // a fresh resolver looks for the configs above the file each time (a few stats), and
+        // `Kept` for changes to them, so an edited or a new one applies without file watching
         let mut res = Resolver::new(self.fixed.clone(), self.indent);
-        match res.excluded(&doc.path).and_then(|ex| {
+        res.kept = Some(self.configs.take());
+        let setup = match res.excluded(&doc.path).and_then(|ex| {
             if ex {
                 Ok(None)
             } else {
@@ -379,13 +497,58 @@ impl Server {
             Ok(None) => Setup::Off,
             Ok(Some(c)) => Setup::Cfg(c),
             Err(e) => Setup::Broken(e),
+        };
+        self.configs.replace(res.kept.take().unwrap_or_default());
+        setup
+    }
+
+    /// The config's baseline as it is on disk now, and the document's path in it.
+    fn baseline_of(
+        &self,
+        doc: &Doc,
+        cfg: &Config,
+    ) -> Result<Option<(Arc<Baseline>, String)>, String> {
+        let Some(f) = crate::baseline::file_for(cfg, None)? else {
+            return Ok(None);
+        };
+        let Some(rel) = crate::baseline::name_in(&doc.path, &f) else {
+            return Ok(None);
+        };
+        // before the read, so a change after it is seen the next time
+        let now = lint::stamp(&f);
+        let mut known = self.baselines.borrow_mut();
+        if let Some((then, b)) = known.get(&f)
+            && now.as_ref() == Some(then)
+        {
+            return Ok(Some((b.clone(), rel)));
         }
+        let b = Arc::new(Baseline::load(&f)?);
+        if let Some(now) = now {
+            known.insert(f, (now, b.clone()));
+        }
+        Ok(Some((b, rel)))
+    }
+
+    /// What `doc` reports under `cfg`. A client asks for the actions after each change, and
+    /// with a config whose patterns take seconds that must not cost another lint.
+    fn found(&self, doc: &Doc, cfg: &Arc<Config>) -> Rc<Found> {
+        if let Some((with, found)) = &*doc.found.borrow()
+            && with == cfg
+        {
+            return found.clone();
+        }
+        let found = lint::run(&doc.path, &doc.path, &doc.text, cfg, &self.projects);
+        let found = Rc::new(found);
+        *doc.found.borrow_mut() = Some((cfg.clone(), found.clone()));
+        found
     }
 
     fn publish(&self, uri: &str) {
         let Some(doc) = self.docs.get(uri) else {
             return;
         };
+        // the files around it may have changed
+        doc.found.take();
         let lines = Lines::new(&doc.text, self.utf8);
         let diag = |start, end, severity, code: &str, message: &str| {
             format!(
@@ -395,18 +558,19 @@ impl Server {
                 js(message)
             )
         };
-        let ds: Vec<String> = match self.setup(doc) {
+        let setup = self.setup(doc);
+        if let Setup::Cfg(cfg) = &setup {
+            self.tell(cfg);
+        }
+        let ds: Vec<String> = match setup {
             Setup::Off => Vec::new(),
             Setup::Broken(e) => vec![diag(0, 0, 1, "config", &e)],
-            Setup::Cfg(cfg) => match (
-                lint::run(&doc.path, &doc.path, &doc.text, &cfg, &self.projects),
-                baseline_of(doc, &cfg),
-            ) {
+            Setup::Cfg(cfg) => match (&*self.found(doc, &cfg), self.baseline_of(doc, &cfg)) {
                 (_, Err(e)) => vec![diag(0, 0, 1, "baseline", &e)],
                 (Ok(vs), Ok(base)) => {
                     // what the config's baseline holds is not reported, as on the command line
                     let vs = match &base {
-                        Some((b, rel)) => b.filter(rel, &doc.text, vs).0,
+                        Some((b, rel)) => &b.filter(rel, &doc.text, vs.clone()).0,
                         None => vs,
                     };
                     vs.iter()
@@ -415,24 +579,49 @@ impl Server {
                                 lines.offset(v.line, v.col),
                                 lines.offset(v.end_line, v.end_col),
                             );
-                            diag(s, e, 2, v.rule, &v.message)
+                            diag(s, e, severity(&cfg, v), v.rule, &v.message)
                         })
                         .collect()
                 }
-                (Err(_), _) => syntax::check(&doc.text)
-                    .0
-                    .iter()
-                    .map(|e| {
-                        let (s, end) = (
-                            lines.offset(e.line, e.col),
-                            lines.offset(e.end_line, e.end_col),
-                        );
-                        diag(s, end, 1, crate::report::PARSE_RULE, &e.message)
-                    })
-                    .collect(),
+                (Err(why), _) => {
+                    let errors = syntax::check(&doc.path, &doc.text).0;
+                    if errors.is_empty() {
+                        // it parses: nested too deep, say
+                        vec![diag(0, 0, 2, "lint", why)]
+                    } else {
+                        errors
+                            .iter()
+                            .map(|e| {
+                                let (s, end) = (
+                                    lines.offset(e.line, e.col),
+                                    lines.offset(e.end_line, e.end_col),
+                                );
+                                diag(s, end, 1, crate::report::PARSE_RULE, &e.message)
+                            })
+                            .collect()
+                    }
+                }
             },
         };
         self.notify_diagnostics(uri, doc.version.as_deref(), &ds.join(","));
+    }
+
+    /// What a run on the command line says of `cfg` on stderr: a message to show when the
+    /// configuration isn't read at all, else one for the log.
+    fn tell(&self, cfg: &Config) {
+        let Some(n) = &cfg.notice else {
+            return;
+        };
+        if self.told.borrow_mut().insert(n.clone()) {
+            let (method, kind) = match cfg.file {
+                None => ("showMessage", 2),
+                Some(_) => ("logMessage", 3),
+            };
+            send(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"window/{method}\",\"params\":{{\"type\":{kind},\"message\":{}}}}}",
+                js(&format!("groovyfmt: {n}"))
+            ));
+        }
     }
 
     fn notify_diagnostics(&self, uri: &str, version: Option<&str>, diagnostics: &str) {
@@ -471,14 +660,16 @@ impl Server {
             // a selection ending at the start of a line doesn't take that line
             let at_line_start = e > s && lines.rows().binary_search(&e).is_ok();
             let last = (lines.line_of(e) - usize::from(at_line_start)).max(first);
-            crate::format::format_lines(&doc.text, &cfg.style, &[(first, last)])
+            crate::format::format_lines(&doc.text, &cfg.style.of(&doc.path), &[(first, last)])
         } else {
-            format(&doc.text, &cfg.style)
+            format(&doc.text, &cfg.style.of(&doc.path))
         };
         Ok(match out {
             // format checked the tokens; this re-checks the one promise an edit must keep:
             // only whitespace changes (normalize_spacing may add some between tokens)
-            Outcome::Formatted(new) if non_ws(&doc.text).eq(non_ws(&new)) => edits(&lines, &new),
+            Outcome::Formatted(new) if non_whitespace(&doc.text).eq(non_whitespace(&new)) => {
+                edits(&lines, &new)
+            }
             _ => "[]".into(),
         })
     }
@@ -500,29 +691,36 @@ impl Server {
                     .iter()
                     .any(|o| kind == *o || kind.strip_prefix(o).is_some_and(|r| r.starts_with('.')))
         };
-        let (Ok(vs), Ok(base)) = (
-            lint::run(&doc.path, &doc.path, &doc.text, &cfg, &self.projects),
-            baseline_of(doc, &cfg),
-        ) else {
+        let (Ok(vs), Ok(base)) = (&*self.found(doc, &cfg), self.baseline_of(doc, &cfg)) else {
             return Ok("[]".into());
         };
-        let compile = cfg.gradle_compile_replacement.as_deref();
         // nothing the baseline holds is fixed, as on the command line
-        let held = |v: &lint::Violation, text: &str| {
+        let held = |v: &lint::Violation| {
             base.as_ref()
-                .is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
+                .is_some_and(|(b, rel)| b.covers_line(rel, v.rule, &doc.text, v.line))
         };
+        let fixable: Vec<_> = vs.iter().filter(|v| v.fix.is_some() && !held(v)).collect();
         let lines = Lines::new(&doc.text, self.utf8);
         let uri = js(params.get("textDocument").get("uri").str().unwrap_or(""));
-        let action = |title: &str, kind: &str, new: &str, extra: &str| {
-            format!(
-                "{{\"title\":{},\"kind\":{}{extra},\"edit\":{{\"changes\":{{{uri}:{}}}}}}}",
-                js(title),
-                js(kind),
-                edits(&lines, new)
-            )
-        };
+        let version = doc.version.as_deref().unwrap_or("null");
+        // the edit, or for a client that asks for it later, what `resolve` finds it by; a fix
+        // that turns out to be refused is then offered, and picking it says why
+        let action =
+            |title: &str, kind: &str, extra: &str, which: &str, fix: &dyn Fn() -> Fixed| {
+                let edit = if self.resolves {
+                    format!("\"data\":{{\"uri\":{uri},\"version\":{version}{which}}}")
+                } else {
+                    format!("\"edit\":{}", workspace_edit(&uri, &lines, &fix().ok()?))
+                };
+                Some(format!(
+                    "{{\"title\":{},\"kind\":{}{extra},{edit}}}",
+                    js(title),
+                    js(kind)
+                ))
+            };
         let mut out = Vec::new();
+        // the fixes of one answer share the work that patterns may take
+        let _fixing = lint::fixing();
         if want("quickfix") {
             let r = params.get("range");
             let (Some(rs), Some(re)) = (
@@ -531,9 +729,8 @@ impl Server {
             ) else {
                 return Err((INVALID_PARAMS, "bad range".into()));
             };
-            for v in vs
+            for v in fixable
                 .iter()
-                .filter(|v| v.fix.is_some() && !held(v, &doc.text))
                 .filter(|v| {
                     let (s, e) = (
                         lines.offset(v.line, v.col),
@@ -543,53 +740,321 @@ impl Server {
                 })
                 .take(MAX_QUICK_FIXES)
             {
-                // ponytail: "this violation" is matched by rule, place and message, so if
-                // fixing it exposes an identical one where it was (a third copy of an
-                // import), that one goes too; fix's checks still apply to the result
-                let this = |w: &lint::Violation, _: &str| {
-                    (w.rule, w.line, w.col, &w.message) == (v.rule, v.line, v.col, &v.message)
-                };
-                if let Fix::Fixed(new, _) = fix::fix(
-                    &doc.path,
-                    &doc.text,
-                    compile,
-                    &self.projects.gradle_context(),
-                    this,
-                ) {
-                    let (s, e) = (
-                        lines.offset(v.line, v.col),
-                        lines.offset(v.end_line, v.end_col),
-                    );
-                    let diag = format!(
-                        ",\"diagnostics\":[{{\"range\":{},\"severity\":2,\"code\":{},\"source\":\"groovyfmt\",\"message\":{}}}],\"isPreferred\":true",
-                        lines.range(s, e),
-                        js(v.rule),
-                        js(&v.message)
-                    );
-                    out.push(action(
-                        &format!("Fix {}: {}", v.rule, v.message),
-                        "quickfix",
-                        &new,
-                        &diag,
-                    ));
-                }
+                let (s, e) = (
+                    lines.offset(v.line, v.col),
+                    lines.offset(v.end_line, v.end_col),
+                );
+                let diag = format!(
+                    ",\"diagnostics\":[{{\"range\":{},\"severity\":{},\"code\":{},\"source\":\"groovyfmt\",\"message\":{}}}],\"isPreferred\":true",
+                    lines.range(s, e),
+                    severity(&cfg, v),
+                    js(v.rule),
+                    js(&v.message)
+                );
+                let which = format!(
+                    ",\"rule\":{},\"line\":{},\"col\":{},\"message\":{}",
+                    js(v.rule),
+                    v.line,
+                    v.col,
+                    js(&v.message)
+                );
+                out.extend(action(
+                    &format!("Fix {}: {}", v.rule, v.message),
+                    "quickfix",
+                    &diag,
+                    &which,
+                    &|| self.fix_one(doc, &cfg, (v.rule, v.line, v.col, &v.message)),
+                ));
             }
         }
-        if want(FIX_ALL)
-            && let Fix::Fixed(new, _) = fix::fix(
-                &doc.path,
-                &doc.text,
-                compile,
-                &self.projects.gradle_context(),
-                |v, text| cfg.rule_enabled(v.rule) && !held(v, text),
-            )
-        {
-            out.push(action("Fix all auto-fixable problems", FIX_ALL, &new, ""));
+        if want(FIX_ALL) && fixable.iter().any(|v| v.rule != NOT_ON_SAVE) {
+            out.extend(action(
+                "Fix all auto-fixable problems",
+                FIX_ALL,
+                "",
+                "",
+                &|| self.fix_all(doc, &cfg, base.as_ref()),
+            ));
         }
         Ok(format!("[{}]", out.join(",")))
     }
 
-    fn open(&mut self, uri: &str, text: String, version: &Value) {
+    /// The document with the violation at (rule, line, column) with this message fixed.
+    fn fix_one(&self, doc: &Doc, cfg: &Config, which: (&str, usize, usize, &str)) -> Fixed {
+        // ponytail: "this violation" is matched by rule, place and message, so if fixing it
+        // exposes an identical one where it was (a third copy of an import), that one goes
+        // too; fix's checks still apply to the result
+        self.fix(doc, cfg, |v, _| {
+            (v.rule, v.line, v.col, v.message.as_str()) == which
+        })
+    }
+
+    /// The document with everything fixed that the config enables and the baseline doesn't hold,
+    /// but not `NOT_ON_SAVE`.
+    fn fix_all(&self, doc: &Doc, cfg: &Config, base: Option<&(Arc<Baseline>, String)>) -> Fixed {
+        self.fix(doc, cfg, |v, text| {
+            v.rule != NOT_ON_SAVE
+                && cfg.rule_enabled(v.rule)
+                && !base.is_some_and(|(b, rel)| b.covers_line(rel, v.rule, text, v.line))
+        })
+    }
+
+    fn fix(
+        &self,
+        doc: &Doc,
+        cfg: &Config,
+        wanted: impl Fn(&lint::Violation, &str) -> bool,
+    ) -> Fixed {
+        let compile = cfg.gradle_compile_replacement.as_deref();
+        match fix::fix(
+            &doc.path,
+            &doc.text,
+            compile,
+            &self.projects.gradle_context().for_config(cfg),
+            wanted,
+        ) {
+            Fix::Fixed(new, _) => Ok(new),
+            Fix::Refused(why) => Err(why),
+            Fix::Nothing => Err("there is nothing left to fix"),
+        }
+    }
+
+    /// `codeAction/resolve`: the action again, with its edit; an error if the fix is refused.
+    fn resolve(&self, action: &Value) -> Reply {
+        let data = action.get("data");
+        let Value::Obj(members) = action else {
+            return Err((INVALID_PARAMS, "not a code action".into()));
+        };
+        let Some(uri) = data.get("uri").str() else {
+            return Err((INVALID_PARAMS, "not an action of this server".into()));
+        };
+        let changed = || (CONTENT_MODIFIED, "the document has changed".to_string());
+        let doc = self.docs.get(uri).ok_or_else(changed)?;
+        let version = match data.get("version") {
+            Value::Num(n) => Some(n.as_str()),
+            _ => None,
+        };
+        if version != doc.version.as_deref() {
+            return Err(changed());
+        }
+        let Setup::Cfg(cfg) = self.setup(doc) else {
+            return Err(changed());
+        };
+        let num = |k: &str| data.get(k).u32().map(|n| n as usize);
+        let new = if data.get("rule").is_null() {
+            let base = self
+                .baseline_of(doc, &cfg)
+                .map_err(|e| (REQUEST_FAILED, e))?;
+            self.fix_all(doc, &cfg, base.as_ref())
+        } else {
+            let (Some(rule), Some(line), Some(col), Some(message)) = (
+                data.get("rule").str(),
+                num("line"),
+                num("col"),
+                data.get("message").str(),
+            ) else {
+                return Err((INVALID_PARAMS, "not an action of this server".into()));
+            };
+            self.fix_one(doc, &cfg, (rule, line, col, message))
+        }
+        .map_err(|why| (REQUEST_FAILED, format!("not fixed: {why}")))?;
+        let mut parts: Vec<String> = members
+            .iter()
+            .filter(|(k, _)| k != "edit")
+            .map(|(k, v)| format!("{}:{}", js(k), json::write(v)))
+            .collect();
+        let lines = Lines::new(&doc.text, self.utf8);
+        parts.push(format!(
+            "\"edit\":{}",
+            workspace_edit(&js(uri), &lines, &new)
+        ));
+        Ok(format!("{{{}}}", parts.join(",")))
+    }
+
+    /// The step, or the method of one, that a request's position is on, with the document and
+    /// the files that define it (at least one).
+    fn step_at(&self, params: &Value) -> Result<Option<Step<'_>>, (i32, String)> {
+        let uri = params.get("textDocument").get("uri").str().unwrap_or("");
+        let doc = match self.docs.get(uri) {
+            Some(d) if d.text.len() as u64 <= MAX_FILE_BYTES => d,
+            _ => return Ok(None),
+        };
+        let Some(at) = Lines::new(&doc.text, self.utf8).offset_of(params.get("position")) else {
+            return Err((INVALID_PARAMS, "bad position".into()));
+        };
+        let open = self.open_paths();
+        let files = |step: &str| {
+            let found = self.projects.step_files(&doc.path, step, &open);
+            found.unwrap_or_else(|e| {
+                log(&e);
+                Vec::new()
+            })
+        };
+        let is_step = |name: &str| !files(name).is_empty();
+        let Some(target) = nav::target(&doc.path, &doc.text, at, is_step) else {
+            return Ok(None);
+        };
+        let files = files(&target.step);
+        Ok((!files.is_empty()).then_some(Step { doc, target, files }))
+    }
+
+    fn open_paths(&self) -> Vec<&Path> {
+        self.docs.values().map(|d| d.path.as_path()).collect()
+    }
+
+    /// Where `step` is defined, as JSON Locations.
+    fn declared(&self, step: &Step) -> Vec<String> {
+        let method = step.target.method.as_deref();
+        let mut out = Vec::new();
+        for f in &step.files {
+            let (uri, text) = self.text_of(f);
+            let mut spans = nav::methods(&text, method.unwrap_or("call"));
+            if spans.is_empty() && method.is_none() {
+                spans.push(0..0);
+            }
+            out.extend(locations(&uri, &text, &spans, self.utf8));
+        }
+        out
+    }
+
+    /// `textDocument/definition`: where the shared library step, or the method of one, under the
+    /// cursor is defined, as a list of Locations; `null` when it isn't one.
+    fn definition(&self, params: &Value) -> Reply {
+        let found = self
+            .step_at(params)?
+            .map_or(Vec::new(), |s| self.declared(&s));
+        Ok(if found.is_empty() {
+            "null".into()
+        } else {
+            format!("[{}]", found.join(","))
+        })
+    }
+
+    /// `textDocument/hover`: the signatures of the shared library step, or the method of one,
+    /// under the cursor, and for a step the help that Jenkins shows, `vars/<step>.txt`. As plain
+    /// text, since the help may hold HTML. `null` when there is neither.
+    fn hover(&self, params: &Value) -> Reply {
+        let Some(step) = self.step_at(params)? else {
+            return Ok("null".into());
+        };
+        let method = step.target.method.as_deref();
+        let mut parts = Vec::new();
+        for f in &step.files {
+            let signatures = nav::signatures(&self.text_of(f).1, method.unwrap_or("call"));
+            if !signatures.is_empty() {
+                parts.push(signatures.join("\n"));
+            }
+            if method.is_none() {
+                parts.extend(help(&step.doc.path, &f.with_extension("txt")));
+            }
+        }
+        Ok(if parts.is_empty() {
+            "null".into()
+        } else {
+            format!(
+                "{{\"contents\":{{\"kind\":\"plaintext\",\"value\":{}}}}}",
+                js(&parts.join("\n\n"))
+            )
+        })
+    }
+
+    /// `textDocument/references`: the uses in the project of the step, or the method of one,
+    /// under the cursor, as a list of Locations; `null` when it isn't one. An error, and not
+    /// some of them, if there are too many files to look in.
+    fn references(&self, params: &Value) -> Reply {
+        let Some(step) = self.step_at(params)? else {
+            return Ok("null".into());
+        };
+        let failed = |e: String| {
+            log(&e);
+            (REQUEST_FAILED, e)
+        };
+        let open_paths = self.open_paths();
+        let mut files = self
+            .projects
+            .files(&step.doc.path, &open_paths)
+            .map_err(failed)?;
+        // a step file that the config excludes is still the step's
+        files.extend(step.files.iter().cloned());
+        files.retain(|f| nav::may_call(f));
+        files.sort();
+        files.dedup();
+        let open: HashMap<&Path, (&str, &str)> = self
+            .docs
+            .iter()
+            .map(|(uri, d)| (d.path.as_path(), (uri.as_str(), d.text.as_str())))
+            .collect();
+        let (projects, utf8, target) = (&self.projects, self.utf8, &step.target);
+        // a call of it by name alone may then be of that step (`nav::target`)
+        let method = target.method.as_deref().unwrap_or("call");
+        let ambiguous = !projects
+            .step_files(&step.doc.path, method, &open_paths)
+            .map_err(failed)?
+            .is_empty();
+        let (parsed, unparsed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let found = par_map(&files, |f| {
+            let (uri, text) = match open.get(f) {
+                Some((uri, text)) => (uri.to_string(), Cow::Borrowed(*text)),
+                None => (path_uri(f), Cow::Owned(read_text(f))),
+            };
+            let own = step.files.iter().any(|s| s == f);
+            if text.len() as u64 > MAX_FILE_BYTES
+                || !(own || nav::mentions(&text, &target.step))
+                || parsed.fetch_add(1, Relaxed) >= MAX_FILES_PARSED
+            {
+                return Ok(Vec::new());
+            }
+            let Some(spans) = nav::references(&text, target, own && !ambiguous) else {
+                unparsed.fetch_add(1, Relaxed);
+                return Ok(Vec::new());
+            };
+            // the same name may be another library's step there
+            if spans.is_empty()
+                || !own
+                    && !projects
+                        .step_files(f, &target.step, &open_paths)?
+                        .iter()
+                        .any(|s| step.files.contains(s))
+            {
+                return Ok(Vec::new());
+            }
+            Ok(locations(&uri, &text, &spans, utf8))
+        });
+        if parsed.into_inner() > MAX_FILES_PARSED {
+            return Err(failed(format!(
+                "over {MAX_FILES_PARSED} files mention {}: too many to search",
+                target.step
+            )));
+        }
+        let unparsed = unparsed.into_inner();
+        if unparsed > 0 {
+            log(&format!(
+                "looked for no uses of {} in {unparsed} files that don't parse",
+                target.step
+            ));
+        }
+        let mut out = Vec::new();
+        if params.get("context").get("includeDeclaration") == &Value::Bool(true) {
+            out = self.declared(&step);
+        }
+        for f in found {
+            out.extend(f.map_err(failed)?);
+        }
+        Ok(format!("[{}]", out.join(",")))
+    }
+
+    /// The URI and text of a project's file, the client's if it has the file open; no text for
+    /// one that can't be read.
+    fn text_of(&self, path: &Path) -> (String, Cow<'_, str>) {
+        if let Some((uri, doc)) = self.docs.iter().find(|(_, d)| d.path == path) {
+            return (uri.clone(), Cow::Borrowed(&doc.text));
+        }
+        (path_uri(path), Cow::Owned(read_text(path)))
+    }
+
+    /// `quiet`: a newer change of the document is waiting, whose diagnostics replace this
+    /// one's, so they aren't worked out.
+    fn open(&mut self, uri: &str, text: String, version: &Value, quiet: bool) {
         let Some(path) = uri_path(uri) else {
             return;
         };
@@ -603,9 +1068,12 @@ impl Server {
                 path,
                 text,
                 version,
+                found: RefCell::default(),
             },
         );
-        self.publish(uri);
+        if !quiet {
+            self.publish(uri);
+        }
     }
 
     fn initialize(&mut self, params: &Value) -> Reply {
@@ -616,9 +1084,22 @@ impl Server {
             .arr()
             .iter()
             .any(|e| e.str() == Some("utf-8"));
+        let actions = params
+            .get("capabilities")
+            .get("textDocument")
+            .get("codeAction");
+        let resolvable = actions.get("resolveSupport").get("properties").arr();
+        // `data` is what an action is found again by
+        self.resolves = resolvable.iter().any(|p| p.str() == Some("edit"))
+            && actions.get("dataSupport") == &Value::Bool(true);
         self.initialized = true;
+        let resolve = if self.resolves {
+            ",\"resolveProvider\":true"
+        } else {
+            ""
+        };
         Ok(format!(
-            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
+            "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":true}},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"{FIX_ALL}\"]{resolve}}}}},\"serverInfo\":{{\"name\":\"groovyfmt\",\"version\":\"{}\"}}}}",
             if self.utf8 { "utf-8" } else { "utf-16" },
             env!("CARGO_PKG_VERSION")
         ))
@@ -645,12 +1126,20 @@ impl Server {
             }
             "textDocument/formatting" => self.formatting(params, false),
             "textDocument/rangeFormatting" => self.formatting(params, true),
+            "textDocument/definition" => self.definition(params),
+            "textDocument/hover" => self.hover(params),
+            "textDocument/references" => self.references(params),
             "textDocument/codeAction" => self.code_actions(params),
+            "codeAction/resolve" => self.resolve(params),
+            // for the test of what a panic does, in builds with debug assertions only
+            #[cfg(debug_assertions)]
+            "groovyfmt/panic" => panic!("asked to"),
             _ => Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
         }
     }
 
-    fn notification(&mut self, method: &str, params: &Value) {
+    /// `replaced`: a later change of the same document is already waiting.
+    fn notification(&mut self, method: &str, params: &Value, replaced: bool) {
         if !self.initialized || self.shutdown {
             return;
         }
@@ -664,7 +1153,7 @@ impl Server {
             "textDocument/didOpen" => {
                 let td = params.get("textDocument");
                 if let Some(text) = td.get("text").str() {
-                    self.open(&uri, text.to_string(), td.get("version"));
+                    self.open(&uri, text.to_string(), td.get("version"), false);
                 }
             }
             "textDocument/didChange" => {
@@ -674,7 +1163,8 @@ impl Server {
                 match params.get("contentChanges").arr().last() {
                     Some(c) if c.get("range").is_null() && c.get("text").str().is_some() => {
                         let text = c.get("text").str().unwrap_or("").to_string();
-                        self.open(&uri, text, params.get("textDocument").get("version"));
+                        let version = params.get("textDocument").get("version");
+                        self.open(&uri, text, version, replaced);
                     }
                     _ => {
                         self.docs.remove(&uri);
@@ -690,11 +1180,13 @@ impl Server {
             // a file on disk changed: what the other files use may have too
             "textDocument/didSave" => {
                 self.projects.clear();
+                self.baselines.borrow_mut().clear();
                 self.publish(&uri);
             }
             // a config may have changed: diagnostics again for every open document
             "workspace/didChangeConfiguration" | "workspace/didChangeWatchedFiles" => {
                 self.projects.clear();
+                self.baselines.borrow_mut().clear();
                 let uris: Vec<String> = self.docs.keys().cloned().collect();
                 for u in uris {
                     self.publish(&u);
@@ -724,38 +1216,90 @@ fn respond(id: &str, reply: Reply) {
     });
 }
 
+/// A message, or what came instead of one.
+enum Incoming {
+    Message(Value),
+    /// A body that isn't JSON, and why.
+    Unreadable(String),
+    TooLarge,
+    /// The end of input, or the broken framing after which nothing more can be read.
+    End(Option<String>),
+}
+
+/// Messages read ahead, on a thread of their own, so a change can be seen to be out of date:
+/// this many in the channel and as many in `run`'s queue. A client that sends more waits, as
+/// on a pipe. Few, since each may hold a whole document.
+const READ_AHEAD: usize = 16;
+
+/// Read messages from stdin until the end of input.
+fn read_ahead() -> Receiver<Incoming> {
+    let (tx, rx) = sync_channel(READ_AHEAD);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        loop {
+            let next = match read_frame(&mut input) {
+                Ok(Some(Frame::Body(body))) => match std::str::from_utf8(&body)
+                    .map_err(|e| e.to_string())
+                    .and_then(json::parse)
+                {
+                    Ok(m) => Incoming::Message(m),
+                    Err(e) => Incoming::Unreadable(e),
+                },
+                Ok(Some(Frame::TooLarge)) => Incoming::TooLarge,
+                Ok(None) => Incoming::End(None),
+                Err(e) => Incoming::End(Some(e)),
+            };
+            let end = matches!(next, Incoming::End(_));
+            if tx.send(next).is_err() || end {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Whether a later change of the document that `params` (of a change) names is in `waiting`,
+/// before the session ends.
+fn replaced(waiting: &VecDeque<Incoming>, params: &Value) -> bool {
+    let uri = |p: &Value| p.get("textDocument").get("uri").str().map(str::to_string);
+    let messages = waiting.iter().filter_map(|m| match m {
+        Incoming::Message(m) => Some(m),
+        _ => None,
+    });
+    messages
+        .take_while(|m| !matches!(m.get("method").str(), Some("shutdown" | "exit")))
+        // with an id it is a request, which is refused
+        .any(|m| {
+            m.get("method").str() == Some("textDocument/didChange")
+                && m.get("id").is_null()
+                && uri(m.get("params")) == uri(params)
+        })
+}
+
 /// Serve until `exit` or the end of input: exit status 0 after `shutdown`, else 1.
 pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
-    let mut s = Server {
-        projects: lint::Projects::new(fixed.clone()),
-        fixed,
-        indent,
-        initialized: false,
-        shutdown: false,
-        utf8: false,
-        docs: HashMap::new(),
-    };
-    let mut input = std::io::stdin().lock();
+    let mut s = Server::new(fixed, indent);
+    let input = read_ahead();
+    let mut waiting: VecDeque<Incoming> = VecDeque::new();
     loop {
-        let body = match read_frame(&mut input) {
-            Ok(Some(Frame::Body(b))) => b,
-            Ok(Some(Frame::TooLarge)) => {
+        // the reader ends its thread only after an `End`
+        let next = waiting
+            .pop_front()
+            .or_else(|| input.recv().ok())
+            .unwrap_or(Incoming::End(None));
+        let msg = match next {
+            Incoming::Message(m) => m,
+            Incoming::TooLarge => {
                 log(&format!("skipped a message over {MAX_MESSAGE} bytes"));
                 s.forget_all();
                 continue;
             }
-            Ok(None) => return i32::from(!s.shutdown),
-            Err(e) => {
+            Incoming::End(None) => return i32::from(!s.shutdown),
+            Incoming::End(Some(e)) => {
                 log(&e);
                 return 1;
             }
-        };
-        let msg = match std::str::from_utf8(&body)
-            .map_err(|e| e.to_string())
-            .and_then(json::parse)
-        {
-            Ok(m) => m,
-            Err(e) => {
+            Incoming::Unreadable(e) => {
                 log(&format!("unreadable message: {e}"));
                 s.forget_all();
                 respond("null", Err((PARSE_ERROR, e)));
@@ -785,11 +1329,23 @@ pub fn run(fixed: Option<Config>, indent: Option<usize>) -> i32 {
             return i32::from(!s.shutdown);
         }
         let params = msg.get("params");
+        while waiting.len() < READ_AHEAD
+            && let Ok(later) = input.try_recv()
+        {
+            waiting.push_back(later);
+        }
+        let replaced = matches!(method, "textDocument/didChange" | "textDocument/codeAction")
+            && replaced(&waiting, params);
         // a bug in formatting or linting one document fails that request, not the server
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &id {
+            // the actions would be for a text that is no longer there, and take another lint
+            Some(_) if replaced => Some(Err((
+                CONTENT_MODIFIED,
+                "the document has changed".to_string(),
+            ))),
             Some(_) => Some(s.request(method, params)),
             None => {
-                s.notification(method, params);
+                s.notification(method, params, replaced);
                 None
             }
         }));
@@ -833,6 +1389,60 @@ mod tests {
 
     fn body(s: &str) -> Result<Option<Frame>, String> {
         Ok(Some(Frame::Body(s.as_bytes().to_vec())))
+    }
+
+    /// Each lint can take the seconds that patterns may, so a change of a document is linted
+    /// once, for the diagnostics and the actions alike, and all fixes of an answer share one
+    /// budget.
+    #[test]
+    fn a_change_is_linted_once() {
+        let done = lint::work_done;
+        let cfg = "[lint]\nIllegalRegex = { regex = '(a|=|1|\\s)*b|a' }\nUnnecessarySemicolon = { applyToFileNames = '*.groovy' }\n";
+        let mut s = Server::new(Some(Config::parse(cfg).unwrap()), None);
+        let uri = "file:///nowhere/A.groovy";
+        let before = done();
+        s.open(uri, "a = 1;\n".repeat(200), &Value::Null, false);
+        let once = done() - before;
+        assert!(once > 100_000, "{once}");
+        let ask = r#"{"textDocument":{"uri":"file:///nowhere/A.groovy"},"range":{"start":{"line":0,"character":0},"end":{"line":50,"character":0}},"context":{}}"#;
+        let ask = json::parse(ask).unwrap();
+        let actions = s.code_actions(&ask).unwrap();
+        assert_eq!(
+            actions.matches("\"kind\":\"quickfix\"").count(),
+            MAX_QUICK_FIXES
+        );
+        let more = done() - before - once;
+        assert!(more < once / 100, "{once} {more}");
+        // a new text is linted, and so is the same one when files around it may have changed
+        s.open(uri, "a = 1;\n".repeat(100), &Value::Null, false);
+        s.code_actions(&ask).unwrap();
+        let before = done();
+        s.publish(uri);
+        assert!(done() - before > once / 10);
+    }
+
+    #[test]
+    fn only_a_later_change_of_the_document_replaces_one() {
+        let msg = |m: &str| Incoming::Message(json::parse(m).unwrap());
+        let change = |uri: &str, id: &str| {
+            msg(&format!(
+                r#"{{{id}"method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+            ))
+        };
+        let params = json::parse(r#"{"textDocument":{"uri":"a"}}"#).unwrap();
+        let waiting = |ms: Vec<Incoming>| replaced(&ms.into(), &params);
+        assert!(!waiting(vec![]));
+        assert!(waiting(vec![
+            Incoming::TooLarge,
+            change("b", ""),
+            change("a", "")
+        ]));
+        assert!(!waiting(vec![change("b", "")]));
+        // a request, which stores nothing, and a change after the session's end
+        assert!(!waiting(vec![change("a", r#""id":5,"#)]));
+        let end = || msg(r#"{"id":9,"method":"shutdown"}"#);
+        assert!(!waiting(vec![end(), change("a", "")]));
+        assert!(waiting(vec![change("a", ""), end()]));
     }
 
     #[test]

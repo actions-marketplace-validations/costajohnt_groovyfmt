@@ -6,7 +6,7 @@
 //! directory listing and a `stat` per file), so a change made by any tool is seen.
 //! Without `Projects` (`lint_file`), they are read once per linted file.
 
-use super::super::jenkins::{Call, call};
+use super::super::ast::{Call, Source, call};
 use super::{apply_argument, convention, declares, may_apply_java};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -24,13 +24,13 @@ pub(super) const MAX_WRAPPER_BYTES: u64 = 64 * 1024;
 /// and (on Unix) its status-change time, which a `chmod` moves too.
 /// ponytail: a rewrite to the same length within one tick of the filesystem's clock (ns on
 /// APFS, a few ms on some Linux filesystems), or a permission change on a system without a
-/// status-change time, goes unseen until the next change or `clear`.
-type Stamp = (bool, u64, Option<SystemTime>, Option<(i64, i64)>);
+/// status-change time, goes unseen until the next change, or for this cache until `clear`.
+pub(crate) type Stamp = (bool, u64, Option<SystemTime>, Option<(i64, i64)>);
 
 /// A wrapper's Gradle version, (major, minor).
 type Version = Option<(u32, u32)>;
 
-fn stamp(p: &Path) -> Option<Stamp> {
+pub(crate) fn stamp(p: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(p).ok()?;
     #[cfg(unix)]
     let changed = {
@@ -134,9 +134,13 @@ impl Script {
             .root_node()
     }
 
+    fn source(&self) -> Source<'_> {
+        Source::new(&self.src, self.root())
+    }
+
     fn java(&self) -> bool {
         *self.java.get_or_init(|| {
-            let (src, mut java) = (self.src.as_str(), false);
+            let (src, mut java) = (&self.source(), false);
             crate::preorder(self.root(), |n| {
                 java |= may_apply_java(src, n);
                 !java
@@ -147,7 +151,7 @@ impl Script {
 
     fn ext(&self) -> &HashSet<String> {
         self.ext.get_or_init(|| {
-            let (src, mut names) = (self.src.as_str(), HashSet::new());
+            let (src, mut names) = (&self.source(), HashSet::new());
             crate::preorder(self.root(), |n| {
                 convention(src, n, &mut Vec::new(), &mut names);
                 true
@@ -158,7 +162,7 @@ impl Script {
 
     fn applies(&self) -> &[PathBuf] {
         self.applies.get_or_init(|| {
-            let (src, mut applies) = (self.src.as_str(), Vec::new());
+            let (src, mut applies) = (&self.source(), Vec::new());
             crate::preorder(self.root(), |n| {
                 applies.extend(apply_argument(src, n, "from").map(|t| self.dir.join(t)));
                 true
@@ -169,7 +173,7 @@ impl Script {
 
     fn declared(&self) -> &HashSet<String> {
         self.declared.get_or_init(|| {
-            let (src, mut declared) = (self.src.as_str(), HashSet::new());
+            let (src, mut declared) = (&self.source(), HashSet::new());
             crate::preorder(self.root(), |n| {
                 declares(src, n, &mut declared);
                 true
@@ -180,7 +184,7 @@ impl Script {
 
     fn for_projects(&self) -> &HashSet<String> {
         self.for_projects.get_or_init(|| {
-            let (src, mut declared) = (self.src.as_str(), HashSet::new());
+            let (src, mut declared) = (&self.source(), HashSet::new());
             crate::preorder(self.root(), |n| match call(n, src) {
                 Some(Call {
                     name: "allprojects" | "subprojects",

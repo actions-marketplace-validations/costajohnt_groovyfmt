@@ -9,7 +9,8 @@
 //! Only capitalized names: Groovy resolves a lowercase class name through imports alone.
 
 use super::{
-    Rule, Violation, at, dotted, hubitat_include, import_has, import_name, own_lines, rebound,
+    Rule, Violation, at, dotted, hubitat_include, import_has, import_name, own_lines, quoted,
+    rebound,
 };
 use crate::text;
 use std::collections::HashSet;
@@ -97,6 +98,7 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
             && package.as_ref() != Some(&name)
     });
     let include = hubitat_include(src, root);
+    let rebound = rebound(src, &imports);
     for &d in &imports {
         let t = text(d, src);
         // `import static`, `import a.B as C` and `@Grab(...) import x` are there for more
@@ -125,15 +127,14 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
             // the last import of a name wins, so `import q.A` before `import p.A` leaves
             // `A` meaning q.A without it (#192); an `#include`d library can use any import
             let fix = own_lines(src, d).filter(|_| {
-                class.is_none_or(|c| !declared.contains(c) && !rebound(src, &imports, d))
-                    && !include
+                class.is_none_or(|c| !declared.contains(c) && !rebound.contains(c)) && !include
             });
             v.push(Violation {
                 fix,
                 ..at(
                     d,
                     "ImportFromSamePackage",
-                    format!("The [{shown}] import is from this file's own package, whose classes need no import; remove it"),
+                    format!("The [{shown}] import is from this file's own package, whose classes need no import; remove it", shown = quoted(&shown)),
                 )
             });
         } else if (DEFAULT_PACKAGES.contains(&pkg) || DEFAULT_CLASSES.contains(&name))
@@ -144,7 +145,7 @@ pub(super) fn check(path: &Path, src: &str, nodes: &[Node], v: &mut Vec<Violatio
             v.push(at(
                 d,
                 "UnnecessaryGroovyImport",
-                format!("The [{shown}] import is unnecessary: Groovy imports it by default; remove it unless it is there to beat a class of the same name in this package"),
+                format!("The [{shown}] import is unnecessary: Groovy imports it by default; remove it unless it is there to beat a class of the same name in this package", shown = quoted(&shown)),
             ));
         }
     }
@@ -158,7 +159,7 @@ mod tests {
         lint(src)
             .expect("parses")
             .into_iter()
-            .filter(|v| v.rule != "UnusedImport")
+            .filter(|v| v.rule != "UnusedImport" && !crate::lint::themes::themed(v.rule))
             .map(|v| (v.rule, v.line, v.fix.is_some()))
             .collect()
     }
@@ -187,7 +188,8 @@ mod tests {
             "import java.util.Optional\nOptional.empty()\n",
         )
         .unwrap();
-        assert!(gradle.is_empty(), "{gradle:?}");
+        let layout = |v: &crate::lint::Violation| crate::lint::is_layout(v.rule);
+        assert!(gradle.iter().all(layout), "{gradle:?}");
         let star = crate::lint::lint("import java.util.*\n").unwrap();
         assert!(
             star[0].message.contains("[java.util.*]"),

@@ -8,19 +8,56 @@ Editors use groovyfmt in one of two ways. A language server client runs `groovyf
 
 - formatting, of the whole file and of a selection
 - parse errors and lint violations as you type
-- the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation
+- go to definition, find references and hover for the steps of a Jenkins shared library ([below](#jenkins-shared-library-steps))
+- the `--lint --fix` fixes as code actions: "Fix all auto-fixable problems" (kind `source.fixAll.groovyfmt`) and a quick fix per fixable violation. An unused variable gets only the quick fix, as "Fix all" can run on save, when a new variable has no use yet
 
 How it treats documents:
 
-- Each document gets the config `--stdin-filepath` would find for its path, read again on every request, so an edited `.groovyfmt.toml` applies right away.
+- Each document gets the config `--stdin-filepath` would find for its path, read again on every request, so an edited `.groovyfmt.toml` applies right away. Without one, that is a `.groovylintrc.json` ([npm-groovy-lint's configuration](configuration.md#npm-groovy-lints-configuration)). What of it isn't used goes to the client's log once, and one that isn't read (`.groovylintrc.js`) is shown as a warning.
 - An excluded file gets no diagnostics and no edits.
 - A buffer that doesn't parse gets its parse errors and no edits.
 - `--config` and `--indent` apply as on the command line.
 - Only `file:` documents are served, so an unsaved buffer with no path gets nothing.
 - It never writes a file. The edits go back to the client, which applies them.
+- A change is linted once, for the diagnostics and the fixes offered, and not at all when a newer change is already waiting. A request for the fixes is then answered with "content modified". A config whose [patterns](lint.md#what-a-project-rules-out) take seconds delays the diagnostics, and any request after the change, by that long.
 - It honors the config's lint [baseline](lint.md#baseline).
 
-It is a formatter and linter server. There is no completion, hover, go-to-definition or rename.
+It is a formatter and linter server first. There is no completion or rename, and nothing covers classes, fields, variables or other methods.
+
+### Jenkins shared library steps
+
+In a repository with a `vars` directory, go to definition on a step's name opens the file that defines it:
+
+- On `deployApp`, in `deployApp(...)`, `deployApp env: 'prod'`, `deployApp { }` or `deployApp.rollback()`: every `call` method at the top level of `vars/deployApp.groovy`, or the start of the file if it has none or doesn't parse.
+- On `rollback` in `deployApp.rollback()`: every top-level method of that name in the file.
+
+In the step's own file it also works on a call of one of the file's top-level methods by name (`rollback()`). It has no answer there if a step has that name too.
+
+Find references works from the same places, and from the name of a `call` or other top-level method in a `vars` file:
+
+- For a step: its uses in the project, `deployApp` in `deployApp.rollback()` included, and the calls of `call` in its own file.
+- For another method: `deployApp.rollback()` in the project, and `rollback()` in the step's own file.
+- A use counts when go to definition from it leads to the same file. Files that don't parse are left out, and the server's log says how many.
+- If over 2,000 files hold the step's name, the request fails and the log says so.
+
+Hover shows the signatures that go to definition leads to. For a step it adds the text of `vars/deployApp.txt`, the help Jenkins shows, as plain text and up to 16 KB, unless that file is a link out of the project.
+
+Which file defines a step:
+
+- Only `.groovy` files directly in a `vars` directory do. The one in the nearest `vars` beside or above the calling file wins. If none of those has the step, every match in the project is an answer. If that file is a link out of the project, there is no answer.
+- The project is the nearest directory above the file with a `.git` or a groovyfmt config. Outside one there are no answers.
+- A file open in the editor counts as it is there, saved or not.
+
+A name gets no answer when it is, or may be, something else:
+
+- a variable, parameter, method or class of that name in the file, or a script variable set anywhere in it (`deployApp = ...`)
+- a static import of everything in a class (`import static com.example.Util.*`), which may bring in a method of that name
+- a name after a dot (`script.deployApp()`), a map key or text in a string
+- code in a class, which can't call steps by name
+- a directive of a declarative pipeline, such as `matrix { }` or `agent { docker { } }`
+- anything in a `.gradle` file, or in a file that doesn't parse
+
+Steps from another repository (`@Library('x')`), built-in steps and plugin steps have no answer either.
 
 ### Neovim
 
@@ -145,3 +182,17 @@ require("conform").setup({
   { "command": "groovyfmt --stdin", "languages": ["groovy"] }
 ]
 ```
+
+## Linting through stdin
+
+`groovyfmt --lint --stdin --stdin-filepath <path>` reports the violations in stdin, as `groovyfmt --lint <path>` would if the file held that text: with that path's config and baseline, in any [output format](output-formats.md), and with the same exit status, except under `--strict`: for a path that `exclude` matches it is 0 here, and 1 for `groovyfmt --lint --strict <path>`, which then finds no file. The file need not exist, and nothing is written.
+
+```console
+$ groovyfmt --lint --stdin --stdin-filepath app/build.gradle < buffer
+app/build.gradle:3:5: GradleJcenter: ...
+```
+
+- The path decides more than the config: the Gradle rules apply to `*.gradle`, and the Jenkins rules to a `Jenkinsfile`. Without `--stdin-filepath` the text is called `<stdin>`, takes the working directory's config, and gets no rule that goes by the file's name.
+- An excluded path reports nothing and exits 0.
+- Text that doesn't parse is skipped, as a file is: exit 0, or 1 with `--strict`, which also says where. `--output-format json` lists the places either way.
+- It only reports. `--fix` works on files; the language server offers fixes for a buffer.

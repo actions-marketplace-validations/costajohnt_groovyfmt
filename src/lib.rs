@@ -29,6 +29,10 @@ pub mod lint;
 #[doc(hidden)]
 pub mod lsp;
 #[doc(hidden)]
+pub mod nav;
+#[doc(hidden)]
+pub mod nextflow;
+#[doc(hidden)]
 pub mod output;
 #[doc(hidden)]
 pub mod report;
@@ -37,8 +41,10 @@ mod spacing;
 pub mod syntax;
 #[doc(hidden)]
 pub mod walk;
+mod work;
 #[doc(hidden)]
 pub mod wrap;
+mod yaml;
 
 use std::path::Path;
 use tree_sitter::{Node, Parser, Tree};
@@ -54,19 +60,21 @@ unsafe extern "C" {
 
 // SAFETY: tree_sitter_groovy is the entry point of grammar/parser.c, compiled by build.rs. It
 // takes no arguments and returns a pointer to the grammar's static TSLanguage, which is what
-// from_raw requires. The only unsafe code in groovyfmt outside its tests.
+// from_raw requires. Outside the tests, the only other unsafe code is in `work`.
 const GROOVY: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_groovy) };
 
+// one parser per thread, reused: a file is parsed two to four times
+thread_local! {
+    static PARSER: std::cell::RefCell<Parser> = std::cell::RefCell::new({
+        work::count();
+        let mut p = Parser::new();
+        p.set_language(&GROOVY.into())
+            .expect("grammar ABI mismatch");
+        p
+    });
+}
+
 pub fn parse(src: &str) -> Tree {
-    // one parser per thread, reused: a file is parsed two to four times
-    thread_local! {
-        static PARSER: std::cell::RefCell<Parser> = std::cell::RefCell::new({
-            let mut p = Parser::new();
-            p.set_language(&GROOVY.into())
-                .expect("grammar ABI mismatch");
-            p
-        });
-    }
     // The grammar's lexer reads a NUL byte as the end of input, so a string holding one, which
     // Groovy 2.4, 3 and 4 accept, didn't parse (#184). A copy with each NUL as U+0001, also one
     // byte and taken by the same rules, is parsed instead, so every node's range is the same
@@ -76,32 +84,201 @@ pub fn parse(src: &str) -> Tree {
     } else {
         std::borrow::Cow::Borrowed(src)
     };
-    PARSER.with_borrow_mut(|p| p.parse(&*src, None).expect("parse cancelled"))
+    PARSER.with_borrow_mut(|p| {
+        parse_within(p, &src, &Limits::of(&src)).unwrap_or_else(|| {
+            // A tree that is one ERROR over the first character, so that callers treat the
+            // file as any other that doesn't parse and no range splits a character (`gave_up`)
+            let first = src.chars().next().map_or(1, char::len_utf8);
+            p.parse("\u{1}".repeat(first), None)
+                .expect("no limit was set")
+        })
+    })
+}
+
+/// Whether `tree` stands in for the tree of `src`, which took more work than `parse` allows:
+/// it ends after the first character, where any other tree reaches the end of the file. No file
+/// of up to 500 bytes can take that much.
+pub(crate) fn gave_up(src: &str, tree: &Tree) -> bool {
+    tree.root_node().end_byte() <= 4 && src.len() > 500
+}
+
+/// How much work parsing a file may take. All of it is counted and none of it timed, so that a
+/// file parses, or doesn't, the same way on every machine.
+struct Limits {
+    /// Where two readings of the code stay open, the parser can redo work that grows with the
+    /// nesting, so chained casts or lambdas (`(a) -> (a) -> ...`) took quadratic time: hours for
+    /// a 1 MB file (#312). Of 55,000 real files none needs over 2.4 steps per byte.
+    steps: usize,
+    /// Lists of nodes made (`work::lists`). A step is a small one only where the code parses. At
+    /// each syntax error the parser tries to close everything still open, a node each, so 4 KB
+    /// of `}-` took seconds in 14,000 steps (#411). Of 39,550 real files none needs over 7,000.
+    lists: usize,
+    /// What syntax errors leave open (`work::open`), for the work after them that takes little
+    /// memory at first. The readings they leave are compared at the end of the file, in one step
+    /// that no limit can stop once it has begun and that took 1.7 GB for 8 KB of `{!}`, about
+    /// 100 bytes for each one counted here. And at each error the parser looks back over those
+    /// before (`%$<`). In those files it stays under 4,000.
+    open: usize,
+}
+
+impl Limits {
+    fn of(src: &str) -> Self {
+        Limits {
+            steps: 1_000_000 + 5 * src.len(),
+            lists: 1_000_000 + src.len(),
+            open: 2_000_000,
+        }
+    }
+}
+
+/// `src` parsed within `limits`, or None.
+fn parse_within(p: &mut Parser, src: &str, limits: &Limits) -> Option<Tree> {
+    work::reset();
+    let over = || work::lists() > limits.lists || work::open() > limits.open;
+    // tree-sitter calls back once per 100 steps (OP_COUNT_PER_PARSER_CALLBACK_CHECK)
+    let mut left = limits.steps / 100;
+    let mut count = |_: &tree_sitter::ParseState| {
+        if left == 0 || over() {
+            return std::ops::ControlFlow::Break(());
+        }
+        left -= 1;
+        std::ops::ControlFlow::Continue(())
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut count);
+    // With much code open, 100 steps can hold dozens of errors that take a second each. So then
+    // the parser gets its text in pieces of a token or two, and past a limit it is told that the
+    // text ends. A piece holds at least one whole character.
+    let bytes = src.as_bytes();
+    let mut cut = false;
+    let mut read = |from: usize, _| {
+        cut |= over();
+        let most = match work::nodes() {
+            _ if cut => 0,
+            0..5_000 => 32_768,
+            _ => 4,
+        };
+        let rest = bytes.get(from..).unwrap_or_default();
+        &rest[..most.min(rest.len())]
+    };
+    let tree = p.parse_with_options(&mut read, None, Some(options));
+    if cut || tree.is_none() {
+        // else the next parse would resume this one
+        p.reset();
+        return None;
+    }
+    tree
 }
 
 /// Visit every node in document order. Iterative, so deeply nested input can't overflow the
 /// stack; `f` returns false to skip a node's children.
 pub fn preorder<'a>(root: Node<'a>, mut f: impl FnMut(Node<'a>) -> bool) {
+    preorder_depth(root, |n, _| f(n));
+}
+
+/// `preorder`, with each node's depth below `root`.
+pub fn preorder_depth<'a>(root: Node<'a>, mut f: impl FnMut(Node<'a>, usize) -> bool) {
     let mut c = root.walk();
+    let mut depth = 0;
     loop {
-        if f(c.node()) && c.goto_first_child() {
+        if f(c.node(), depth) && c.goto_first_child() {
+            depth += 1;
             continue;
         }
         while !c.goto_next_sibling() {
             if !c.goto_parent() {
                 return;
             }
+            depth -= 1;
         }
+    }
+}
+
+/// Looks up the node at each of a rising series of byte positions, with the nodes above it.
+/// `Node::descendant_for_byte_range` and `Node::parent` both start from the root every time,
+/// which is quadratic on deeply nested code.
+pub(crate) struct Locator<'a> {
+    cursor: tree_sitter::TreeCursor<'a>,
+    path: Vec<Node<'a>>,
+}
+
+impl<'a> Locator<'a> {
+    pub fn new(root: Node<'a>) -> Self {
+        Locator {
+            cursor: root.walk(),
+            path: vec![root],
+        }
+    }
+
+    /// The nodes holding the byte at `i`, the smallest first. `i` is never less than in the
+    /// call before.
+    pub fn at(&mut self, i: usize) -> impl Iterator<Item = Node<'a>> + '_ {
+        while self.path.len() > 1 && self.path.last().is_some_and(|n| n.end_byte() <= i) {
+            self.path.pop();
+            self.cursor.goto_parent();
+        }
+        while self.cursor.goto_first_child_for_byte(i).is_some() {
+            let n = self.cursor.node();
+            if n.start_byte() > i {
+                self.cursor.goto_parent();
+                break;
+            }
+            self.path.push(n);
+        }
+        self.path.iter().rev().copied()
+    }
+}
+
+/// What a node's kind is named after, for the checks made on every node of a file: `STRING` a
+/// string, `COMMENT` a comment, `MODIFIER` a modifier or an annotation. Searching the kind's
+/// name for a word costs more than everything else those passes do, so it is done once per kind.
+pub(crate) mod kind {
+    use tree_sitter::{Language, Node};
+
+    pub const STRING: u8 = 1;
+    pub const COMMENT: u8 = 2;
+    pub const MODIFIER: u8 = 4;
+    pub const EXPRESSION_STATEMENT: u8 = 8;
+
+    /// Whether `n` is of one of the kinds in `of`.
+    pub fn is(n: Node, of: u8) -> bool {
+        static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            let lang = Language::new(crate::GROOVY);
+            let bits = |id| {
+                let kind = lang.node_kind_for_id(id).unwrap_or("");
+                let named = |bit, words: &[&str]| {
+                    if words.iter().any(|w| kind.contains(w)) {
+                        bit
+                    } else {
+                        0
+                    }
+                };
+                named(STRING, &["string"])
+                    // `groovydoc_comment`
+                    | named(COMMENT, &["comment", "doc"])
+                    | named(MODIFIER, &["annotation", "modifier"])
+                    | (u8::from(kind == "expression_statement") * EXPRESSION_STATEMENT)
+            };
+            (0..lang.node_kind_count())
+                .map(|id| u16::try_from(id).map_or(0, bits))
+                .collect()
+        });
+        // an ERROR node's id is past the table, and it is none of these
+        table
+            .get(usize::from(n.kind_id()))
+            .is_some_and(|k| k & of != 0)
     }
 }
 
 /// Source text of a node.
 pub fn text<'a>(n: Node, src: &'a str) -> &'a str {
-    n.utf8_text(src.as_bytes()).unwrap_or("")
+    // not `utf8_text`, which checks again that the text is UTF-8
+    src.get(n.byte_range()).unwrap_or("")
 }
 
-/// First ERROR or MISSING node in document order, if any.
-pub fn first_error(tree: &Tree) -> Option<Node<'_>> {
+/// First ERROR or MISSING node in document order, if any, and the node it is in, for which
+/// `Node::parent` can overflow the stack (see `syntax::describe`).
+pub fn first_error(tree: &Tree) -> Option<(Node<'_>, Option<Node<'_>>)> {
     if !tree.root_node().has_error() {
         return None;
     }
@@ -109,7 +286,7 @@ pub fn first_error(tree: &Tree) -> Option<Node<'_>> {
     loop {
         let n = c.node();
         if n.is_error() || n.is_missing() {
-            return Some(n);
+            return Some((n, c.goto_parent().then(|| c.node())));
         }
         if n.has_error() && c.goto_first_child() {
             continue;
@@ -143,7 +320,15 @@ pub fn chars_before(prefix: &str, row: usize) -> usize {
     prefix.chars().count()
 }
 
-/// Control characters escaped, so a crafted file name or file content (lint messages quote
+/// A character no message prints as it is: a control character, or one that reorders or breaks
+/// the text around it (the bidi controls and marks, U+2028 and U+2029), which can make a file
+/// name read as another. Zero-width characters stay: emoji and several scripts need them.
+pub fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Unsafe characters (`unsafe_char`) escaped, so a crafted file name or file content (lint messages quote
 /// source text) can't break a report line or inject CI workflow commands such as `::set-env`.
 /// The GitHub Actions runner also takes the older `##[command]` form anywhere in a line, so
 /// `##[` becomes `##\[`; nothing printed after this (`gh_escape`, `shown`) adds or removes
@@ -151,7 +336,7 @@ pub fn chars_before(prefix: &str, row: usize) -> usize {
 pub fn printable(s: &str) -> String {
     s.chars()
         .map(|c| {
-            if c.is_control() {
+            if unsafe_char(c) {
                 c.escape_debug().to_string()
             } else {
                 c.to_string()
@@ -225,7 +410,9 @@ pub fn is_walked_file(path: &Path) -> bool {
     match std::fs::read(path).map(String::from_utf8) {
         Ok(Ok(src)) => {
             let tree = parse(&src);
-            !tree.root_node().has_error() || !(name.starts_with('.') || not_groovy(&src, &tree))
+            !tree.root_node().has_error()
+                || gave_up(&src, &tree)
+                || !(name.starts_with('.') || not_groovy(&src, &tree))
         }
         _ => true,
     }
@@ -418,6 +605,7 @@ fn jenkinsfile_suffix(name: &str) -> Option<&str> {
 /// and in a repository with a `.git` but no build file (a Jenkins job repository) `build` is
 /// an ordinary directory. Outside any project (no build file or `.git` above it), a source
 /// root anywhere in its absolute path makes it a package.
+/// A project may also keep its sources in a `build` beside its build file: see `holds_sources`.
 /// The path is absolute so a walk started inside `src` (`cd src/main/groovy; groovyfmt .`)
 /// counts.
 pub fn is_skipped_dir(path: &Path) -> bool {
@@ -438,6 +626,9 @@ pub fn skipped_dir(path: &Path) -> Option<&'static str> {
             if build_file || a.join(".git").exists() {
                 // `out` (IntelliJ) and `target` (Maven) are output in any project
                 output = build_file || name != "build";
+                if name == "build" && output && !in_src {
+                    output = !holds_sources(&full);
+                }
                 break;
             }
             in_src |= a
@@ -453,6 +644,54 @@ pub fn skipped_dir(path: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether `build`, where a build's output would be, is a directory of sources: it holds a
+/// Groovy file itself, where Gradle makes only directories, and it is in a git repository whose
+/// `.gitignore` files leave no `build` out, as nearly every one does that has output there. A
+/// repository without a `.gitignore` says nothing about it.
+fn holds_sources(build: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(build) else {
+        return false;
+    };
+    let mut files = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+    if !files.any(|e| is_walked_file(&e.path())) {
+        return false;
+    }
+    let mut told = false;
+    for dir in build.ancestors().skip(1) {
+        match ignores_build(&dir.join(".gitignore")) {
+            Some(true) => return false,
+            Some(false) => told = true,
+            None => {}
+        }
+        if dir.join(".git").exists() {
+            return told;
+        }
+    }
+    false
+}
+
+/// Whether the `.gitignore` at `path` names some `build` directory, whichever that is: `build/`,
+/// `/build`, `**/build/*`, `app/build`. One that can't be read may. `None` where there is none.
+fn ignores_build(path: &Path) -> Option<bool> {
+    use std::io::Read;
+    const MOST: u64 = 1 << 20;
+    if !path.is_file() {
+        return path.symlink_metadata().is_ok().then_some(true);
+    }
+    let mut text = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(MOST).read_to_end(&mut text));
+    Some(
+        read.is_err()
+            || text.len() as u64 == MOST
+            || String::from_utf8_lossy(&text).lines().any(|l| {
+                let l = l.trim().trim_end_matches(['/', '*']);
+                !l.starts_with(['#', '!']) && l.rsplit('/').next() == Some("build")
+            }),
+    )
 }
 
 /// Hidden directories a walk enters anyway: where projects keep their CI pipelines and
@@ -483,6 +722,48 @@ const BUILD_FILES: &[&str] = &[
     "settings.gradle.kts",
     "pom.xml",
 ];
+
+/// The memory this thread holds, for the tests that bound it.
+#[cfg(test)]
+pub(crate) mod memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    struct Counting;
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn add(bytes: usize, sign: isize) {
+        // a thread that ends frees memory after its counter is gone
+        let _ = LIVE.try_with(|l| l.set(l.get() + sign * bytes.cast_signed()));
+    }
+
+    // SAFETY: the system's allocator does all of it; the counter allocates nothing. `realloc`
+    // is the default one, which calls these two.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            add(layout.size(), 1);
+            // SAFETY: as the caller promises
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            add(layout.size(), -1);
+            // SAFETY: as the caller promises
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// In bytes. Less than zero where it freed more of what others allocated.
+    pub fn live() -> isize {
+        LIVE.get()
+    }
+}
 
 /// For the tests that guard against quadratic (or worse) blow-ups: how cost grows with input
 /// size, measured so that a loaded machine doesn't fail them. A fixed limit in seconds did:
@@ -535,7 +816,7 @@ pub(crate) mod scaling {
     /// How long `reps` calls of `f(n)` take: this thread's CPU time where available, else
     /// wall time, which counts whatever else the machine is doing too, so the fastest of
     /// three tries.
-    fn cost(f: &impl Fn(usize), n: usize, reps: usize) -> Duration {
+    pub fn cost(f: &impl Fn(usize), n: usize, reps: usize) -> Duration {
         let run = || (0..reps).for_each(|_| f(n));
         let (cpu, wall) = (thread_cpu(), Instant::now());
         run();
@@ -616,44 +897,83 @@ pub(crate) mod scaling {
         );
     }
 
-    fn linear(n: usize) {
-        std::hint::black_box((0..n as u64 * 1_000).fold(0u64, |a, b| a ^ b));
-    }
-
-    fn quadratic(n: usize) {
-        let n = n as u64 * 10;
-        std::hint::black_box((0..n * n).fold(0u64, |a, b| a ^ b));
+    /// The harness on work that is counted, not timed: `work(n)` nanoseconds for each call. It
+    /// takes the first measurement under the bound, so a single noisy one let real 16x work
+    /// pass, on macOS CI and on a busy Linux machine.
+    fn judge(work: fn(u64) -> u64, max: usize) {
+        let cost = |_: &fn(usize), n: usize, reps: usize| {
+            Duration::from_nanos(work(n as u64) * reps as u64)
+        };
+        let f: fn(usize) = |_| {};
+        scales_up_to("counted work", &f, 1, max, 4, 8, cost);
     }
 
     #[test]
     fn linear_work_passes() {
-        assert_scales("linear", linear, 1, 4, 8);
-        assert_scales_up_to("linear, capped", linear, 1, 8, 4, 8);
+        judge(|n| n * 1_000, usize::MAX);
+        judge(|n| n * 1_000, 8);
     }
 
     #[test]
     #[should_panic(expected = "over 8x")]
     fn quadratic_work_fails() {
-        // from a size far below the clock's resolution, however fast the machine
-        assert_scales("quadratic", quadratic, 1, 4, 8);
+        // from a size far below `MIN_COST`
+        judge(|n| n * n * 100, usize::MAX);
     }
 
     #[test]
     #[should_panic(expected = "over 8x")]
     fn quadratic_work_at_a_hard_limit_fails() {
-        // can't grow: the repeated calls still show 16x. Counted, not timed: the harness
-        // takes the first measurement under the bound, so a single noisy one (seen on macOS
-        // CI) let real 16x work pass. One unit per iteration of `quadratic`.
-        let work = |_: &fn(usize), n: usize, reps: usize| {
-            Duration::from_nanos((n as u64 * 10).pow(2) * reps as u64)
-        };
-        let f: fn(usize) = quadratic;
-        scales_up_to("quadratic, capped", &f, 8, 32, 4, 8, work);
+        // can't grow: the repeated calls still show 16x
+        judge(|n| n * n * 100, 32);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// `kind::is` says what searching the kind's name would.
+    #[test]
+    fn kinds_by_name() {
+        use super::kind::{COMMENT, MODIFIER, STRING, is};
+        let src = "/** d */\n@A private x = \"a${b}\" + 'c' // e\n/* f */ def ) }";
+        let tree = super::parse(src);
+        let mut seen = 0;
+        super::preorder(tree.root_node(), |n| {
+            let k = n.kind();
+            let string = k.contains("string");
+            let comment = k.contains("comment") || k.contains("doc");
+            let modifier = k.contains("annotation") || k.contains("modifier");
+            assert_eq!(is(n, STRING), string, "{k}");
+            assert_eq!(is(n, COMMENT), comment, "{k}");
+            assert_eq!(is(n, MODIFIER), modifier, "{k}");
+            assert_eq!(is(n, STRING | COMMENT), string || comment, "{k}");
+            seen |= u8::from(string) | u8::from(comment) << 1 | u8::from(modifier) << 2;
+            seen |= u8::from(n.is_error()) << 3;
+            true
+        });
+        assert_eq!(seen, 15, "a kind of each, and an error");
+    }
+
+    /// `Node::parent` of an empty node looks through all levels by recursion.
+    #[test]
+    fn a_missing_node_far_down_has_a_parent() {
+        for (unit, parent) in [
+            ("!", "unary_expression"),
+            ("if (a) ", "expression_statement"),
+        ] {
+            let src = format!("x = 1\n{}", unit.repeat(30_000));
+            let kinds = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let tree = super::parse(&src);
+                    let (n, parent) = super::first_error(&tree).unwrap();
+                    (n.is_missing(), parent.unwrap().kind().to_string())
+                });
+            let kinds = kinds.unwrap().join().unwrap();
+            assert_eq!(kinds, (true, parent.to_string()), "{unit}");
+        }
+    }
+
     /// The scanner's lookaheads past a `{…}` or `(…)` stop after a fixed number of steps, so
     /// lines that each start one and never close it (or hide its close in a slashy string,
     /// which the lookahead doesn't know) parse in linear time, not quadratic.
@@ -671,15 +991,426 @@ mod tests {
             "(a b = (",
             "(a b \\\n",
             "x = (a b // c\n",
+            // the look for a type parameter's `extends` after a line's `<` (#345)
+            "x = 1\n<T, U\n",
             // each unclosed `/*` scanned to the end of the input (#278)
             "x /*\n",
             "(a /*",
             "f(/*",
+            // each operand read the rest of the line for an `else` after it (#312)
+            "if (x) o.f a - ",
+            // each `#` counted its column from the start of the line, or, after a lone
+            // carriage return, from the start of the file
+            "a#",
+            "a # ",
+            "\r#include a",
+            "\rin#include a",
+            // each `/` looked for the end of a slashy string past every escaped one
+            "\\/",
+            // a declaration's names, and the first value to the end of its line
+            "Foo a, b, ",
+            "Foo a, b = ",
+            "x { Foo a, b = (",
         ] {
             let run = |n: usize| {
                 std::hint::black_box(super::parse(&line.repeat(n)));
             };
             crate::scaling::assert_scales_up_to(&format!("{line:?}"), run, 2_000, 256_000, 4, 8);
+        }
+        // each `@` looked past all that follow for an array dimension
+        let run = |n: usize| {
+            std::hint::black_box(super::parse(&format!("f({}", "@".repeat(n))));
+        };
+        crate::scaling::assert_scales_up_to("f(@", run, 2_000, 256_000, 4, 8);
+    }
+
+    /// The scanner looks past a closure, an argument list or an index for what follows it, up
+    /// to 4,000 steps. Nested ones make it look again at each level, so a level takes from
+    /// those steps: within them the time doesn't grow with the square of the depth either.
+    #[test]
+    fn scanner_lookahead_is_linear_in_the_nesting() {
+        for open in ["a{", "${", "a.b f(", "(a?[", "Foo a, b = {"] {
+            let run = |n: usize| {
+                std::hint::black_box(super::parse(&open.repeat(n)));
+            };
+            crate::scaling::assert_scales_up_to(&format!("{open:?}"), run, 200, 800, 4, 8);
+        }
+    }
+
+    /// What follows a command's argument on its line, spaces or a comment, doesn't change how
+    /// the call goes on on the next line (#312); nor does `else` read as an argument.
+    #[test]
+    fn a_command_argument_reads_the_same_with_text_after_it_on_its_line() {
+        for (first, next) in [
+            ("x.url isSnapshot", "    ? 'a'\n    : 'b'\n"),
+            ("x.url y", "    .z()\n"),
+            ("x.url y", "z()\n"),
+            ("if (c) x.y else", "    z()\n"),
+        ] {
+            let shape = |after: &str| {
+                let tree = super::parse(&format!("{first}{after}\n{next}"));
+                assert!(!tree.root_node().has_error(), "{first}{after}");
+                tree.root_node().to_sexp().replace(" (line_comment)", "")
+            };
+            for after in [" ", "\t ", " // c", "// c"] {
+                assert_eq!(shape(after), shape(""), "{first}{after:?}");
+            }
+        }
+    }
+
+    /// Where a line reads as one statement or as two side by side, the grammar scores the
+    /// two lower. Without that the shape of the tree decided, and a comment on the line before
+    /// changed it.
+    #[test]
+    fn a_comment_does_not_change_how_the_next_line_reads() {
+        for next in [
+            "void f() { }\n",
+            "String f()\n{\n  1\n}\n",
+            "byte[] f(x) { }\n",
+            "proguardFiles getDefaultProguardFile('x'), 'y'\n",
+            "version gitVersion()\n",
+            "label name(X)\n",
+            "interface A {\n  int a() // c\n  @N String f()\n}\n",
+            "p++ // c\nMap<S, O> r = [a: 1]\n",
+        ] {
+            let shape = |comment: &str| {
+                let src = format!("a(){comment}\n{next}").replace(" // c", comment);
+                let tree = super::parse(&src);
+                assert!(!tree.root_node().has_error(), "{src}");
+                tree.root_node().to_sexp().replace(" (line_comment)", "")
+            };
+            assert_eq!(shape(" // c"), shape(""), "{next}");
+        }
+    }
+
+    /// Names after a type are a closure's parameters where a `->` follows them, wherever it is.
+    #[test]
+    fn names_before_an_arrow_are_parameters() {
+        for names in [
+            "Foo a, b",
+            "int a, b",
+            "Foo a, b\n ",
+            "Foo a, b /* c */\n /* c */ ",
+            "Foo a,\n b // c\n",
+            "Foo a, b = 2",
+            "Foo a, b = 2\n ",
+            "Foo a, b = 2,\n c",
+            "Foo a, b = [\n 1], c",
+            "Foo a, b = { x -> 1 }, c",
+            "Foo a, b = 1 +\n 2",
+        ] {
+            let src = format!("x {{ {names} -> a }}\n");
+            let tree = super::parse(&src);
+            assert!(!tree.root_node().has_error(), "{src}");
+            let shape = tree.root_node().to_sexp();
+            assert!(shape.contains("(closure_parameters"), "{src}{shape}");
+        }
+    }
+
+    /// The statements of a file: the kind of each, and of what an expression statement holds.
+    fn statement_kinds(src: &str) -> String {
+        let tree = super::parse(src);
+        assert!(!tree.root_node().has_error(), "{src}");
+        let mut c = tree.root_node().walk();
+        let kinds = tree
+            .root_node()
+            .named_children(&mut c)
+            .filter(|n| !n.kind().ends_with("comment"))
+            .map(|n| match n.kind() {
+                "expression_statement" => n.named_child(0).unwrap().kind(),
+                kind => kind,
+            });
+        kinds.collect::<Vec<_>>().join(" ")
+    }
+
+    /// #345: a command call whose first argument starts with a name is one statement. It read
+    /// as two, or with a closure after it as the declaration of a method. Each compared with
+    /// Groovy 2.4, 3, 4 and 5.
+    #[test]
+    fn a_command_call_of_names_is_one_statement() {
+        for src in [
+            "println x",
+            "delete fileTree(dir) { include y }",
+            "task clean() { x }",
+            "a.foo b.c",
+            "a?.foo b",
+            "this.Foo bar",
+            "Foo.bar baz(x)",
+            "_Foo bar",
+            "foo a + b",
+            "foo a as B",
+            "foo a in b",
+            "foo a[0]",
+            "foo a { b }.c()",
+            "foo a(b), c",
+            "foo a, b",
+            "foo a, b = 1",
+            "Foo.bar a, b",
+            "_Foo a, b",
+            "this.Foo a, b",
+            "Foo a, 1",
+            "Foo a, b.c",
+            "Foo a, b + 1",
+            "Foo a, b\n  .c()",
+        ] {
+            assert_eq!(statement_kinds(src), "command_chain", "{src}");
+        }
+        // the type of a declaration is a primitive or starts with a capital letter
+        for src in [
+            "Foo a",
+            "java.util.List a",
+            "int a",
+            "Foo a // c",
+            "Foo a, b",
+            "int a, b, c",
+            "double a,\n  b // c",
+            "java.util.List a, b",
+            "Foo a, b = 1",
+            "int a, b = f(1, 2), c",
+            "int a, b = { c -> c }",
+            "Foo a /* c */, /* c */ b // c",
+            "Foo a, // c\n  b /* c */",
+        ] {
+            assert_eq!(statement_kinds(src), "local_variable_declaration", "{src}");
+        }
+        for (src, kinds) in [
+            // methods, a value, a call of another line
+            ("Foo bar(dir) { x }", "method_declaration"),
+            ("void bar(dir) { x }", "method_declaration"),
+            ("int bar(dir) { x }", "method_declaration"),
+            ("def bar(dir) { x }", "method_declaration"),
+            ("foo a = 1", "local_variable_declaration"),
+            ("foo\nbar(x) { y }", "identifier method_invocation"),
+            ("foo\nbar", "identifier identifier"),
+            ("foo; bar", "identifier identifier"),
+            ("a.b c\n-1", "command_chain unary_expression"),
+            ("a.b c\n++i", "command_chain unary_update_expression"),
+            // `foo(a).b(c)`, which still reads as a statement for each name
+            ("foo a b c", "identifier identifier identifier identifier"),
+        ] {
+            assert_eq!(statement_kinds(src), kinds, "{src}");
+        }
+        let kinds = |src: &str| super::parse(src).root_node().to_sexp();
+        assert!(!kinds("x { foo a -> b }").contains("command_chain (identifier) argument: (id"));
+        assert!(kinds("x { Foo a, Bar b -> c }").contains("closure_parameters"));
+    }
+
+    /// #345: `f { }.g()` calls `g` on what `f` returns, not on the closure.
+    #[test]
+    fn what_follows_a_closure_is_done_to_the_calls_result() {
+        for (src, kind) in [
+            ("f { x }.g()", "method_invocation"),
+            ("f { x }\n    .g()", "method_invocation"),
+            ("f { x }.y", "field_access"),
+            ("f { x } == 1", "binary_expression"),
+            ("f { x }[0]", "subscript_expression"),
+            ("f { x }", "command_chain"),
+            ("f { x }, y", "command_chain"),
+            ("f { x }\n[1]", "command_chain list_literal"),
+        ] {
+            assert_eq!(statement_kinds(src), kind, "{src}");
+        }
+    }
+
+    /// #399: a line that starts with a sign is a statement, but not in parentheses or brackets
+    /// or after an operator.
+    #[test]
+    fn a_line_that_starts_with_a_sign_is_a_statement() {
+        for (src, kinds) in [
+            ("a || b\n-5 || 0", "binary_expression binary_expression"),
+            ("a = b\n+ 'c'", "assignment_expression unary_expression"),
+            ("foo a\n- b", "command_chain unary_expression"),
+            ("a\n++b", "identifier unary_update_expression"),
+            ("a\n\n// c\n--b", "identifier unary_update_expression"),
+            ("a = (b\n- c)", "assignment_expression"),
+            ("a = [b\n- c, d\n+ e]", "assignment_expression"),
+            ("f(a\n- b)", "method_invocation"),
+            ("a = b +\n-c", "assignment_expression"),
+            ("a \\\n- b", "binary_expression"),
+            ("a\n-= b", "assignment_expression"),
+        ] {
+            assert_eq!(statement_kinds(src), kinds, "{src}");
+        }
+        let parses = |src: &str| !super::parse(src).root_node().has_error();
+        assert!(parses("f { a, b\n-> c }"));
+        // Groovy rejects this one in every version
+        assert!(parses("class A { def a = 1 }"));
+        assert!(!parses("class A {\n  def a = 1\n  - 2\n}"));
+        assert!(parses("class A {\n  def a = (1\n  - 2)\n}"));
+    }
+
+    /// #345: a block comment between two statements reads as spaces would.
+    #[test]
+    fn a_block_comment_before_a_statement_ends_the_one_before_it() {
+        for (comment, kinds) in [
+            ("a()\n/* c */ foo (x)", 2),
+            ("a()\n/* c */ (x)", 2),
+            ("a()\n/** c */ foo (x)", 2),
+            ("a()\n/* c\n */ [x]", 2),
+            ("a = b\n/* c */ foo", 2),
+            ("a()\n/* c */ .foo (x)", 1),
+            ("a()\n/* c */ as Foo", 1),
+            ("a(b)\n/* c */ + c", 2),
+            ("a(b)\n/* c */ * c", 1),
+        ] {
+            let from = comment.find("/*").unwrap();
+            let to = comment.find("*/").unwrap() + 2;
+            let blank: String = comment[from..to]
+                .chars()
+                .map(|c| if c == '\n' { c } else { ' ' })
+                .collect();
+            let blank = format!("{}{blank}{}", &comment[..from], &comment[to..]);
+            let read = statement_kinds(comment);
+            assert_eq!(read, statement_kinds(&blank), "{comment}");
+            assert_eq!(read.split(' ').count(), kinds, "{comment}");
+        }
+    }
+
+    /// A `;` after a whole statement changes nothing: each of these lines could also have
+    /// been read together with the next one, or its `{ }` as a closure.
+    #[test]
+    fn a_statement_reads_the_same_with_a_semicolon_after_it() {
+        for (first, next) in [
+            ("if (a) return", "[1].each { b }"),
+            ("def x = (a)", "[k: x]"),
+            ("def x = (a)", "!x"),
+            ("p++", "Map<A, B> f(x) { x }"),
+            ("p++", "Map<A, B> r = [:]"),
+            ("if (k) {\n  F<A> f = a -> a.b()", "  b(f)\n}"),
+            ("def k() {\n  println x", "  (a)\n}"),
+            ("k {\n  delete tree(d) { f ->\n    a()", "    b()\n  }\n}"),
+        ] {
+            let shape = |end: &str| {
+                let src = format!("{first}{end}\n{next}\n");
+                let tree = super::parse(&src);
+                assert!(!tree.root_node().has_error(), "{src}");
+                tree.root_node().to_sexp()
+            };
+            assert_eq!(shape(""), shape(";"), "{first} | {next}");
+        }
+    }
+
+    #[test]
+    fn a_file_past_the_step_limit_does_not_parse() {
+        // each cast or lambda redoes the ones around it (#312)
+        for link in ["(int) ", "(a) -> "] {
+            assert!(
+                !super::parse(&format!("x = {}1\n", link.repeat(500)))
+                    .root_node()
+                    .has_error()
+            );
+            // starts with a character of several bytes, which the ERROR covers whole
+            let src = format!("\u{e9} = {}1\n", link.repeat(8_000));
+            let tree = super::parse(&src);
+            assert!(tree.root_node().has_error(), "{link}");
+            let (errors, total) = crate::syntax::check(std::path::Path::new(""), &src);
+            assert_eq!(total, 1, "{link}");
+            assert_eq!(errors[0].message, crate::syntax::GAVE_UP);
+            let (dir, name) = (std::env::temp_dir(), std::process::id());
+            // a walk still takes it: the shebang isn't where the error is
+            for name in [
+                format!("Jenkinsfile_{name}"),
+                format!(".{name}-Jenkinsfile"),
+            ] {
+                let path = dir.join(name);
+                std::fs::write(&path, format!("#!/usr/bin/env groovy\n{src}")).unwrap();
+                let walked = crate::is_walked_file(&path);
+                std::fs::remove_file(&path).unwrap();
+                assert!(walked, "{}", path.display());
+            }
+            assert!(crate::lint::lint(&src).is_err(), "{link}");
+        }
+        // and the parser starts afresh on the next file
+        assert!(!super::parse("x = 1\n").root_node().has_error());
+    }
+
+    #[test]
+    fn a_file_of_endless_errors_does_not_parse() {
+        // (#411) Two that run into the limit on lists, and two into the one on what errors
+        // leave open, with few lists by then. If those fail after an update of tree-sitter,
+        // look at the sizes in work.rs.
+        for (signs, by_lists) in [("}-", true), (",+", true), ("{!}", false), ("%$<", false)] {
+            let src = signs.repeat(65_536 / signs.len());
+            let (errors, total) = crate::syntax::check(std::path::Path::new(""), &src);
+            assert_eq!((total, errors[0].line), (1, 1), "{signs}");
+            assert_eq!(errors[0].message, crate::syntax::GAVE_UP, "{signs}");
+            assert!(crate::lint::lint(&src).is_err(), "{signs}");
+            let limits = super::Limits::of(&src);
+            let (lists, open) = work(&src);
+            assert_eq!(lists > limits.lists, by_lists, "{signs}");
+            assert_eq!(open > limits.open, !by_lists, "{signs}");
+            // it stopped soon after the limit
+            assert!(lists < 2 * limits.lists, "{signs}");
+            assert!(open < 2 * limits.open, "{signs}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_file_past_a_limit_is_known_for_one() {
+        // the two that make the most lists for their length
+        for signs in [";-}", "};!"] {
+            let of = |bytes: usize| {
+                let src = signs.repeat(bytes / signs.len());
+                let limits = super::Limits::of(&src);
+                let whole = super::PARSER
+                    .with_borrow_mut(|p| super::parse_within(p, &src, &limits).is_some());
+                (whole, super::gave_up(&src, &super::parse(&src)))
+            };
+            assert_eq!(of(500), (true, false), "{signs}");
+            assert_eq!(of(1_000), (false, true), "{signs}");
+        }
+    }
+
+    /// The lists and what errors leave open, of one parse of `src`.
+    fn work(src: &str) -> (usize, usize) {
+        super::PARSER.with_borrow_mut(|p| super::parse_within(p, src, &super::Limits::of(src)));
+        (crate::work::lists(), crate::work::open())
+    }
+
+    #[test]
+    fn a_file_with_many_errors_keeps_their_positions() {
+        let method = "  def f(int a) {\n    if (a) { return [a: 1, b: \"${a}\"] }\n    g(a)\n  }\n";
+        // one error in a long file, and one in each of 2,000 methods
+        let methods = method.repeat(2_000);
+        let one = format!("class A {{\n{methods}  def x = = 1\n{methods}}}\n");
+        let each = format!("class A {{\n{}}}\n", methods.replace("g(a)", "g(a"));
+        for (src, line) in [(one, 8_002), (each, 4)] {
+            let (errors, _) = crate::syntax::check(std::path::Path::new(""), &src);
+            assert!(errors[0].line.abs_diff(line) <= 1, "{}", errors[0].line);
+            let limits = super::Limits::of(&src);
+            let (lists, open) = work(&src);
+            assert!(lists * 10 < limits.lists, "{lists}");
+            assert!(open * 5 < limits.open, "{open}");
+        }
+        // code without an error leaves nothing open
+        assert_eq!(work(&method.repeat(100)).1, 0);
+    }
+
+    #[test]
+    fn work_is_the_same_whatever_was_parsed_before() {
+        let src = "{!}".repeat(500);
+        let first = std::thread::scope(|s| s.spawn(|| work(&src).1).join().unwrap());
+        assert!(first > 0);
+        for before in ["foo { a(1) }\n", "}-", "(", "{!}"] {
+            work(&before.repeat(1_000));
+            assert_eq!(work(&src).1, first, "{before}");
+        }
+    }
+
+    #[test]
+    fn locator_finds_what_a_lookup_from_the_root_finds() {
+        let src =
+            "class A {\n  def f(x) { return [a: \"${x ? 1 : 'b\\n'}\", b: { y -> y }] }\n}\n// c\n";
+        let tree = super::parse(src);
+        let root = tree.root_node();
+        let mut l = super::Locator::new(root);
+        for i in 0..src.len() {
+            let mut up = root.descendant_for_byte_range(i, i + 1);
+            for n in l.at(i) {
+                assert_eq!(Some(n), up, "at {i}");
+                up = n.parent();
+            }
+            assert_eq!(up, None, "at {i}");
         }
     }
 

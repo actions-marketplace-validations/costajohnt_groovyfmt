@@ -4,6 +4,7 @@
 //! accepted, so a wrong heuristic below yields `Skipped`, never a corrupted file.
 
 use crate::equiv::whitespace_only;
+use crate::kind;
 use crate::text;
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -35,9 +36,22 @@ pub struct Style {
     pub use_tabs: bool,
     /// Also normalize the spaces between tokens within a line (see `spacing`).
     pub normalize_spacing: bool,
+    /// The spaces around the `:` of a map entry, with `normalize_spacing`.
+    pub map_entry_colon: MapColon,
     /// Wrap lines longer than this many columns where that is safe (see `wrap`); `None`
     /// never adds a line break.
     pub max_line_length: Option<usize>,
+    /// The text is a Nextflow script (see `Style::of`).
+    pub nextflow: Nextflow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Nextflow {
+    #[default]
+    No,
+    Yes,
+    /// One read without its types (`nextflow::Types`), which the tree doesn't have.
+    Typed,
 }
 
 impl Default for Style {
@@ -48,12 +62,88 @@ impl Default for Style {
             indent_after_labels: false,
             use_tabs: false,
             normalize_spacing: false,
+            map_entry_colon: MapColon::default(),
             max_line_length: None,
+            nextflow: Nextflow::No,
         }
     }
 }
 
+/// Which sides of the `:` of a map entry or named argument have a space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapColon {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl Default for MapColon {
+    /// `key: value`
+    fn default() -> Self {
+        MapColon {
+            before: false,
+            after: true,
+        }
+    }
+}
+
+impl MapColon {
+    /// The names of `map_entry_colon`.
+    const NAMES: [(&'static str, MapColon); 4] = [
+        ("after", MapColon::new(false, true)),
+        ("before", MapColon::new(true, false)),
+        ("both", MapColon::new(true, true)),
+        ("none", MapColon::new(false, false)),
+    ];
+
+    pub const fn new(before: bool, after: bool) -> MapColon {
+        MapColon { before, after }
+    }
+
+    pub fn from_name(name: &str) -> Option<MapColon> {
+        let of = Self::NAMES.iter().find(|(n, _)| *n == name);
+        of.map(|(_, c)| *c)
+    }
+
+    pub fn name(self) -> &'static str {
+        let of = Self::NAMES.iter().find(|(_, c)| *c == self);
+        of.map_or("after", |(n, _)| n)
+    }
+}
+
 impl Style {
+    /// The style for the file at `path`. A Nextflow script is never wrapped, and code below a
+    /// label is indented as its author has it (`LabelCache::under`).
+    pub fn of(&self, path: &std::path::Path) -> Style {
+        if !crate::nextflow::is_script(path) {
+            return *self;
+        }
+        Style {
+            max_line_length: None,
+            nextflow: Nextflow::Yes,
+            ..*self
+        }
+    }
+
+    fn parse(&self, src: &str) -> (Tree, crate::nextflow::Types) {
+        if self.nextflow == Nextflow::No {
+            (crate::parse(src), Default::default())
+        } else {
+            crate::nextflow::parse_script(src)
+        }
+    }
+
+    /// The columns between tab stops, as `spacing` counts them.
+    fn tab(&self) -> usize {
+        if self.use_tabs { self.indent.max(1) } else { 8 }
+    }
+
+    /// Whether `out` is `src` with only the whitespace changed that formatting may change.
+    fn keeps(&self, before: (&str, &Tree), after: (&str, &Tree), same_shape: bool) -> bool {
+        let nextflow = self.nextflow != Nextflow::No;
+        whitespace_only(before, after, same_shape || nextflow)
+            && (!nextflow || crate::nextflow::kept(before, after, self.nextflow == Nextflow::Typed))
+    }
+
     /// Leading whitespace for `cols` columns of indentation.
     fn pad(&self, cols: usize) -> String {
         if self.use_tabs {
@@ -80,7 +170,7 @@ impl Style {
 /// (see `off_lines`), which formats the rest as `--lines` does.
 pub fn format(src: &str, style: &Style) -> Outcome {
     lone_cr(src, |src| {
-        if off_lines(src).is_empty() {
+        if off_lines(src, style).is_empty() {
             format_with(src, style, None, reindent)
         } else {
             format_lines(src, style, &[(1, usize::MAX)])
@@ -124,7 +214,17 @@ fn format_with(
             Outcome::Formatted(String::new())
         };
     }
-    let tree = crate::parse(src);
+    let (tree, types) = style.parse(src);
+    // spacing would take a type for the space between two tokens
+    let style = &if types.is_empty() {
+        *style
+    } else {
+        Style {
+            normalize_spacing: false,
+            nextflow: Nextflow::Typed,
+            ..*style
+        }
+    };
     // the grammar joins a line ending in `A.<T>` to the next, which Groovy rejects (#241)
     if tree.root_node().has_error()
         || !crate::syntax::split_type_arguments(src, tree.root_node()).is_empty()
@@ -135,6 +235,22 @@ fn format_with(
         Ok(v) => v,
         Err(skip) => return skip,
     };
+    // Trailing spaces can decide how the grammar reads a call that goes on on the next line
+    // (`foo x ` then `? 1 : 2`), so with them gone the tree may be another one, and spacing and
+    // wrapping, which keep the tree, were refused or would be. Start again from this text, whose
+    // tree they do keep; otherwise only a second run would apply them (#312). Not for
+    // `--lines`, whose rows are this text's.
+    let reads_anew = (used.normalize_spacing != style.normalize_spacing
+        || (style.max_line_length.is_some() && !used.normalize_spacing))
+        && out != src
+        && rows.is_none()
+        && !crate::equiv::has_shape(&out_tree, &crate::equiv::shape(&tree, &[]));
+    if reads_anew {
+        return match format_with(&out, style, rows, reindent) {
+            Outcome::Unchanged => Outcome::Formatted(out),
+            other => other,
+        };
+    }
     let out = match style.max_line_length {
         Some(limit) => wrapped(src, &tree, (out, &out_tree), &used, limit, rows, &reindent),
         None => out,
@@ -158,8 +274,8 @@ fn unwrapped(
     if out == src {
         return Ok((out, tree.clone(), *style));
     }
-    let out_tree = crate::parse(&out);
-    if !whitespace_only((src, tree), (&out, &out_tree), style.normalize_spacing) {
+    let out_tree = style.parse(&out).0;
+    if !style.keeps((src, tree), (&out, &out_tree), style.normalize_spacing) {
         if style.normalize_spacing {
             // spacing changed how the code parses: format the file without it
             let plain = Style {
@@ -212,12 +328,7 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
     let mut out: Vec<(String, &str)> = Vec::new();
     // per output line, for `spacing`: its text's source offset and indent length
     let mut bodies: Vec<Option<(usize, usize)>> = Vec::new();
-    // tab stops, as `spacing` counts them
-    let tab = if style.use_tabs {
-        style.indent.max(1)
-    } else {
-        8
-    };
+    let tab = style.tab();
     // the lines with a tab after their indent that moved off their tab stops (see below)
     let mut shifted: Vec<Option<(usize, usize)>> = Vec::new();
     let mut line_start = 0usize;
@@ -228,6 +339,12 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
     let mut walk = Walk::new(root);
     let segments: Vec<&str> = src.split('\n').collect();
     let last = segments.len() - 1;
+    let sections = if style.nextflow == Nextflow::No {
+        Vec::new()
+    } else {
+        crate::nextflow::sections(tree, src)
+    };
+    let mut sections = sections.into_iter().peekable();
 
     for (i, raw) in segments.iter().enumerate() {
         let line_end = line_start + raw.len(); // offset of the '\n' (or EOF)
@@ -242,12 +359,23 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
         let lead = content.len() - content.trim_start_matches([' ', '\t']).len();
         let pos = line_start + lead;
         let body = &content[lead..];
+        while sections.next_if(|s| s.end <= i).is_some() {}
+        let section = sections.peek().filter(|s| s.start <= i);
 
-        if inside_token(&mut walk, line_start, src) {
-            // Line begins inside a multi-line string or comment: emit verbatim.
+        if section.is_some_and(|s| s.start < i) {
             row_indent.push(style.cols(&content[..lead]));
             verbatim.push(true);
             out.push((content.to_string(), eol));
+            bodies.push(None);
+            shifted.push(None);
+        } else if inside_token(&mut walk, line_start, src) {
+            // Line begins inside a multi-line string or comment: emit verbatim, but for the
+            // whitespace after its end.
+            row_indent.push(style.cols(&content[..lead]));
+            verbatim.push(true);
+            let keep = keeps_trailing(&mut walk, line_end, src, style);
+            let text = if keep { content } else { content.trim_end() };
+            out.push((text.to_string(), eol));
             bodies.push(None);
             shifted.push(None);
         } else if body.trim().is_empty() {
@@ -270,23 +398,25 @@ fn reindent(src: &str, tree: &Tree, style: &Style) -> Result<String, &'static st
             if indent > MAX_INDENT {
                 return Err("nesting too deep to format");
             }
-            let keep_trailing = line_end < src.len() && inside_token(&mut walk, line_end, src);
-            let text = if keep_trailing { body } else { body.trim_end() };
+            let keep = section.is_some() || keeps_trailing(&mut walk, line_end, src, style);
+            let text = if keep { body } else { body.trim_end() };
             row_indent.push(indent);
             verbatim.push(false);
             let pad = style.pad(indent);
-            bodies.push(Some((pos, pad.len())));
+            bodies.push(section.is_none().then_some((pos, pad.len())));
             // a tab after the indent of a line whose indent moved by other than a whole tab
             // stop would no longer line up with the lines around it (#133)
             let moved = crate::spacing::width_at(&content[..lead], 0, tab) % tab
                 != crate::spacing::width_at(&pad, 0, tab) % tab;
-            shifted.push((moved && text.contains('\t')).then_some((pos, pad.len())));
+            // a type is no space between tokens
+            let respaced = section.is_none() && style.nextflow != Nextflow::Typed;
+            shifted.push((moved && respaced && text.contains('\t')).then_some((pos, pad.len())));
             out.push((pad + text, eol));
         }
         line_start = line_end + 1;
     }
     if style.normalize_spacing {
-        if !crate::spacing::respace(src, tree, &mut out, &bodies, tab) {
+        if !crate::spacing::respace(src, tree, &mut out, &bodies, tab, style.map_entry_colon) {
             return Err("spacing did not settle");
         }
     } else if shifted.iter().any(Option::is_some) {
@@ -317,7 +447,19 @@ fn is_spock_label(n: Node, src: &str) -> bool {
 /// Start byte of each block's first Spock label (`None`: no label), computed once per block
 /// so the `indent_after_labels` check is a comparison rather than a sibling scan per line.
 #[derive(Default)]
-struct LabelCache(std::collections::HashMap<usize, Option<usize>>);
+struct LabelCache(
+    std::collections::HashMap<usize, Option<usize>>,
+    std::collections::HashMap<usize, Vec<Label>>,
+);
+
+/// A label of a Nextflow script: where it starts, its line's indent, that of the label it is
+/// itself below and deeper than, and whether its author indented what follows it deeper.
+struct Label {
+    start: usize,
+    column: usize,
+    group: Option<usize>,
+    deeper: bool,
+}
 
 impl LabelCache {
     fn first_label(&mut self, block: Node, src: &str) -> Option<usize> {
@@ -329,11 +471,100 @@ impl LabelCache {
                 .map(|n| n.start_byte())
         })
     }
+
+    /// How many levels deeper than the statements of `block` in a Nextflow script `n` goes, a
+    /// label, statement or comment that starts a line: `exec:`, `main:` and the branches of
+    /// `branch { }` are written both ways. What comes first below a label decides for all of
+    /// it, so that it stays in line. A comment as far left as a label belongs to the next one.
+    fn under(&mut self, block: Node, n: Node, src: &str, style: &Style) -> usize {
+        let tab = style.tab();
+        let labels = self
+            .1
+            .entry(block.id())
+            .or_insert_with(|| Label::all(block, src, tab));
+        let at = labels.partition_point(|l| l.start <= n.start_byte());
+        let Some(label) = at.checked_sub(1).map(|i| &labels[i]) else {
+            return 0;
+        };
+        if label.start == n.start_byte() {
+            return label.group.is_some().into();
+        }
+        let comment = column(n, src, tab).filter(|_| kind::is(n, kind::COMMENT));
+        let below = |at: usize| comment.is_none_or(|c| c > at);
+        usize::from(label.group.is_some_and(below))
+            + usize::from(label.deeper && below(label.column))
+    }
+}
+
+impl Label {
+    fn all(block: Node, src: &str, tab: usize) -> Vec<Label> {
+        let mut out: Vec<Label> = Vec::new();
+        let mut open = false; // nothing below the last label yet
+        let mut group = None; // the column of a label with deeper ones below it
+        for n in crate::nextflow::statements(block) {
+            if kind::is(n, kind::COMMENT) {
+                continue;
+            }
+            let at = column(n, src, tab);
+            let is_label = n.kind() == "labeled_statement";
+            if let Some(label) = out.last_mut().filter(|_| open)
+                && let Some(at) = at
+            {
+                label.deeper = at > label.column;
+                if is_label && label.deeper && label.group.is_none() {
+                    group = Some(label.column);
+                }
+            }
+            if is_label {
+                group = group.filter(|g| at.is_none_or(|at| at > *g));
+                out.push(Label {
+                    start: n.start_byte(),
+                    column: at.unwrap_or(0),
+                    group,
+                    deeper: false,
+                });
+                open = at.is_some();
+            } else if at.is_some() {
+                open = false;
+            }
+        }
+        out
+    }
+}
+
+/// The indent of the line that `n` starts, in columns; None if something is before `n` on it.
+fn column(n: Node, src: &str, tab: usize) -> Option<usize> {
+    let before = &src[n.start_byte() - n.start_position().column..n.start_byte()];
+    let blank = before.bytes().all(|b| matches!(b, b' ' | b'\t'));
+    blank.then(|| crate::spacing::width_at(before, 0, tab))
 }
 
 /// A node, and whether its nearest earlier sibling that isn't a comment is an annotation or
 /// modifier (a trailing comment after `@Requires(x) // why` is a sibling node too).
 type Step<'t> = (Node<'t>, bool);
+
+/// A line's first leaf and its ancestors, root first: the ones the walk holds, then those
+/// below them that start with the line. Not one list, since a copy per line is quadratic on a
+/// chain, which nests once per link (#311).
+struct Path<'a, 't> {
+    held: &'a [Step<'t>],
+    below: Vec<Step<'t>>,
+}
+
+impl Path<'_, '_> {
+    fn len(&self) -> usize {
+        self.held.len() + self.below.len()
+    }
+}
+
+impl<'t> std::ops::Index<usize> for Path<'_, 't> {
+    type Output = Step<'t>;
+    fn index(&self, i: usize) -> &Step<'t> {
+        self.held
+            .get(i)
+            .unwrap_or_else(|| &self.below[i - self.held.len()])
+    }
+}
 
 /// The nodes holding a byte offset, for offsets asked about in increasing order. One cursor
 /// moves forward through the tree, so a pass over every line is linear. Asking the tree
@@ -344,6 +575,8 @@ struct Walk<'t> {
     cursor: TreeCursor<'t>,
     /// The cursor's node and its ancestors, root first.
     stack: Vec<Step<'t>>,
+    /// For each of `stack`, the start of the outermost string, comment or leaf at or above it.
+    tokens: Vec<Option<usize>>,
     /// Every child of the cursor's node ends at or before the last offset asked about.
     done: bool,
 }
@@ -353,8 +586,16 @@ impl<'t> Walk<'t> {
         Walk {
             cursor: root.walk(),
             stack: vec![(root, false)],
+            tokens: vec![token_start(root)],
             done: false,
         }
+    }
+
+    /// Whether the offset last asked about is in a comment that isn't part of a string.
+    fn in_comment(&self) -> bool {
+        self.stack.last().is_some_and(|(n, _)| {
+            kind::is(*n, kind::COMMENT) && self.tokens.last() == Some(&Some(n.start_byte()))
+        })
     }
 
     /// The nodes whose range holds `byte`, root first and the root always, as
@@ -367,17 +608,19 @@ impl<'t> Walk<'t> {
             if depth > 1 && n.end_byte() <= byte {
                 // wholly before `byte`: on to the next sibling, or back up after the last one
                 if self.cursor.goto_next_sibling() {
-                    let k = n.kind();
-                    let after = if k.contains("comment") {
+                    let after = if kind::is(n, kind::COMMENT) {
                         self.stack[depth - 1].1
                     } else {
-                        k.contains("annotation") || k.contains("modifier")
+                        kind::is(n, kind::MODIFIER)
                     };
                     self.stack[depth - 1] = (self.cursor.node(), after);
+                    self.tokens.pop();
+                    self.push_token();
                     self.done = false;
                 } else {
                     self.cursor.goto_parent();
                     self.stack.pop();
+                    self.tokens.pop();
                     self.done = true;
                 }
             } else if n.start_byte() > byte {
@@ -385,12 +628,26 @@ impl<'t> Walk<'t> {
                 break depth.saturating_sub(1).max(1);
             } else if !self.done && self.cursor.goto_first_child() {
                 self.stack.push((self.cursor.node(), false));
+                self.push_token();
             } else {
                 break depth;
             }
         };
         &self.stack[..keep]
     }
+
+    /// The entry of `tokens` for the cursor's node, the entries above it being there.
+    fn push_token(&mut self) {
+        let above = self.tokens.last().copied().flatten();
+        self.tokens
+            .push(above.or_else(|| token_start(self.cursor.node())));
+    }
+}
+
+/// Where `n` starts, if it is a string, a comment or a leaf.
+fn token_start(n: Node) -> Option<usize> {
+    // ponytail: kind-name sniffing is grammar-specific; the token check in format() catches misses.
+    (n.child_count() == 0 || kind::is(n, kind::STRING | kind::COMMENT)).then(|| n.start_byte())
 }
 
 /// True when `byte` falls strictly inside a string or comment token (not at its first byte).
@@ -398,26 +655,29 @@ fn inside_token(walk: &mut Walk, byte: usize, src: &str) -> bool {
     if byte >= src.len() {
         return false;
     }
-    walk.seek(byte).iter().any(|(node, _)| {
-        let k = node.kind();
-        // ponytail: kind-name sniffing is grammar-specific; the token check in format() catches misses.
-        node.start_byte() < byte
-            && (node.child_count() == 0
-                || k.contains("string")
-                || k.contains("comment")
-                || k.contains("doc"))
-    })
+    // the outermost starts first, so it decides for all of them
+    let depth = walk.seek(byte).len();
+    walk.tokens[depth - 1].is_some_and(|start| start < byte)
 }
 
-/// The leaf at `pos` and its ancestors, root first.
-fn leaf_path<'t>(walk: &mut Walk<'t>, pos: usize) -> Vec<Step<'t>> {
-    let mut path = walk.seek(pos).to_vec();
+/// Whether the whitespace before `line_end` stays: it is in a string, or in a comment that
+/// `normalize_spacing` doesn't clean up.
+fn keeps_trailing(walk: &mut Walk, line_end: usize, src: &str, style: &Style) -> bool {
+    inside_token(walk, line_end, src) && !(style.normalize_spacing && walk.in_comment())
+}
+
+/// The leaf at `pos` and its ancestors.
+fn leaf_path<'a, 't>(walk: &'a mut Walk<'t>, pos: usize) -> Path<'a, 't> {
+    let mut path = Path {
+        held: walk.seek(pos),
+        below: Vec::new(),
+    };
     while let Some(c) = path[path.len() - 1]
         .0
         .child(0)
         .filter(|c| c.start_byte() == pos)
     {
-        path.push((c, false));
+        path.below.push((c, false));
     }
     path
 }
@@ -426,7 +686,7 @@ fn leaf_path<'t>(walk: &mut Walk<'t>, pos: usize) -> Vec<Step<'t>> {
 /// plus one step, except closers, `else`/`catch`/`finally`, Spock labels, and lines after
 /// annotations. `path` is the line's first leaf and its ancestors, root first.
 fn indent_for(
-    path: &[Step],
+    path: &Path,
     src: &str,
     row_indent: &[usize],
     verbatim: &[bool],
@@ -506,10 +766,9 @@ fn indent_for(
     // that line's indent is the string's text, so indent from the statement around it (#144).
     if verbatim.get(anchor_row) == Some(&true)
         && a.child(0).is_some_and(|c| text(c, src) == "{")
-        && let Some(r) = path[..i - 1]
-            .iter()
+        && let Some(r) = (0..i - 1)
             .rev()
-            .map(|(n, _)| n.start_position().row)
+            .map(|k| path[k].0.start_position().row)
             .find(|&r| r < anchor_row && verbatim.get(r) == Some(&false))
     {
         anchor_row = r;
@@ -531,6 +790,19 @@ fn indent_for(
     if closes_anchor || opens_body || after_annotation || continues {
         return base;
     }
+    if style.nextflow != Nextflow::No {
+        // the block, in which the statement right after a label is part of the label's
+        let block = (0..i).rev().map(|k| path[k].0);
+        let block = { block }.find(|n| n.kind() != "labeled_statement");
+        let depth = block.map_or(0, |b| labels.under(b, child, src, style));
+        if a.kind() == "labeled_statement" {
+            let label = block.map_or(0, |b| labels.under(b, a, src, style));
+            return base + depth.saturating_sub(label) * step;
+        }
+        if depth > 0 {
+            return base + (1 + depth) * step;
+        }
+    }
     // The statement right after a label (`when:` then a newline) hangs off the label.
     if a.kind() == "labeled_statement" {
         let deeper = style.indent_after_labels && is_spock_label(a, src);
@@ -538,6 +810,7 @@ fn indent_for(
     }
     // Later statements of a Spock block are siblings that follow the block's first label.
     if style.indent_after_labels
+        && style.nextflow == Nextflow::No
         && child.kind() != "labeled_statement"
         && labels
             .first_label(a, src)
@@ -764,6 +1037,18 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_after_the_shebang_goes() {
+        // #438: the token guard took the `#!` line without its space for another token
+        let want = "#!/usr/bin/env groovy\nif (x) {\n    f(1)\n}\n";
+        for end in [" ", "\t ", ""] {
+            let src = format!("#!/usr/bin/env groovy{end}\nif (x) {{\nf(1)\n}}\n");
+            assert_eq!(fmt(&src), want, "{end:?}");
+        }
+        assert_eq!(fmt(want), want, "idempotent");
+        assert_eq!(fmt("#!groovy \r\na()\r\n"), "#!groovy\r\na()\r\n");
+    }
+
+    #[test]
     fn token_guard_sees_whitespace_inside_strings_and_comments() {
         // the safety net that turns a formatter bug into Skipped instead of a changed file
         let toks = |s: &str| {
@@ -881,6 +1166,27 @@ mod tests {
     #[test]
     fn trailing_whitespace_inside_multiline_tokens_survives() {
         let src = "def s = '''abc   \nx'''\n/* a   \n b */\n";
+        assert_eq!(format(src, &Style::default()), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn trailing_whitespace_after_multiline_tokens_goes() {
+        let src = "def s = '''a \nb ''' \t\n/* a \n b */  \nx()\n/* c \n */  y()  \n";
+        let want = "def s = '''a \nb '''\n/* a \n b */\nx()\n/* c \n */  y()\n";
+        assert_eq!(fmt(src), want);
+    }
+
+    /// Only with `normalize_spacing`, and never in a string.
+    #[test]
+    fn trailing_whitespace_in_comments() {
+        let style = Style {
+            normalize_spacing: true,
+            ..Style::default()
+        };
+        let src = "/**  \r\n * a\t\r\n * \r\n \r\n */\ndef f() { } /* b \n c */\ndef s = \"\"\"d \n${x /* e \n */} \n\"\"\"\ndef t = '''/* \n */ \n'''\n";
+        let want = "/**\r\n * a\r\n *\r\n\r\n */\ndef f() { } /* b\n c */\ndef s = \"\"\"d \n${x /* e \n */} \n\"\"\"\ndef t = '''/* \n */ \n'''\n";
+        assert_eq!(format(src, &style), Outcome::Formatted(want.into()));
+        assert_eq!(format(want, &style), Outcome::Unchanged);
         assert_eq!(format(src, &Style::default()), Outcome::Unchanged);
     }
 
@@ -1003,6 +1309,43 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_space_that_changes_the_parse_doesnt_hold_formatting_back() {
+        // #312: the first run left `y=1`, and the second formatted it
+        let respace = Style {
+            normalize_spacing: true,
+            ..Style::default()
+        };
+        let wrap = Style {
+            max_line_length: Some(40),
+            ..Style::default()
+        };
+        let long = "call(aaaaaaaaaa, bbbbbbbbbb, cccccccccc, dddddddddd)";
+        for next in ["? 1 : 2", "?: 2", ".bar()"] {
+            for (style, line, want) in [
+                (&respace, "y=1", "y = 1"),
+                (&wrap, long, "call(\n        aaaaaaaaaa,"),
+            ] {
+                let src = format!("def f(x) {{\n  foo x \n    {next}\n  {line}\n}}\n");
+                let Outcome::Formatted(out) = format(&src, style) else {
+                    panic!("{src}");
+                };
+                assert!(out.contains(want), "{out}");
+                assert_eq!(format(&out, style), Outcome::Unchanged, "{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_chains_stay_linear() {
+        // #311: 8,000 links took over 4 s in a release build, each line copying the path to it
+        let run = |n: usize| {
+            let src = format!("a{}\n", "\n    .b".repeat(n));
+            assert_eq!(fmt(&src), src);
+        };
+        crate::scaling::assert_scales_up_to("chains", run, 1_000, 64_000, 4, 8);
+    }
+
+    #[test]
     fn indented_comment_runs_stay_linear() {
         // a sibling walk-back per line took over 120 s on 4000 lines in a release build
         let run = |n: usize| {
@@ -1028,6 +1371,22 @@ mod tests {
             fmt(src),
             "def 'x'() {\n    when:\n    def a = 1\n    then:\n    a == 1\n}\n"
         );
+    }
+
+    /// #399: a row of a table is a statement, also one that starts with a sign.
+    #[test]
+    fn a_line_that_starts_with_a_sign_is_not_a_continuation() {
+        for (src, want) in [
+            (
+                "a || b\n-5 || 0\n  +9 || 1\n3 || 1\n",
+                "a || b\n-5 || 0\n+9 || 1\n3 || 1\n",
+            ),
+            ("a = b\n    + c\n", "a = b\n+ c\n"),
+            ("a = 1\n    ++a\n", "a = 1\n++a\n"),
+            ("a = (b\n+ c)\n", "a = (b\n    + c)\n"),
+        ] {
+            assert_eq!(fmt(src), want);
+        }
     }
 
     #[test]

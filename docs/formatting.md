@@ -5,8 +5,9 @@
 By default, formatting changes whitespace only:
 
 - Every line is re-indented from the parse tree (blocks, closures, argument lists, list and map literals, continued expressions, Spock `when:` / `then:` blocks).
+- A line that starts with `+` or `-` stands on its own, as in Groovy, so it is not indented under the line before, unless parentheses, brackets or an operator are still open there. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before.
 - Trailing whitespace is removed, runs of blank lines collapse to one, and the file ends with one newline.
-- Lines inside multi-line strings and comments are left exactly as they are.
+- Lines inside multi-line strings and comments are left exactly as they are. With [`normalize_spacing`](#spacing-within-lines), the whitespace at the end of the lines of a comment goes.
 - Tabs after the indent stay tabs, except on a line whose indent moves by other than a whole tab stop (8 columns, or `indent` with `use_tabs`): there a tab between two tokens becomes the spaces up to its tab stop of the line as written, so tab-aligned columns (`\t\tname:\t\t\t"x"` above `\t\tmultiple:\t\ttrue`) still line up under the new indent. These are the same tabs, turned into the same spaces, as [`normalize_spacing`](#spacing-within-lines) expands, so running it on default-formatted output gives what running it on the original does. Tabs in strings and comments, and in gaps `normalize_spacing` leaves as written (such as before a trailing comment), stay.
 - A Hubitat `#include namespace.Library` line that starts at column 0 is kept as written. The hub expands it before compiling and Groovy itself rejects it, so groovyfmt reads it as a comment: the rest of the file is formatted and linted, and lint ignores the line.
 - Groovy 2.4's empty argument, list element or map entry (`foo(a,,b)`, `[a, , b]`, `[a: 1,, b: 2]`) is kept as written: the spaces between its commas and after the last one never change, and no line breaks there. Groovy 3 and later reject it; the lint rule [Groovy24EmptyElement](lint.md#general) reports it.
@@ -21,16 +22,16 @@ In-place writes go to a temporary file beside the original, which is then rename
 
 ## Spacing within lines
 
-With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces between tokens on each line. It never adds or removes a line break and never touches strings, GString interpolations or comments.
+With `normalize_spacing = true` in the config, groovyfmt also fixes the spaces between tokens on each line. A project whose `.groovylintrc.json` turns on the main rules on spaces [has it without a setting](configuration.md#npm-groovy-lints-configuration). It never adds or removes a line break and never touches strings, GString interpolations or comments, except for the whitespace at the end of a comment's lines.
 
 ### The style
 
 - one space around binary operators, assignment (`=`, `+=`), `?` and `:` in a ternary, `?:`, `->`, `**`, `as`, `in` and `instanceof`
-- one space after a comma and none before it; none before a `;`, one after it inside a `for (…)`
+- one space after a comma and none before it; none before a `;`, one after it
 - no space inside `(…)` or `[…]`, and none inside `<…>` of a generic type (`Map<String, Integer>`)
-- no space between a call, constructor, annotation or method declaration and its `(` (`foo(x)`, `new Foo()`, `@Ann(x)`, `def f(a)`), one after `if`, `for`, `while`, `switch`, `catch` and `synchronized`
+- no space between a call, constructor, annotation or method declaration and its `(` (`foo(x)`, `foo(x).bar()`, `new Foo()`, `@Ann(x)`, `def f(a)`), one after `if`, `for`, `while`, `switch`, `catch` and `synchronized`
 - one space before a `{`, inside a one-line `{ … }` and around `else`, `catch` and `finally` after a `}`
-- in map entries, named arguments, labels and `case x:`, no space before the `:`, and one after it in map entries and named arguments
+- in map entries, named arguments, labels and `case x:`, no space before the `:`, and one after it in map entries and named arguments. `map_entry_colon` sets which sides of the `:` of a map entry or named argument have a space: `"after"` (`key: value`, the default), `"before"` (`key :value`), `"both"` (`key : value`) or `"none"` (`key:value`)
 - no space after a prefix operator (`-x`, `!x`, `*args`) or before a postfix one (`i++`), around `::`, or before the `[` of an array type (`String[]`), and one after a cast (`(String) x`)
 - any other run of spaces becomes one
 
@@ -43,8 +44,7 @@ Some spacing is left as written because changing it could change what the code m
 - member access (`.`, `?.`, `*.`, `.&`)
 - ranges (`1..n`)
 - a subscript after a space (`a [1]`)
-- a call with a space before `(` whose result is used further (`foo (x).bar()`, `foo (x) + 1`), which Groovy may read as a command call
-- a binary operator with a space before it and none after (`a -b`, `println -1`)
+- an operator with a space before it and none after, in an operation that a statement starts with, where it could also be the sign of an argument (`println -1`, `a -b`): Groovy subtracts, but it may be meant as a call. Elsewhere it gets its space (`x = a -b`, `f(s +'"')`)
 - `<` and `>` comparisons chained like a generic type (`x as Kind<Path>[]`)
 - a closure parameter's default (`{ int b=2 -> }`)
 - Groovy 2.4's empty element (`foo(a,,b)`, `[a, , b]`): between its commas and after the last one
@@ -55,7 +55,7 @@ Some spacing is left as written because changing it could change what the code m
 Alignment is kept.
 
 - A run of two or more spaces, or a tab, stays when the token after it lines up with a token on a nearby line. A nearby line is the line above or below, or a line indented the same way within 20 lines. This covers an `=` column, map keys and values across nested values, Gradle dependency columns and trailing comments.
-- A single space before the `:` of a map key or named argument stays only when a nearby line has the `:` of a key of a different length in the same column, so that the shorter key was padded to line the colons up (`9 :` over `10:`). Keys of the same length (`access :` over `access :`, or over an `access:` that starts a column later) line up only by coincidence, so the space goes.
+- A single space before the `:` of a map key or named argument, where `map_entry_colon` wants none, stays only when a nearby line has the `:` of a key of a different length in the same column, so that the shorter key was padded to line the colons up (`9 :` over `10:`). Keys of the same length (`access :` over `access :`, or over an `access:` that starts a column later) line up only by coincidence, so the space goes.
 - In a map or argument list whose first entry is on the line of its `[` or `(` and whose other entries are on later lines, the keys are one group. Re-indenting moves the later lines and not the first, so when the first key's `:` no longer lines up with a later key's, no key in the group keeps padding before its `:` (`foo([projectId  : 1,` over `     description: 3])` becomes `foo([projectId: 1,` over `    description: 3])`), rather than the later keys staying lined up with each other and not with the first. When the first key's `:` still lines up, the group stays as written.
 - When something earlier on the line gets shorter or longer, a run before a trailing comment absorbs the difference, so the comment stays lined up with one on a nearby line that doesn't move. When the lines around it move the same way, the comment moves with them.
 - On a line laid out in columns (`[ 4,  4,  3]` over `[10,  9,  8]`), nothing before its last aligned column changes.
@@ -79,7 +79,7 @@ Limits, so a hostile file can't make it slow:
 
 With `max_line_length = <n>` in the config, groovyfmt breaks lines longer than `n` columns where that is safe. `n` is 40 to 400. There is no default, and without the key nothing is wrapped.
 
-A tab counts as `indent` columns, and width is counted in characters (not bytes). Wrapping only ever adds line breaks. It never joins lines, never breaks inside a token, and never touches a line inside a string or comment.
+A tab counts as `indent` columns, and width is counted in characters (not bytes). Wrapping only ever adds line breaks. It never joins lines, never breaks inside a token, and never touches a line inside a string or comment. The lint rule [LineLength](lint.md#sizes-and-complexity) reports the lines that stay too long.
 
 ### Where a line breaks
 
@@ -105,7 +105,7 @@ An operator or `=` breaks only when every resulting piece fits. So `a.b().c().d(
 
 These are never broken, because Groovy or the grammar might read the result differently, or because the result would read worse than the long line:
 
-- In a parenthesis-free command call, anything but the commas between its arguments: between the name and the first argument, inside an argument (`input 'x', options: [a, b]` keeps `[a, b]` whole, `println a + b` its `+`), and in a command call inside another's arguments or followed on its line by more than a comment. tree-sitter-groovy finds a command call's first argument by looking at line ends. Also a statement that starts on the line where the one before it ends without a `;`, which is how the grammar reads some command calls (`println a + b` as `println` and `a + b`).
+- In a parenthesis-free command call, anything but the commas between its arguments: between the name and the first argument, inside an argument (`input 'x', options: [a, b]` keeps `[a, b]` whole, `println a + b` its `+`), and in a command call inside another's arguments or followed on its line by more than a comment. tree-sitter-groovy finds a command call's first argument by looking at line ends. Also a statement that starts on the line where the one before it ends without a `;`, which is how the grammar reads a chain of command calls (`a b c + d` as `a`, `b` and `c + d`).
 - Anything inside a closure or block written on one line (`list.each { foo(a, b) }`), whose statements end at line breaks.
 - Between `return`, `throw`, `assert`, `new`, `as`, `in`, `instanceof` or `!` and what follows, between a name and its `(`, between `)` and a trailing closure, and anywhere the line before the break could end a statement by itself.
 - Outside `(…)` and `[…]`, a wrapped line never starts with `{`, `++`, `--`, `+`, `-`, `*` or `/` (a `*.` of a chain aside). It starts with `(`, `[` or a string only right after a line ending in a binary operator, `?`, `:` or `=`, which the grammar says must continue. Inside brackets Groovy's lexer drops the line break, so an argument such as `-1` or `'text'` may start a line.

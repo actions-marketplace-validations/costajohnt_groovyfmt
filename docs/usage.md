@@ -13,12 +13,13 @@ groovyfmt [OPTIONS] [PATH]...
 | `groovyfmt` | format files in place |
 | `groovyfmt --check` | list files that would be reformatted, exit 1 if any |
 | `groovyfmt --check --diff` | print a unified diff of what formatting would change, exit 1 if any |
-| `groovyfmt --lint` | report lint violations, exit 1 if any |
-| `groovyfmt --lint --fix` | fix what the [lint rules](lint.md#fixing) mark fixable (imports, semicolons, removed Gradle syntax and more), then report the rest |
+| `groovyfmt --lint` | report lint violations, exit 1 if any (or by [severity](lint.md#severity-and-the-exit-status)) |
+| `groovyfmt --lint --fix` | fix what the [lint rules](lint.md#fixing) mark fixable (imports, semicolons, removed Gradle syntax and more), then report the rest; `--fix=A,B` fixes only those rules, `--fix=-A,-B` all but those ([lint](lint.md#choosing-what-to-fix)) |
 | `groovyfmt --syntax` | only parse, and report each place groovyfmt could not parse, exit 1 if any |
 | `groovyfmt --stdin` | format stdin to stdout, for editors |
+| `groovyfmt --lint --stdin` | report the lint violations in stdin, in any output format ([editors](editors.md#linting-through-stdin)) |
 | `groovyfmt --lsp` | serve the Language Server Protocol on stdin and stdout ([editors](editors.md)) |
-| `groovyfmt --rules` | list lint rules and whether each is on |
+| `groovyfmt --rules` | list lint rules, whether each is on, and what in the config decides it ([lint](lint.md#presets)) |
 | `groovyfmt --explain <Rule>` | explain a lint rule: why it matters, an example, whether `--fix` fixes it, how to turn it off |
 | `groovyfmt --suggest-style` | suggest the indent settings that fit the code, writing nothing ([configuration](configuration.md#finding-the-settings-that-fit)) |
 | `groovyfmt --import-codenarc <file>...` | print the `[lint]` table that carries over a CodeNarc configuration, and what it can't carry over, writing nothing ([lint](lint.md#migrating-from-codenarc)) |
@@ -30,12 +31,13 @@ groovyfmt [OPTIONS] [PATH]...
 | `--config <file>` | use this config for every file ([configuration](configuration.md)) |
 | `--indent <n>` | override the indent of whichever config applies |
 | `--stdin-filepath <path>` | with `--stdin`, find the config as if formatting this path ([editors](editors.md#formatting-through-stdin)) |
-| `--output-format text\|github\|json\|sarif` | see [output formats](output-formats.md) |
+| `--output-format text\|github\|json\|sarif\|checkstyle\|gitlab\|html` | see [output formats](output-formats.md) |
 | `--strict` | list skipped files and exit 1 if there are any or no Groovy file was found, with `--check`, `--lint` or in place |
 | `--force` | read every file named on the command line as Groovy, whatever its name |
 | `--diff` | with `--check` or `--lint --fix`, print a diff and write nothing ([below](#diffs)) |
 | `--lines <start>-<end>` | change only these lines ([below](#formatting-some-lines)) |
 | `--changed-since <rev>` | only files that differ from a git revision ([below](#only-changed-files)) |
+| `--fail-on <level>` | with `--lint`, exit 1 only for violations of this severity or above: `error`, `warning`, `info` (the default) or `none` ([lint](lint.md#severity-and-the-exit-status)) |
 | `--baseline <file>`, `--write-baseline[=file]` | lint against a baseline ([lint](lint.md#baseline)) |
 | `-v`, `--verbose` | also list skipped files, where each failed to parse, and timing |
 | `-V`, `--version` | print the version |
@@ -46,7 +48,7 @@ groovyfmt [OPTIONS] [PATH]...
 | Status | Meaning |
 |---|---|
 | 0 | clean |
-| 1 | files need formatting, lint found something, a file doesn't parse (`--syntax`), or, with `--strict`, files were skipped or none were found |
+| 1 | files need formatting, lint found something at or above the fail level, a file doesn't parse (`--syntax`), or, with `--strict`, files were skipped or none were found |
 | 2 | an error: bad arguments, a bad config, an unreadable file, or `--stdin` input that can't be formatted |
 
 ## Which files
@@ -57,7 +59,7 @@ Directories are searched for `*.groovy`, `*.gradle`, `*.gvy`, `*.gy`, `*.gsh`, a
 
 - hidden directories, except the ones projects keep CI pipelines and scripts in: `.ci`, `.jenkins`, `.github`, `.gitlab`, `.circleci`, `.buildkite`, `.pipelines` and `.azure-pipelines` (so `.git`, `.gradle`, `.idea` and the like stay skipped)
 - `out`, `target` and `node_modules`
-- `build`, Gradle's output directory, when its project has a build file and no `src` directory lies between them. The project is the nearest directory above the `build` directory holding a `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `pom.xml` or `.git`, so `sub/build` is skipped even when `sub` has no build file of its own. Under `src` it is a package (`src/main/groovy/org/acme/build`) and is searched; a `src` above the project (a checkout under `~/src`) doesn't count. In a repository with a `.git` but no build file (a Jenkins job repository's `jobs/build/`) it is an ordinary directory and is searched. With none of those above it, a `src` anywhere in its path makes it a package
+- `build`, Gradle's output directory, when its project has a build file and no `src` directory lies between them. The project is the nearest directory above the `build` directory holding a `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `pom.xml` or `.git`, so `sub/build` is skipped even when `sub` has no build file of its own. Under `src` it is a package (`src/main/groovy/org/acme/build`) and is searched; a `src` above the project (a checkout under `~/src`) doesn't count. In a repository with a `.git` but no build file (a Jenkins job repository's `jobs/build/`) it is an ordinary directory and is searched. With none of those above it, a `src` anywhere in its path makes it a package. It is searched too when it holds a Groovy file itself, where Gradle makes only directories, and the project is in a git repository that has a `.gitignore`, none of which names a `build`: a pipeline library that keeps its scripts in `pipelines/build`
 - anything matching the config's [`exclude`](configuration.md#exclude) patterns
 
 `-v` reports each skipped directory and why (`skipped dir jobs/build: build output`). A file named on the command line is processed even inside a skipped directory, unless it or a directory above it matches `exclude`.
@@ -102,6 +104,36 @@ The message only means groovyfmt could not parse the code. The grammar is not th
 
 Exit status is 0 when every file parses, 1 when one doesn't, and 2 on errors. `--output-format github` turns each place into an annotation.
 
+### Nextflow
+
+`*.nf` files are searched for only where a configuration of npm-groovy-lint is in use ([configuration](configuration.md#npm-groovy-lints-configuration)), since that tool lints and formats them. `groovyfmt main.nf` and `groovyfmt --check main.nf` format a file you name under any configuration.
+
+Formatting a `.nf` file leaves more as it is than elsewhere:
+
+- The sections `script:`, `shell:` and `stub:` of a process don't change, spaces and blank lines included. Only the line of the label is indented.
+- What is indented deeper than a label above it stays one level deeper: below `exec:` or `main:`, or in a `branch { }`. The first statement below the label decides.
+- No line is wrapped, whatever `max_line_length` says.
+- In a file with types that aren't Groovy (below), only the indentation, spaces at the end of a line and blank lines change, also with `normalize_spacing`.
+
+Nextflow's types aren't Groovy, and are read in `.nf` files only, also by the language server and by `--syntax --force`:
+
+```text
+names: List<String> = ['a', 'b']
+file2: Path?
+samples: Channel<Sample> { path 'fastq' }
+def isEven(n: Integer) -> Boolean { n % 2 == 0 }
+```
+
+The rules take such a name as declared with a type, and a class named in one as used. A fix never changes a type. `?` after a type written before the name (`Path? index`) or after `as` isn't read. A file with that is skipped with a `ParseError`.
+
+There is no setting that leaves out single files next to a `.groovylintrc.json`. To take no `.nf` file, name the directories to lint or format instead of the whole project:
+
+```console
+$ groovyfmt --lint lib/ src/main/groovy/
+```
+
+You can also convert the configuration to a `.groovyfmt.toml` with `--import-codenarc`: no `.nf` file is searched for then, and the result says so when there are any.
+
 ## Changing less
 
 ### Diffs
@@ -112,8 +144,8 @@ The diff names files `a/<path>` and `b/<path>` as the text output names them, so
 
 A diff has to print file content as it is. So a `# groovyfmt: <path>: diff not shown` line takes the place of the diff (both tools skip it) for a file when:
 
-- its name holds a control character, `"` or `\`
-- its diff would print a control character other than a tab, `##[`, or a line starting with `::`
+- its name holds a control character, a bidirectional text control, `"` or `\`
+- its diff would print a control character other than a tab, a bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), `##[`, or a line starting with `::`
 
 That keeps a file name or content from forging a patch header or acting on a terminal or a CI log. The name is checked before it goes into the `---` and `+++` lines, and the patch is checked as a whole. Files with CR LF line endings diff as they are, since that CR only ends a line. A CR anywhere else withholds the diff.
 
@@ -129,4 +161,4 @@ No line is added or removed. A blank line formatting would drop is emptied inste
 
 `--changed-since <rev>` limits a run (formatting, `--check`, `--lint`, `--syntax`) to files under the working directory that differ from git revision `rev` in the working tree or index, plus untracked files git doesn't ignore. Those files are formatted whole.
 
-It runs `git diff --name-only -z --relative <rev> --` and `git ls-files -z --others --exclude-standard`. `rev` can't start with `-`. A missing git, or a directory outside a repository, is an error (exit 2).
+It runs `git diff --name-only -z --relative <rev> --` and `git ls-files -z --others --exclude-standard`, with the repository's own `core.fsmonitor` and hooks off. `rev` can't start with `-`. A missing git, or a directory outside a repository, is an error (exit 2).

@@ -1,9 +1,258 @@
 # Changelog
 
-## Unreleased
+## 0.36.2 (2026-12-30)
+
+### Changed
+
+- EmptyCatchBlock leaves out a parameter named `_`, `expected` or anything that starts with `ignore`, such as the `ignored2` of a catch inside another. Its `ignoreRegex` sets the names, as before.
 
 ### Fixed
 
+- Reports that were wrong, found by reading the default rules' reports on public projects:
+  - nothing in the branches of an `if` or `?:` that asks for the Gradle version, `if (gradleMajor < 7) { jcenter() }`, is reported by GradleJcenter, GradleLeftShiftTask, GradleRemovedApi, GradleRemovedConfiguration or GradleSpaceAssignment
+  - GradleRemovedApi takes `task exec(type: JavaExec) { }` for a task, not for the removed `exec { }`, and leaves the `destination` of Detekt's reports alone
+- A local variable with a modifier, a type and no value, `private String a` in a method, is read, as Groovy 2.4 and 4 read it. The file was skipped with a `ParseError` (#480).
+
+## 0.36.1 (2026-12-30)
+
+### Fixed
+
+- UnnecessarySemicolon keeps the `;` after `x as Map<A, List<B>>`. Groovy 2.4 and 2.5 don't compile the file without it, so `--fix` broke such a file for them. Groovy 3 and later never needed it.
+- These are read now, as Groovy 2.4 and 4 read them. Each was skipped with a `ParseError` (#472):
+  - a modifier beside `def` on a local variable: `def private a = 1`, `def static d`, `def final A.B a = g()`, `private def a = 1`
+  - a comma after the last index: `new Server()[port: 1,]`
+  - a named argument with its key in parentheses, in a call without parentheses: `href 'page', (TITLE): 'Back'`
+  - a name after a quoted command name, before an `else`: `'error-code' key`
+- A parameter with `private`, `protected`, `public` or `static`, `Server(private Log log)`, is read, as Groovy 4 reads it (#472).
+- `def final String c = 'x'` is one declaration. It was read as a variable `String` and a value for `c`, so `UnusedVariable` could report `String` (#472).
+- ModifiedWhileIterating no longer reports a script that changes Jenkins' extension lists during the walk, as the well-known one that turns off the CLI does. Jenkins allows it (#473). The same goes for `folder.healthMetrics`, `job.buildersList` and Jenkins' other lists of this kind.
+- ModifiedWhileIterating no longer reports a change in an `if` when a `return` or `throw` after the `if` ends the walk.
+
+## 0.36.0 (2026-12-30)
+
+### Changed
+
+- `--fix` fixes `UnusedVariable`, which is on by default, where nothing is lost: the declaration goes when its value is a constant, a closure, or a list or map of these, and `def x = foo()` becomes `foo()`. Any other value is only reported. In an editor this is a quick fix and no part of "Fix all", which can run on save, before a new variable is used. See [Fixing](docs/lint.md#fixing).
+- `--fix` for `NoDef` and `VariableTypeRequired` gives a local variable the type of its value: `def x = 'a'` becomes `String x = 'a'`, when nothing of another class is assigned to it.
+- `--fix` for `ExplicitCallToEqualsMethod` writes `'a'.equals(x)` as `x == 'a'` for a String `x`, and for `UnnecessarySelfAssignment` the argument `f(x = x)` as `f(x)`.
+
+### Fixed
+
+- A comment before what a rule looks at no longer hides it or stands for it (#416). `return /* c */ null`, `throw /* c */ new Error()`, `split(/* c */ '.')` and `extends /* c */ Specification` are read as without the comment. `String.format('%s %s', /* c */ a, b)`, `agent /* c */ any` in a pipeline and `equals` with a comment in it are no longer reported wrongly.
+- `--fix` never drops a comment that is inside the code it replaces, as in `group: 'a', name: 'b', version: /* c */ '1'`. Such a place is only reported (#416).
+- Linting deeply nested code takes a time that grows with its size alone for `<<`, `&&`, `||`, an empty `switch` and the variables of a script (#416). StringLeftShiftDiscarded looks for the declaration of the string through 200 nodes around the statement, about 100 nested blocks.
+- UnusedPrivateField no longer reports a field whose type's name ends in `Extension` in a class with JUnit 5's `@ExtendWith`: the extension there can find it by reflection, as Dropwizard's does (#445).
+- ChainedTest no longer reports the call of a method `test...()` that can't be a test: one that the file declares `private`, `static`, with parameters or with a result, and without `@Test` or the like (#444).
+- UseCollectMany leaves alone a closure that ends in a call of `split`, `toArray`, `getBytes` or `listFiles`. They give an array, for which `collectMany` throws (#446).
+- `--explain` knows CodeNarc's name `SpockMissingAssert`, and takes a rule's name with CodeNarc's category before it, as in `spock.SpockMissingAssert` (#447).
+- A file with a lone `;` as the body of a `for`-in or `do` loop is read, `for (x in xs);` or `do ; while (c)`, and `--fix` keeps that `;`. So is one where a method with a bounded type parameter, `<T extends B> T f(T x) { }`, comes right after a field with a value. Both were skipped with a `ParseError` (#408).
+- `--fix` for the ExplicitCallTo rules writes `a.plus(b).each { }` as `(a + b).each { }` again where that starts a statement; 0.35.1 only reported it (#459).
+- `--fix` for ConfusingTernary no longer swaps the two values where one is an assignment without parentheses. `(a != b) ? c += 1 : c` became `(a == b) ? c : c += 1`, which doesn't compile. It is only reported now.
+- ComparisonWithSelf takes no longer in deeply nested code than elsewhere (#460).
+
+## 0.35.1 (2026-12-30)
+
+### Fixed
+
+- `--lint --fix` keeps the parentheses that a condition over several lines needs. `if (a` / `- b) { return 1 }` and `return 2` became `return a` / `- b ? 1 : 2`, which returns `a`; with `&&` at the start of the line the file no longer compiled on Groovy 2.4. This was so for UnnecessaryIfStatement, IfStatementCouldBeTernary, UnnecessaryTernaryExpression and the ExplicitCallTo rules, all off by default. The check that each fix goes through now drops one that leaves such a line.
+- A file whose `#!` line ends in a space is formatted, and the space goes. It was skipped (#438).
+- JUnitTestMethodWithoutAssert no longer says of a Spock feature that it asserts nothing where a `then:` or `expect:` block has a condition. It, JUnitPublicNonTestMethod and JUnitPublicProperty now also know a spec by its feature methods, so the base class can have any name.
+- VoidMethodReturnsValue no longer reports a script that a Jenkins pipeline loads with `load`, known by the `return this` at its end. Jenkins rewrites its methods as it does a Jenkinsfile's, so there a `void` method may return a value. ClosureInGString looks at these scripts too.
+- ModifiedWhileIterating no longer reports `i.each { i.remove() }`, where `i` is an Iterator: that is how to remove from the collection during the walk.
+- Four reports no longer say what isn't always so. ModifiedWhileIterating adds that on a Map `m.each { m.remove(it) }` removes nothing, as `it` is an entry. ConfusingMultipleReturns doesn't call an `int` null. UnnecessaryModOne says that `x % 1` is zero for a whole number. UnnecessaryBooleanInstantiation names `Boolean.valueOf()` where the argument is no constant.
+- `--syntax` and the language server no longer report the `$` of a regular expression in `"${f('^[0-9]{11}$')}"` in some triple-quoted strings, which Groovy reads.
+- A few KB of repeated signs that make no sense, such as `}-` or `{!}` over and over, no longer keep groovyfmt busy for seconds. The parser's work after syntax errors is now limited too, by a count that is the same on every machine, and such a file is skipped with the message on too much work (#411).
+
+## 0.35.0 (2026-12-29)
+
+**A project with npm-groovy-lint's configuration can see more changes from `groovyfmt` and more reports from `groovyfmt --check` and `--lint`:**
+
+- Where the main rules on spaces are on, formatting now fixes the spaces within lines, as `normalize_spacing = true` does. To keep them, convert the file with `--import-codenarc` and leave that setting out.
+- `.nf` files are formatted, except for their `script:`, `shell:` and `stub:` sections.
+- A `.groovylintrc.yml` or `.groovylintrc.yaml` now decides the rules. Until now such a project got groovyfmt's defaults, with a warning.
+
+### Added
+
+- `map_entry_colon` sets the spaces around the `:` of map entries and named arguments, with `normalize_spacing`: `"after"` (`key: value`, the default), `"before"`, `"both"` or `"none"`.
+- `.groovylintrc.yml` and `.groovylintrc.yaml` are read as `.groovylintrc.json` is, by `--config` and `--import-codenarc` too. A new dependency, saphyr-parser, reads the YAML. A `.groovylintrc.js` or `.cjs` still isn't read, as it is code, nor is a `.groovylintrc` without an ending, at which npm-groovy-lint 19 stops with an error.
+- Nextflow's types are read in `.nf` files: `index: Path?`, `names: List<String> = []`, `samples: Channel<Sample> { .. }`, typed parameters and `-> Boolean` after them. Such a file was skipped with a `ParseError`. No other file is read differently. See [Nextflow](docs/usage.md#nextflow).
+- Four more CodeNarc rules, all off by default: `ClosureInGString`, `NoScriptBindings`, `SpaceAfterCommentDelimiter` and `SpaceBeforeCommentDelimiter`. `--fix` adds the space for the two on comments. Of CodeNarc 3.7.0's rules only the five that need compiled classes and `CrapMetric` are left.
+- CodeNarc's `SpockMissingAssert` is known by that name. `--import-codenarc` and an npm-groovy-lint configuration that turn it on set `SpockUnassertedCondition`, groovyfmt's rule for the same mistake, with the severity they give it. Suppression comments and `@SuppressWarnings` take either name.
+
+### Changed
+
+- A `.groovylintrc.json` in use turns on `normalize_spacing` where SpaceAfterComma, SpaceAroundOperator, SpaceAfterOpeningBrace, SpaceBeforeClosingBrace and SpaceBeforeOpeningBrace are on. `--import-codenarc` writes the setting instead of a comment. With fewer of them it stays a comment.
+- The options of SpaceAroundMapEntryColon become `map_entry_colon`. Turned on without options, the rule asks for `key:value`, and formatting now does that.
+- `normalize_spacing` puts the missing space after an operator that has one only before it, `x = a -b` or `s +'"'`. Groovy 2.4 to 5 read both the same. A statement that starts so (`println -1`) stays as written.
+- `--fix` for ExplicitArrayListInstantiation and ExplicitLinkedHashMapInstantiation also replaces the last value of a `?:` (`c ? x : new LinkedHashMap()`). A comment that names `@CompileStatic` or `@TypeChecked` no longer holds these and other fixes back.
+- A directory named `build` beside a build file is searched when it holds a Groovy file itself and its git repository has a `.gitignore`, none of which names a `build`. A build's output is still skipped.
+- `.nf` files are formatted where npm-groovy-lint's configuration is in use, as that tool does, and where one is named on the command line. `script:`, `shell:` and `stub:` sections stay as they are, and so does the deeper indentation below a label. See [Nextflow](docs/usage.md#nextflow).
+- `UnnecessaryDefInVariableDeclaration` fixes `def String x, y` too.
+- `--import-codenarc` lists `CrapMetric` on its own, as a rule that needs a report on test coverage.
+
+### Fixed
+
+- `double e, g` and `Foo a, b = 1` are read as declarations, as Groovy 2.4 to 5 do when the type is a primitive or starts with a capital letter. They were read as calls, so `UnusedVariable`, `NoDouble` and others missed their names (#426). `foo a, b` is still a call.
+- Lint rules see every name of `double h = 1, i = 2`, `final int m = 1, n = 2` and `int[] a, b`, each with its own value. `UnusedVariable` and others looked at the first name only (#426).
+- `ModifiedWhileIterating` and `JenkinsEnvBooleanComparison` take `List xs = []` and `Map env = [:]` for a variable of its own, as they did `def xs = []`.
+- `UnusedVariable` leaves `def KEY = 'a'` and `String KEY = 'a'` in a declarative pipeline's `environment { }` alone. Jenkins reads them as `KEY = 'a'`, so they are environment variables and not local ones.
+
+## 0.34.0 (2026-12-29)
+
+**A `.groovylintrc.json` now decides the rules and the indentation of a project without a `.groovyfmt.toml`.** Such a project used groovyfmt's defaults until now, so its lint results can change, and its formatting if that file sets an indentation other than 4. An empty `.groovyfmt.toml` in the project's root keeps the defaults.
+
+### Added
+
+- npm-groovy-lint's configuration is read where there is no `.groovyfmt.toml`: `.groovylintrc.json`, or `groovylintConfig` in `package.json`, with its presets, rules, severities, options and rulesets, and the indentation. `--config` takes one too. One line on stderr says how much of it isn't used. The JavaScript and YAML forms aren't read; a warning says so, and `--strict` makes it an error. See [configuration](docs/configuration.md#npm-groovy-lints-configuration).
+- `--lint` takes `*.nf` files where npm-groovy-lint's configuration is in use, as that tool does. They are never formatted, and Nextflow's typed syntax isn't read yet.
+- `--import-codenarc` lists SpaceAfterNotOperator, SpaceAfterSemicolon and SpaceAroundMapEntryColon as rules the formatter covers with `normalize_spacing`.
+- 223 more CodeNarc rules, all off by default, with CodeNarc's names and options. `--fix` fixes the ones where the code does the same afterwards on Groovy 2.4 to 5. [The list](docs/lint.md#rules) says which. A project's `.groovylintrc.json` turns on what it names; in `.groovyfmt.toml` a line does, `NoDef = true`. By section of that list:
+  - Names: `AbstractClassName`, `ClassName`, `FieldName`, `InterfaceName`, `MethodName`, `PackageName`, `PackageNameMatchesFilePath`, `ParameterName`, `PropertyName`, `VariableName`.
+  - Sizes and complexity: `AbcMetric`, `ClassSize`, `CyclomaticComplexity`, `LineLength`, `MethodCount`, `MethodSize`, `NestedBlockDepth`, `ParameterCount`.
+  - What a project rules out: `IllegalClassMember`, `IllegalClassReference`, `IllegalPackageReference`, `IllegalRegex`, `IllegalString`, `IllegalSubclass`, `RequiredRegex`, `RequiredString`.
+  - Unnecessary code: `UnnecessaryCatchBlock`, `UnnecessaryConstructor`, `UnnecessaryDefInFieldDeclaration`, `UnnecessaryDefInMethodDeclaration`, `UnnecessaryDefInVariableDeclaration`, `UnnecessaryElseStatement`, `UnnecessaryFinalOnPrivateMethod`, `UnnecessaryIfStatement`, `UnnecessaryNullCheck`, `UnnecessaryNullCheckBeforeInstanceOf`, `UnnecessaryOverridingMethod`, `UnnecessaryPublicModifier`, `UnnecessaryReturnKeyword`, `UnnecessaryTernaryExpression`, `UnnecessaryTransientModifier`.
+  - Unnecessary calls and literals: `UnnecessaryBigDecimalInstantiation`, `UnnecessaryBigIntegerInstantiation`, `UnnecessaryBooleanInstantiation`, `UnnecessaryCallForLastElement`, `UnnecessaryCallToSubstring`, `UnnecessaryCast`, `UnnecessaryCollectCall`, `UnnecessaryDotClass`, `UnnecessaryDoubleInstantiation`, `UnnecessaryFail`, `UnnecessaryFloatInstantiation`, `UnnecessaryGetter`, `UnnecessaryInstantiationToGetClass`, `UnnecessaryIntegerInstantiation`, `UnnecessaryLongInstantiation`, `UnnecessaryObjectReferences`, `UnnecessaryPackageReference`, `UnnecessaryParenthesesForMethodCallWithClosure`, `UnnecessarySafeNavigationOperator`, `UnnecessarySetter`, `UnnecessaryStringInstantiation`, `UnnecessaryToString`.
+  - Simplifications: `AddEmptyString`, `ConfusingTernary`, `ConsecutiveLiteralAppends`, `ConsecutiveStringConcatenation`, `CouldBeElvis`, `IfStatementCouldBeTernary`, `InvertedCondition`, `InvertedIfElse`, `TernaryCouldBeElvis`.
+  - Groovy's own syntax: `ExplicitArrayListInstantiation`, `ExplicitCallToAndMethod`, `ExplicitCallToCompareToMethod`, `ExplicitCallToDivMethod`, `ExplicitCallToEqualsMethod`, `ExplicitCallToGetAtMethod`, `ExplicitCallToLeftShiftMethod`, `ExplicitCallToMinusMethod`, `ExplicitCallToModMethod`, `ExplicitCallToMultiplyMethod`, `ExplicitCallToOrMethod`, `ExplicitCallToPlusMethod`, `ExplicitCallToPowerMethod`, `ExplicitCallToPutAtMethod`, `ExplicitCallToRightShiftMethod`, `ExplicitCallToXorMethod`, `ExplicitHashMapInstantiation`, `ExplicitHashSetInstantiation`, `ExplicitLinkedHashMapInstantiation`, `ExplicitLinkedListInstantiation`, `ExplicitStackInstantiation`, `ExplicitTreeSetInstantiation`.
+  - Things to avoid: `CloseWithoutCloseable`, `Instanceof`, `JUnitPublicNonTestMethod`, `JUnitTestMethodWithoutAssert`, `Println`, `StatelessClass`, `SystemErrPrint`, `SystemOutPrint`.
+  - Style: `CouldBeSwitchStatement`, `FactoryMethodName`, `GetterMethodCouldBeProperty`, `ImplementationAsType`, `ImplicitClosureParameter`, `JUnitPublicProperty`, `JavaIoPackageAccess`, `NestedForLoop`, `NoDouble`, `ParameterReassignment`, `PrivateFieldCouldBeFinal`, `StaticFieldsBeforeInstanceFields`, `StaticMethodsBeforeInstanceMethods`.
+  - Classes and members: `AbstractClassWithPublicConstructor`, `AbstractClassWithoutAbstractMethod`, `AssignCollectionSort`, `AssignCollectionUnique`, `CloneWithoutCloneable`, `ConstantsOnlyInterface`, `DirectConnectionManagement`, `EmptyMethodInAbstractClass`, `FinalClassWithProtectedMember`, `JdbcConnectionReference`, `JdbcResultSetReference`, `JdbcStatementReference`, `MissingOverrideAnnotation`, `NoFloat`, `NoJavaUtilDate`, `NonFinalSubclassOfSensitiveInterface`, `OptionalCollectionReturnType`, `OptionalField`, `OptionalMethodParameter`, `PublicInstanceField`, `PublicMethodsBeforeNonPublicMethods`, `StatelessSingleton`, `SwallowThreadDeath`, `SystemRunFinalizersOnExit`, `UnsafeImplementationAsMap`, `UseCollectMany`, `UseCollectNested`, `VolatileLongOrDoubleField`.
+  - Javadoc: `JavadocConsecutiveEmptyLines`, `JavadocEmptyAuthorTag`, `JavadocEmptyExceptionTag`, `JavadocEmptyFirstLine`, `JavadocEmptyLastLine`, `JavadocEmptyParamTag`, `JavadocEmptyReturnTag`, `JavadocEmptySeeTag`, `JavadocEmptySinceTag`, `JavadocEmptyThrowsTag`, `JavadocEmptyVersionTag`, `JavadocMissingExceptionDescription`, `JavadocMissingParamDescription`, `JavadocMissingThrowsDescription`.
+  - Grails: `GrailsDomainGormMethods`, `GrailsDomainHasEquals`, `GrailsDomainHasToString`, `GrailsDomainReservedSqlKeywordName`, `GrailsDomainStringPropertyMaxSize`, `GrailsDomainWithServiceReference`, `GrailsDuplicateConstraint`, `GrailsDuplicateMapping`, `GrailsPublicControllerMethod`, `GrailsServletContextReference`, `GrailsStatelessService`.
+  - JUnit tests: `ChainedTest`, `CoupledTestCase`, `JUnitAssertAlwaysFails`, `JUnitAssertAlwaysSucceeds`, `JUnitAssertEqualsConstantActualValue`, `JUnitFailWithoutMessage`, `JUnitPublicField`, `JUnitSetUpCallsSuper`, `JUnitStyleAssertions`, `JUnitTearDownCallsSuper`, `JUnitUnnecessarySetUp`, `JUnitUnnecessaryTearDown`, `JUnitUnnecessaryThrowsException`, `SpockIgnoreRestUsed`, `UseAssertEqualsInsteadOfAssertTrue`, `UseAssertFalseInsteadOfNegation`, `UseAssertNullInsteadOfAssertEquals`, `UseAssertSameInsteadOfAssertTrue`, `UseAssertTrueInsteadOfAssertEquals`, `UseAssertTrueInsteadOfNegation`.
+  - Layout: `BlankLineBeforePackage`, `BlockEndsWithBlankLine`, `BlockStartsWithBlankLine`, `ClassEndsWithBlankLine`, `ClassStartsWithBlankLine`, `ClosureStatementOnOpeningLineOfMultipleLineClosure`, `MissingBlankLineAfterImports`, `MissingBlankLineAfterPackage`, `MissingBlankLineBeforeAnnotatedField`, `NoTabCharacter`, `TrailingComma`.
+  - Braces: `BracesForClass`, `BracesForForLoop`, `BracesForIfElse`, `BracesForMethod`, `BracesForTryCatchFinally`, `ElseBlockBraces`, `ForStatementBraces`, `IfStatementBraces`, `WhileStatementBraces`.
+  - Types and conventions: `ClassJavadoc`, `ClosureAsLastMethodParameter`, `CompileStatic`, `FieldTypeRequired`, `ImplicitReturnStatement`, `MethodParameterTypeRequired`, `MethodReturnTypeRequired`, `MisorderedStaticImports`, `NoDef`, `NoWildcardImports`, `VariableTypeRequired`.
+  - Duplicates: `DuplicateListLiteral`, `DuplicateMapLiteral`, `DuplicateNumberLiteral`, `DuplicateStringLiteral`.
+- The 16 on sizes and complexity and on what a project rules out can have several settings: `IllegalRegex = [{ regex = 'a' }, { regex = 'b' }]`. `--import-codenarc` carries over each one a CodeNarc configuration has.
+- A lint rule can have options, with CodeNarc's names: `UnusedVariable = { ignoreVariableNames = "tmp*", severity = "error" }`. Every rule takes `applyToFileNames`, `applyToFilesMatching`, `applyToClassNames`, the three `doNotApplyTo...` ones and `violationMessage`; EmptyCatchBlock, UnusedPrivateField, UnusedVariable, UnusedMethodParameter, UnusedPrivateMethodParameter and BuilderMethodWithSideEffects have some of their own. `--explain` and `--rules` show them, and `--import-codenarc` carries the properties over from every format it reads. Regular expressions are Java's, less what can't be matched in linear time; a config with one that isn't supported is an error that says why.
+- npm-groovy-lint's comments suppress reports, and hold back `--fix`: `groovylint-disable`, `groovylint-enable`, `groovylint-disable-line` and `groovylint-disable-next-line`, with rule names or without.
+- An option that a `.groovylintrc.json` gives as a JSON list is read: `"ignoreNumbers": [0, 1]` counts as `"0, 1"`. It was left out, with a note.
+- VoidMethodReturnsValue (on by default) reports a `return` with a value in a `void` method, a constructor or a static initializer, which Groovy doesn't compile.
+- UnescapedDollar (on by default) reports a `$` in a double-quoted string with neither a name nor `{` after it, as in `"echo $(date)"`, which Groovy doesn't compile.
+
+### Changed
+
+- `normalize_spacing` removes the space before the `(` of a call whatever is done with its result: `sh (x).trim()`, `foo (x) + 1`. It left these as written, but Groovy 2.4 to 5 read them the same without the space. It also removes the whitespace at the end of the lines of a comment.
+- UnusedImport reports an import whose class the file only names in full: `a.b.C.f()` needs no `import a.b.C`.
+- `--import-codenarc` sets `indent` from the indentation of the source. It was a comment.
+- `normalize_spacing` removes the space after `!` before anything: `! -x` and `! [].any()` were left as written.
+- The messages of lint rules cut a name or an expression of over 100 characters to 97 and `...`. UnnecessaryGString still shows its string in full.
+- ComparisonWithSelf reports `x.equals(x)` and `x.compareTo(x)`.
+- DuplicateImport reports an import that an annotated one already has: `import a.*` after `@Grab(...) import a.*`.
+- UnusedVariable reports a variable whose name is only in its own value: `def x = env.x`. Until now that counted as a use.
+- UnusedVariable doesn't take the name of a property, a method of something else or a key for the variable: `a.x`, `a.x()`, `[x: 1]`, `f(x: 1)`.
+- A rule that a `.groovylintrc.json` turns on without a severity has the severity npm-groovy-lint shows for it, so `UnusedImport` is an info there. It was a warning. The exit status changes only with a `--fail-on` or `fail_on` above `info`.
+- `groovyfmt-ignore-end A` ends only the rule A. After `groovyfmt-ignore-start A, B` it ended both. A bare `groovyfmt-ignore-end` still ends all.
+
+### Fixed
+
+- Whitespace after the end of a string or comment over several lines is removed, as at the end of any other line. It was kept.
+- UnnecessarySemicolon, on by default, leaves the `;` that is all the last label of a `switch` has: `default: ;`, also with a comment or on its own line. `--fix` removed it, and Groovy 3, 4 and 5 don't compile a label right before the `}`; 2.4 does. 0.33.0 does this too.
+- A file with thousands of comments or annotations that suppress reports is linted in time that grows with its size. With 40,000 regions left open in a file it took 7.4 s, and now takes 0.3 s.
+  A rule named twice in one such comment is no longer said to match nothing the second time (UnusedSuppression).
+- CodeNarc's suppressions cover what they do there in more cases. `codenarc-enable A` after `codenarc-disable A, B` leaves B off, and A is on again from that line. The directives count anywhere in a comment (`// NOPMD codenarc-disable-line A`). `@SuppressWarnings` on the only class of a file, or on its package, covers the whole file, and on an enum constant that constant.
+- `groovyfmt-ignore` covers its own line when the code comes after it, `/* groovyfmt-ignore UnusedImport */ import a.B`, and a comment of several lines covers the line after its end. It covered the line after its first. `groovyfmt-ignore: UnusedImport`, with a colon, counts too. Alone on the first line of a file with a byte order mark it covers the next line; it covered its own.
+- JenkinsEnvironmentEntry, on by default, no longer reports a value with a comment before it in parentheses, `A = (/* c */ 'a')`. Other rules read such a value too.
+- Default rules no longer report these:
+  - UnusedVariable, UnusedPrivateField and UnusedPrivateMethod: a name with a letter outside of ASCII that is only used in a string, `"$grün"`. The same for UnusedMethodParameter.
+  - UnusedVariable: the types of a template's model, `modelTypes = { String title }`, and of any closure passed to a call that holds nothing but declarations without a value.
+  - UnusedVariable: a variable that is only used in a `case` with several values, `case 1, name:`.
+  - ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock and AssertWithinFinallyBlock reported a statement in nested `finally` blocks once for each of them. It is one report now.
+- Code nested over 2,000 levels deep in a Spock `expect:` or `then:` block no longer overflows the stack, which ended the whole run. Five other checks that followed nested code in the same way have been changed too.
+- Lint takes time in proportion to a file's length for four things where 4 times the code took up to 16 times as long: a class with many private methods named as operators (4,000 `private A minus(...)` took 20 s), deeply nested classes with private members, nested `finally` blocks, and nested closures in a Spock `expect:` or `then:` block.
+- Lint takes time in proportion to a file's length for a class or a method with as many annotations as it has members or statements. With 8,000 of each, the default rules took 8 s on private fields (UnusedPrivateField) and now take 0.1 s. The same goes for EmptyMethod, BuilderMethodWithSideEffects, CompareToWithoutComparable, EqualsOverloaded, SerialVersionUID, SynchronizedReadObjectMethod, WaitOutsideOfWhileLoop, AssignmentToStaticFieldFromInstanceMethod and UnusedSuppression. A closure with thousands of parameters and `a << b` statements (StringLeftShiftDiscarded, 5 s) and a class with thousands of interfaces and `serialPersistentFields` (SerialPersistentFields, 7 s) take 0.1 s too. So does one declaration of thousands of names (SerialVersionUID, LoggingSwallowsStacktrace).
+- A line that starts with `+` or `-` now stands on its own, as in Groovy, so formatting moves it left: a row `-5 || 0` of a Spock table lines up with the others, and so does `++x`. A `+ 'b'` that moves left often shows a `+` lost from the end of the line before ([#399](https://github.com/costajohnt/groovyfmt/issues/399)).
+- A command call whose argument starts with a name reads as one statement: `println x`, `delete fileTree(dir) { ... }`, `foo a + b`. It read as two, or with a closure as a method `fileTree` whose type is `delete`. `String x` with no value is a declaration, `f { }.g()` calls `g` on what `f` returns, and a `/* */` at the start of a line no longer joins its statement to the one before. In 24,072 files of seven open source projects, 1,898 read differently.
+  - Lint rules see these as they are. UnusedVariable also reports an unused `String x`. UnusedMethodParameter no longer takes a call for a method, and GradleRemovedApi no longer reports a bare read of a report's `destination`.
+  - With `max_line_length`, a long line that starts with such a call or with `f { }` can break: `resultOf { a } == 'x'` after the `==`. No file's formatting changes without that option.
+- `--fix` removes several semicolons in a row (`a();;;`) in one pass. It took a pass for each, and left a file with more than 64 in a row as it was.
+- `--fix` makes at most 16 passes over a file, one for each level of fixes nested in one another, and keeps what they fixed in a file that needs more. It made 64, and threw them away. No file of the 24,000 in the test corpus needs more than 4.
+- `--fix` no longer drops a fix because another report in the file gets one by it.
+- The regular expressions of all configs in a run may take 8 MB of memory together, and equal ones are compiled once. Each had a limit of its own, so a config with many could take gigabytes. One that goes over is an error, which names it. A run that only formats compiles none, and the language server reads a config again only when it or a ruleset of it has changed.
+- `--import-codenarc` stops with an error where the references in a ruleset take more than 16 MiB with the rules they copy, or are more than 10,000. It could use up the memory below its limit of 100,000.
+- The regular expressions of options match as in Java in more places:
+  - With `(?x)`, a `[` in a comment is part of the comment, and white space in `\Q...\E` counts.
+  - `.` doesn't match U+0085, U+2028 and U+2029.
+  - `(?m)(?-m)a$` matches at the end of a file and not at the end of each line.
+  - `(?m)^$` doesn't report the end of a file that ends in a line break.
+  - `[+--]` and `[--|]` are ranges. The first was an error, the second only a `-`.
+  - What Java refuses is refused (`a{,2}`, `\u{41}`), and so is what differs: a `{` after `\R`, a `-` after `\v` in a class, an empty `\Q\E`.
+- A baseline that is a FIFO is an error. groovyfmt waited for it to be written to.
+- A file that ends in the middle of a deeply nested expression, such as `x = ` and thousands of `!`, ended `--syntax`, `--strict`, `-v` and the language server with a stack overflow. It is now reported like any other file that doesn't parse.
+- `--fix` is faster on a file with thousands of fixes.
+- `--lint --fix` left a file alone when the fixes of two rules passed its checks alone but not together. It now makes those that go together, and the others after them.
+- `--import-codenarc` works out the escapes in the strings of a Groovy ruleset and in `codenarc.properties` (`'\\w'` is `\w`).
+- `DeadCode` took time that grew with the square of the nesting: each jump in nested blocks now costs the same however deep it is.
+- Linting a long `else if` chain, or comparisons in deeply nested blocks, takes linear time.
+- A long line with many `#` or `\/`, or with many closures, calls or indexes that open and don't close, is read in time that grows with its length. 64 KB of `a#` on one line took 16 s, and 1 MB of `a{` 7 s; they now take 0.2 s and 0.8 s.
+
+## 0.33.0 (2026-12-28)
+
+`--lint` has 188 rules, 96 of them new, and 17 of the new ones are on by default. A run that passed with 0.32.1 can fail with this version if one of them reports something. In 23,981 files of seven open source projects they make 15 reports, in 9 files. Turn a rule off with `RuleName = false` in `[lint]`, or accept what is there with `--write-baseline`. The 17 are DoubleCheckedLocking, EnumCustomSerializationIgnored, GroovyLangImmutable, InconsistentPropertyLocking, InconsistentPropertySynchronization, JUnitLostTest, ParameterAssignmentInFilterClosure, SerialPersistentFields, SerialVersionUID, StaticDateFormatField, StaticSimpleDateFormatField, SynchronizedOnBoxedPrimitive, SynchronizedOnReentrantLock, SynchronizedOnString, UnnecessaryCollectionCall, UnusedArray and WaitOutsideOfWhileLoop.
+
+### Added
+
+- 41 lint rules on exceptions and on code that several threads run, named as in CodeNarc so that its configurations carry over: 17 on exceptions (`CatchException`, `ThrowRuntimeException`, `ReturnNullFromCatchBlock` and others) and 24 on concurrency (`StaticDateFormatField`, `DoubleCheckedLocking`, `SynchronizedOnString` and others). 9 of the concurrency rules are on by default, the rest off. `--import-codenarc` carries them all over.
+- 17 more CodeNarc rules, on security (`GrailsMassAssignment`, `InsecureRandom`, `NonFinalPublicField` and others), serialization (`SerialVersionUID` and others) and logging (`PrintStackTrace`, `LoggerForDifferentClass` and others). Three of the serialization rules are on by default.
+- 37 more CodeNarc rules, on declarations (`CompareToWithoutComparable`, `ReturnsNullInsteadOfEmptyCollection`, `UnusedPrivateMethodParameter` and others) and on calls and literals (`ParameterAssignmentInFilterClosure`, `UnnecessarySelfAssignment`, `GStringAsMapKey` and others). Four are on by default. `--fix` writes `10L` for a `10l` that LongLiteralWithLowerCaseL reports.
+- JUnitLostTest, on by default: a `void testX()` without `@Test` in a JUnit 4 or 5 class, which JUnit never runs.
+- A lint rule can have a severity: `DeadCode = "error"`, `"warning"` (what `true` means) or `"info"` in `[lint]`. It shows in every output format and in editors. `--fail-on error|warning|info|none`, or `fail_on` in `[lint]`, sets which severities make `--lint` exit 1; by default any violation does, as before. `--import-codenarc` carries over npm-groovy-lint severities and CodeNarc priorities.
+- Lint presets: `extends = ["recommended", "gradle"]` in `[lint]`, with `recommended` (the defaults), `all`, `gradle`, `jenkins` and `spock`. A rule's own setting wins. `--rules` says in brackets what in the config decides a rule's state.
+- `--lint --fix=UnusedImport,DuplicateImport` fixes only those rules, and `--fix=-UnusedImport` all but that one.
+- `--lint --stdin` reports the violations in stdin, in every output format, as the file `--stdin-filepath` names.
+- `--output-format checkstyle` (Jenkins and other CI tools), `gitlab` (Code Quality) and `html` for `--lint` and `--syntax`.
+- With `--output-format sarif`, `checkstyle` or `gitlab`, stderr says how many files were skipped, which these formats have no place for.
+- SARIF: each rule has a `fullDescription` and a `helpUri`, and each lint result a partial fingerprint that doesn't change when its line moves.
+- `groovyfmt --lsp` goes to the definition of a Jenkins shared library step: from `deployApp(...)` to the `call` methods of `vars/deployApp.groovy`, and from `rollback` in `deployApp.rollback()` to that method. Find references lists the uses of a step, or of one of its methods, in the project. Hover shows a step's signatures and its help, `vars/deployApp.txt`. ([#346](https://github.com/costajohnt/groovyfmt/issues/346))
+
+### Fixed
+
+- GradleRemovedApi no longer reports a property read in the `rename { }` of a `from('LICENSE') { }` when no such file is beside the build script. Gradle never runs that closure, and the Fabric mod template puts it in many mods whose file is `LICENSE.txt`.
+- Four gaps in how groovyfmt treats a repository it doesn't trust. ([#310](https://github.com/costajohnt/groovyfmt/issues/310))
+  - The warning about an unknown lint rule escapes the rule's name, as every other message does.
+  - Bidirectional text controls and U+2028/2029 in file names and messages are escaped, and `--diff` withholds a patch whose code holds one that reorders text.
+  - A SARIF message can't hold a link from quoted source.
+  - `--changed-since` doesn't run the repository's `core.fsmonitor` command or git hooks.
+- `--lint --fix` no longer makes five changes that broke or altered code. ([#308](https://github.com/costajohnt/groovyfmt/issues/308))
+  - UnnecessarySemicolon keeps the `;` in `static FOO;` before a constructor or an unmodified method, and in `def FOO;` before a call. Without it, Groovy 3 and 4 read one method returning type `FOO`.
+  - GradleSpaceAssignment leaves `version '1.0'` alone when the script declares its own `version` method with a parameter.
+  - GradleRemovedApi puts its import below a `package` line, not above it, and uses the file's line endings.
+  - GradleDependencyParentheses leaves `Impl(foo)` and `Impl(foo())` alone: without the parentheses they declare a variable and a method.
+- DuplicateCondition no longer reports a branch when a condition between the two may have changed the answer, as in `if (x) … else if ((x = y()) && q) … else if (x)`. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
+- EqualsOverloaded no longer says `==` ignores a typed `equals`. Groovy calls it when the argument has that type; `contains` and map or set lookups don't. ([#309](https://github.com/costajohnt/groovyfmt/issues/309))
+- Small repetitive files no longer take seconds: a `.gradle` file of deeply nested calls or blocks, a method chain over thousands of lines, and thousands of lone `;` or copies of one import. A 3 KB nested `.gradle` file took 12 s to lint. ([#311](https://github.com/costajohnt/groovyfmt/issues/311))
+- A long line of command calls with operators after a braceless `if` (`if (x) o.f a - …`) parses in linear time. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+- A small crafted file can no longer hold groovyfmt up for minutes. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+  - A file of thousands of chained casts or lambdas is reported as one that doesn't parse once it takes far more work than its size explains. Of 55,000 real files none comes near the limit.
+  - `--syntax` takes linear time on deeply nested ternaries, maps, `else if` chains, `return`s and generics, and on thousands of invalid `$` or `\` escapes. Formatting does on nested generics, and `--lint` on thousands of violations on one line.
+  - `--lint` skips a file nested over 5,000 levels deep; the deepest real one has 236.
+  - A `build.gradle` or Jenkinsfile with thousands of words on one line lints in linear time; 4 KB of `a a a ...` took 12 s. So do thousands of discarded `s << x` or `env.X == true` lines, and a check inside deeply nested blocks no longer costs more than the nesting: 500 `a { b == b` (6 KB) took 2 s, and 2,000 `a.size() < 0 &&` in a row over 20 s.
+  - `--write-baseline`, and linting with a baseline, take linear time on many violations on one line.
+- `normalize_spacing` and `max_line_length` apply on the first run to a file where a trailing space changed how a call reads (`foo x ` with `? 1 : 2` on the next line). The first run left the file's spacing alone and a second changed it, so `--check` failed after formatting. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+- A field named `sealed` followed by a member with a modifier (`boolean sealed` then `private A() { }`) now parses. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+- Three shapes now parse:
+  - A command call whose argument goes on on the next line, with a trailing space or a comment after the first part: `x.url isSnapshot // why` then `? 'a' : 'b'`. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+  - `if (a) x.y else` with the `else` body on the next line. ([#312](https://github.com/costajohnt/groovyfmt/issues/312))
+  - Two comparisons that look like type arguments, before a call with a literal argument: `a<b>f(1, c)`. ([#304](https://github.com/costajohnt/groovyfmt/issues/304))
+- One statement is no longer read as two, in about 400 of 55,000 real files. Where both readings were possible the choice was arbitrary, and a comment on the line before could change it: `minifyEnabled false // no` then `proguardFiles getDefaultProguardFile('x'), 'y'`, or `void f() { }` or `List<String> f(x) { }` in a script. The body of such a method with its `{` on the next line was indented one step too far, its parameters weren't wrapped, and rules about methods skipped it. With `max_line_length`, a few long lines that were left alone are now wrapped, after `||`, `?` or `:`: 3 in the 24,065 files we compared.
+- A line that starts with `[` after `if (x) return` isn't read as the value returned. The block it opens was indented one step too far.
+- `normalize_spacing` keeps the space in `(width) - 1`. The grammar reads a cast of `-1`, so it became `(width) -1`. ([#321](https://github.com/costajohnt/groovyfmt/issues/321))
+
+### Changed
+
+- The Linux binaries (the release archives, npm and Docker) lint and check about 4 times faster on x86_64 and 8 times on arm64. On the spock repository, medians of 11 runs on two 6-core machines: `--lint` went from 1663 to 460 ms on a busy x86_64 one and from 569 to 69 ms on an idle arm64 one, and `--check` from 1477 to 357 ms and from 447 to 49 ms. They are static musl builds, and musl's `malloc` takes one lock for the whole process, so with several threads they mostly waited for it. They now use mimalloc, and use more memory: 92 MB at the peak to lint spock, where it was 19 MB, and 179 MB to lint gradle, where it was 76 MB.
+- The Gradle plugin checks the binary it downloads for its own version against a checksum it carries, not the one beside the release. ([#313](https://github.com/costajohnt/groovyfmt/issues/313))
+- `--lint` is faster in large projects. The project-wide scans behind the Spock and unused private member rules use every core, and the Spock scan doesn't run when every Spock rule and UnusedSuppression are off. `--lint --fix` no longer lints a file a second time when it has nothing to fix. ([#316](https://github.com/costajohnt/groovyfmt/issues/316))
+- `--lint` takes about a third less time on large projects. To know whether a base class is a Spock spec it parsed every file of the project; now it parses only the files that may declare that class. The search for uses of private members builds its index on every core.
+- The language server skips the diagnostics of a change when a newer one of the same document is already waiting, so it keeps up with typing in a large file. After a save it parses only the files that changed for the Spock rules, not the whole project. A client that supports `codeAction/resolve` gets a fix's edit when the user picks it, so moving the cursor no longer works out every fix. ([#317](https://github.com/costajohnt/groovyfmt/issues/317))
+- Linting and formatting do less work per node of the syntax tree: `--lint` takes about 10% less time and `--check` about 8% less.
+
+## 0.32.1 (2026-12-23)
+
+### Fixed
+
+- Five valid Groovy 3 and 4 forms now parse: `var` before a type (`var Map<K, V> m = x`), `in` with a generic type before `&&` or `||`, type arguments with a line break before the closing `>`, a method named `as` called first in a closure (`{ as(it, 1) }`), and a slashy string over several lines with a method called on it (`/.stripMargin()`). ([#304](https://github.com/costajohnt/groovyfmt/issues/304))
 - JetBrains plugin: built and tested against LSP4IJ 0.30.1. LSP4IJ 0.30.1 and later no longer leave a `groovyfmt --lsp` process running when a settings change restarts the server during startup; update LSP4IJ in the IDE to get the fix. ([#97](https://github.com/costajohnt/groovyfmt/issues/97))
 
 ## 0.32.0 (2026-11-20)

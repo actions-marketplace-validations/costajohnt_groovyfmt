@@ -14,8 +14,8 @@
 //! https://docs.gradle.org/current/userguide/upgrading_major_version_9.html (plugin
 //! conventions removed in 9.0, "Removal of conventions").
 
-use super::jenkins::{Call, call, statements};
-use super::{Edit, Rule, Violation, at, constant_value, has_interpolation, own_lines};
+use super::ast::{Call, Lazy, Source, call, first_named, only_named, statements};
+use super::{Edit, Rule, Violation, at, constant_value, has_interpolation, own_lines, quoted};
 use crate::text;
 use std::collections::HashSet;
 use std::path::Path;
@@ -23,9 +23,9 @@ use tree_sitter::Node;
 
 mod context;
 use context::Build;
-pub(crate) use context::Cache;
 #[cfg(test)]
 use context::MAX_WRAPPER_BYTES;
+pub(crate) use context::{Cache, Stamp, stamp};
 
 pub(super) const RULES: &[Rule] = &[
     // Gradle build scripts (src/lint/gradle.rs)
@@ -164,7 +164,7 @@ const REMOVED: &[(&str, &str)] = &[
 
 pub(super) fn check(
     path: &Path,
-    src: &str,
+    src: &Lazy,
     root: Node,
     cache: Option<&Cache>,
     v: &mut Vec<Violation>,
@@ -173,6 +173,7 @@ pub(super) fn check(
         return;
     }
     let build = Build::new(path, cache);
+    let src: &Source = src;
     let mut cx = GradleCtx::gather(src, root, &build, v);
     dependencies(&cx, v);
     execs_and_configuration_refs(&mut cx);
@@ -188,16 +189,45 @@ pub(super) fn check(
     }
     convention_sets(&mut cx, v);
     convention_reads(&mut cx);
+    let versioned = std::mem::take(&mut cx.versioned);
     let groovy4 = std::mem::take(&mut cx.groovy4);
     if !groovy4.uses.is_empty() && build.wrapper_major().is_some_and(|m| m >= 9) {
         groovy4.report(src, root, v);
     }
     removed_api_reports(cx, v);
+    // the ranges are in order and apart
+    v.retain(|x| {
+        let i = versioned.partition_point(|r| r.end <= x.span.start);
+        !BY_VERSION.contains(&x.rule) || versioned.get(i).is_none_or(|r| r.start > x.span.start)
+    });
+}
+
+/// The rules on what a Gradle release removed or deprecated.
+const BY_VERSION: &[&str] = &[
+    "GradleJcenter",
+    "GradleLeftShiftTask",
+    "GradleRemovedApi",
+    "GradleRemovedConfiguration",
+    "GradleSpaceAssignment",
+];
+
+/// The branches of an `if` or `?:` that asks for the Gradle version: `if (gradleMajor < 7) {
+/// jcenter() }`, `if (GradleVersion.current() >= GradleVersion.version('7.0')) { } else {
+/// compile 'a:b:1' }`. The script picks the branch that Gradle can run, so nothing in them is
+/// reported as removed.
+fn version_branches(src: &Source, n: Node) -> Option<std::ops::Range<usize>> {
+    if !matches!(n.kind(), "if_statement" | "ternary_expression") {
+        return None;
+    }
+    let c = n.child_by_field_name("condition")?;
+    let t = text(c, src).to_ascii_lowercase();
+    (t.contains("gradle") && (t.contains("version") || t.contains("major")))
+        .then(|| c.end_byte()..n.end_byte())
 }
 
 /// What one pass over a build script gathers for the rules that need the whole script.
 struct GradleCtx<'a> {
-    src: &'a str,
+    src: &'a Source<'a>,
     build: &'a Build<'a>,
     /// a settings or init script, which isn't a project's
     project_script: bool,
@@ -222,6 +252,8 @@ struct GradleCtx<'a> {
     /// `exec { }` and `javaexec { }` on the project or script
     execs: Vec<(Node<'a>, &'a str)>,
     applies_script: bool,
+    /// the outermost `version_branches`, in order
+    versioned: Vec<std::ops::Range<usize>>,
     groovy4: Groovy4<'a>,
 }
 
@@ -229,7 +261,7 @@ impl<'a> GradleCtx<'a> {
     /// One preorder pass: gathers the context and reports the rules that look at one node
     /// (GradleSpaceAssignment, GradleJcenter, GradleLeftShiftTask).
     fn gather(
-        src: &'a str,
+        src: &'a Source<'a>,
         root: Node<'a>,
         build: &'a Build<'a>,
         v: &mut Vec<Violation>,
@@ -252,12 +284,17 @@ impl<'a> GradleCtx<'a> {
             tested: HashSet::new(),
             execs: Vec::new(),
             applies_script: false,
+            versioned: Vec::new(),
             groovy4: Groovy4::default(),
         };
         let settings_or_init =
             name.is_some_and(|f| f == "settings.gradle" || f.ends_with("init.gradle"));
         let deprecated_space = std::cell::OnceCell::new();
         crate::preorder(root, |n| {
+            // punctuation and keywords, over half of the nodes: nothing here is about them
+            if !n.is_named() {
+                return true;
+            }
             cx.groovy4.visit(src, n);
             cx.plugins.extend(applied_plugin(src, n));
             cx.applies_script |= apply_value(src, n, "from").is_some();
@@ -267,14 +304,29 @@ impl<'a> GradleCtx<'a> {
                 cx.methods.insert(text(m, src));
             }
             removed_api(src, n, &mut cx.removed, &mut cx.conf_refs);
-            cx.execs.extend(project_exec(src, n));
+            if let Some((n, name)) = project_exec(src, n) {
+                // `task exec(type: JavaExec) { }` makes a task, which `exec { }` then configures
+                if src.parent(n).is_some_and(|p| {
+                    p.child_by_field_name("receiver")
+                        .is_some_and(|r| r != n && text(r, src) == "task")
+                }) {
+                    cx.methods.insert(name);
+                } else {
+                    cx.execs.push((n, name));
+                }
+            }
+            if let Some(r) = version_branches(src, n)
+                && cx.versioned.last().is_none_or(|l| l.end <= r.start)
+            {
+                cx.versioned.push(r);
+            }
             convention(src, n, &mut cx.conventions, &mut cx.ext);
             cx.reads.extend(convention_read(src, n));
             cx.tested.extend(has_property(src, n));
             if let Some(names) = property_scope(src, n)
                 && !settings_or_init
             {
-                for s in statements(n) {
+                for s in statements(n, src) {
                     space_assignment(src, s, names, &deprecated_space, build, v);
                 }
             }
@@ -319,11 +371,11 @@ fn dependencies(cx: &GradleCtx, v: &mut Vec<Violation>) {
         || cx
             .deps
             .iter()
-            .flat_map(|b| statements(*b))
+            .flat_map(|b| statements(*b, src))
             .any(|s| call(s, src).is_some_and(|c| JAVA_CONFIGURATIONS.contains(&c.name)));
     let jvm_nearby = std::cell::OnceCell::new();
     for &b in &cx.deps {
-        for s in statements(b) {
+        for s in statements(b, src) {
             let Some(c) = call(s, src) else { continue };
             if c.args.is_empty() {
                 continue;
@@ -441,6 +493,7 @@ fn convention_reads(cx: &mut GradleCtx) {
             && !shadowed(cx.src, n, name)
             && !build.gradle_property(name)
             && !build.ext_names().contains(name)
+            && !renames_missing_file(cx.src, n, build.path())
         {
             let with = if since == 9 {
                 " with the plugin conventions"
@@ -454,6 +507,33 @@ fn convention_reads(cx: &mut GradleCtx) {
             ));
         }
     }
+}
+
+/// Whether `n` is read in the `rename { }` of a `from('LICENSE') { }` with no such file beside
+/// the build script: with nothing to copy, Gradle never runs the closure. The Fabric mod
+/// template's `rename { "${it}_${project.archivesBaseName}" }` is in many mods whose file is
+/// `LICENSE.txt`. Only in a `build*.gradle`, as a script applied from another directory
+/// resolves the path against its project, and not in a block for other projects.
+fn renames_missing_file(src: &Source, n: Node, script: &Path) -> bool {
+    let names: Vec<&str> = owners(n, src).collect();
+    if !names.starts_with(&["rename", "from"])
+        || names
+            .iter()
+            .any(|o| matches!(*o, "subprojects" | "allprojects" | "project" | "configure"))
+        || !script
+            .file_name()
+            .is_some_and(|f| f.to_string_lossy().starts_with("build"))
+    {
+        return false;
+    }
+    let file = std::iter::successors(src.parent(n), |p| src.parent(*p))
+        .filter(|p| p.kind() == "closure")
+        .nth(1)
+        .and_then(|from| src.parent(from)?.child_by_field_name("arguments"))
+        .and_then(only_named)
+        .filter(|a| a.kind() == "string_literal")
+        .map(|a| text(a, src).trim_matches(['\'', '"']));
+    file.is_some_and(|f| !f.contains(['$', '*', '?', '\\']) && !script.with_file_name(f).exists())
 }
 
 /// The GradleRemovedApi reports gathered in `cx.removed`, by the wrapper's version.
@@ -502,12 +582,11 @@ struct Groovy4<'a> {
 }
 
 impl<'a> Groovy4<'a> {
-    fn visit(&mut self, src: &'a str, n: Node<'a>) {
-        let p = n.parent();
-        let field = |f: &str| p.is_some_and(|p| p.child_by_field_name(f) == Some(n));
+    fn visit(&mut self, src: &'a Source<'a>, n: Node<'a>) {
+        let parent = || src.parent(n);
         match n.kind() {
             "import_declaration" => {
-                if p.is_some_and(|p| p.kind() == "source_file") {
+                if parent().is_some_and(|p| p.kind() == "source_file") {
                     self.last_import = Some(n);
                 }
                 let Some(name) = n.child_by_field_name("name") else {
@@ -536,12 +615,15 @@ impl<'a> Groovy4<'a> {
                     self.uses.push((n, rest, new, true));
                 }
             }
-            "type_identifier" | "identifier"
-                if !p.is_some_and(|p| matches!(p.kind(), "qualified_name" | "qualified_type"))
-                    && !["field", "name", "alias", "key"].iter().any(|f| field(f)) =>
-            {
+            "type_identifier" | "identifier" => {
                 if let Some((name, new)) =
                     GROOVY4_MOVED.iter().take(3).find(|m| m.0 == text(n, src))
+                    && !parent().is_some_and(|p| {
+                        matches!(p.kind(), "qualified_name" | "qualified_type")
+                            || ["field", "name", "alias", "key"]
+                                .iter()
+                                .any(|f| p.child_by_field_name(f) == Some(n))
+                    })
                 {
                     self.uses.push((n, name, new, false));
                 }
@@ -550,10 +632,15 @@ impl<'a> Groovy4<'a> {
         }
     }
 
-    fn report(self, src: &str, root: Node, v: &mut Vec<Violation>) {
-        // the import goes on a line of its own: after the last import, or before the first
-        // statement, at its line's start when only whitespace is before it there
-        let pos = match self.last_import {
+    fn report(self, src: &Source, root: Node, v: &mut Vec<Violation>) {
+        // the import goes on a line of its own: after the last import or the package line, or
+        // before the first statement, at its line's start when only whitespace is before it
+        let package = || {
+            let mut c = root.walk();
+            root.named_children(&mut c)
+                .find(|x| x.kind() == "package_declaration")
+        };
+        let pos = match self.last_import.or_else(package) {
             Some(i) => src[i.end_byte()..]
                 .find('\n')
                 .map_or(src.len(), |e| i.end_byte() + e + 1),
@@ -571,6 +658,11 @@ impl<'a> Groovy4<'a> {
                 }
             }
         };
+        // the line ending of the line above, or of the file's first line
+        let nl = match src[..pos].rfind('\n').or_else(|| src.find('\n')) {
+            Some(i) if src[..i].ends_with('\r') => "\r\n",
+            _ => "\n",
+        };
         for (n, name, new, qualified) in self.uses {
             let (message, fix) = if qualified {
                 (
@@ -586,7 +678,7 @@ impl<'a> Groovy4<'a> {
                 continue;
             } else {
                 let lf = if pos == src.len() && !src.ends_with('\n') {
-                    "\n"
+                    nl
                 } else {
                     ""
                 };
@@ -597,7 +689,7 @@ impl<'a> Groovy4<'a> {
                     // the same edit for each use, which `--fix` makes once
                     Some(Edit {
                         range: pos..pos,
-                        with: format!("{lf}import {new}.{name}\n"),
+                        with: format!("{lf}import {new}.{name}{nl}"),
                     }),
                 )
             };
@@ -661,7 +753,7 @@ const PROJECT_BLOCKS: &[&str] = &[
 /// Report-only: `java { sourceCompatibility = v }` reads the names in `v` against the
 /// extension first, so moving the value there can change what it means.
 fn convention<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     s: Node<'a>,
     out: &mut Vec<(Node<'a>, &'a str, &'static str)>,
     ext: &mut HashSet<&'a str>,
@@ -688,12 +780,12 @@ fn convention<'a>(
     };
     // each closure around `s` with the call it is given to and that call's name
     let closures = || {
-        std::iter::successors(s.parent(), |p| p.parent())
+        std::iter::successors(src.parent(s), |p| src.parent(*p))
             .filter(|p| p.kind() == "closure")
             .map(|cl| {
-                let m = cl.parent().and_then(|p| {
+                let m = src.parent(cl).and_then(|p| {
                     if p.kind() == "argument_list" {
-                        p.parent()
+                        src.parent(p)
                     } else {
                         Some(p)
                     }
@@ -742,7 +834,8 @@ fn convention<'a>(
             || (base && m.and_then(|m| task_body(src, m, ARCHIVE_TYPES, ARCHIVE_TASKS)) == Some(cl))
     });
     if project
-        && !std::iter::successors(s.parent(), |p| p.parent()).any(|p| p.kind() == "class_body")
+        && !std::iter::successors(src.parent(s), |p| src.parent(*p))
+            .any(|p| p.kind() == "class_body")
     {
         out.push((s, name, new));
     }
@@ -811,11 +904,26 @@ const READS: &[(&str, &str, u32)] = &[
 /// or a closure with a parameter of that name. `check` drops a name the build makes an
 /// extra property of or sets in `gradle.properties`, or a local variable.
 fn convention_read<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     n: Node<'a>,
 ) -> Option<(Node<'a>, &'a str, &'static str, u32)> {
     let is = |p: Node, field: &str| p.child_by_field_name(field) == Some(n);
-    let p = n.parent()?;
+    let known = |name: &str| READS.iter().any(|r| r.0 == name);
+    // by the text first: tree-sitter finds a node's parent from the root down
+    let maybe = match n.kind() {
+        "field_access" => n
+            .child_by_field_name("object")
+            .is_some_and(|o| text(o, src) == "project"),
+        "identifier" => {
+            let first = text(n, src).trim_start_matches('$').split('.').next();
+            first.is_some_and(|x| x == "project" || known(x))
+        }
+        _ => false,
+    };
+    if !maybe {
+        return None;
+    }
+    let p = src.parent(n)?;
     let name = match n.kind() {
         // `project.libsDir`, not `project.libsDir = x` (a set, `convention`) or a call
         "field_access"
@@ -832,14 +940,16 @@ fn convention_read<'a>(
             let mut path = text(n, src).trim_start_matches('$').split('.');
             match (path.next()?, path.next()) {
                 ("project", Some(f)) if !shadowed(src, n, "project") => f,
-                (x, _) if project_scope(src, n) => x,
+                (x, _) if known(x) && project_scope(src, n) => x,
                 _ => return None,
             }
         }
+        // the name first: the scope is a climb to the root, from every name in the script
         "identifier"
-            if !["field", "function", "left", "key", "receiver", "name"]
-                .iter()
-                .any(|f| is(p, f))
+            if known(text(n, src))
+                && !["field", "function", "left", "key", "receiver", "name"]
+                    .iter()
+                    .any(|f| is(p, f))
                 && !(p.kind() == "expression_statement"
                     && call(p, src).is_some_and(|c| !c.args.is_empty()))
                 && !matches!(p.kind(), "closure_parameter" | "formal_parameter")
@@ -850,7 +960,7 @@ fn convention_read<'a>(
         _ => return None,
     };
     let (name, new, since) = READS.iter().find(|r| r.0 == name)?;
-    let in_code = std::iter::successors(n.parent(), |p| p.parent())
+    let in_code = std::iter::successors(src.parent(n), |p| src.parent(*p))
         .any(|p| matches!(p.kind(), "class_body" | "method_declaration"));
     (!in_code).then_some((n, *name, *new, *since))
 }
@@ -858,14 +968,14 @@ fn convention_read<'a>(
 /// The name in `hasProperty('x')` or `project.hasProperty('x')`: a script that tests for
 /// it treats it as an extra property its subprojects may set (`ext.x = `), which Gradle 9
 /// still resolves.
-fn has_property<'a>(src: &'a str, n: Node<'a>) -> Option<&'a str> {
+fn has_property<'a>(src: &'a Source<'a>, n: Node<'a>) -> Option<&'a str> {
     let f = n
         .child_by_field_name("function")
         .filter(|_| n.kind() == "method_invocation")?;
     if !matches!(text(f, src), "hasProperty" | "project.hasProperty") {
         return None;
     }
-    let arg = n.child_by_field_name("arguments")?.named_child(0)?;
+    let arg = first_named(n.child_by_field_name("arguments")?)?;
     let t = text(arg, src);
     (arg.kind() == "string_literal" && !t.contains('$')).then(|| t.trim_matches(['\'', '"']))
 }
@@ -874,8 +984,8 @@ fn has_property<'a>(src: &'a str, n: Node<'a>) -> Option<&'a str> {
 /// closure around it is a `PROJECT_BLOCKS` block other than `configure`, a `withPlugin` or
 /// `withId` plugin callback, an untyped task's
 /// block, or a `doLast { }` / `doFirst { }` right in one, and none has parameters.
-fn project_scope(src: &str, n: Node) -> bool {
-    let closures: Vec<Node> = std::iter::successors(n.parent(), |p| p.parent())
+fn project_scope(src: &Source, n: Node) -> bool {
+    let closures: Vec<Node> = std::iter::successors(src.parent(n), |p| src.parent(*p))
         .filter(|p| p.kind() == "closure")
         .collect();
     let names: Vec<&str> = owners(n, src).collect();
@@ -895,27 +1005,22 @@ fn project_scope(src: &str, n: Node) -> bool {
         })
 }
 
+/// Whether the call `n` is the name and block of a new task: `x { }` in `task x { }`.
+fn names_task(src: &Source, n: Node) -> bool {
+    src.parent(n)
+        .filter(|s| s.kind() == "command_chain")
+        .and_then(|s| s.child_by_field_name("receiver"))
+        .is_some_and(|t| text(t, src) == "task")
+}
+
 /// Whether the closure `cl` configures a task with no type (a `DefaultTask`): `task x { }`,
 /// `task x(dependsOn: y) { }`, `task('x') { }` or `tasks.register('x') { }`, not
 /// `task x(type: Jar) { }` or `tasks.register('x', Jar) { }`.
-fn untyped_task(src: &str, cl: Node) -> bool {
-    let Some(p) = cl.parent() else { return false };
-    let stmt = p
-        .parent()
-        .filter(|s| s.kind() == "expression_statement")
-        .unwrap_or(p);
-    // `task x { }` is two statements, `task` and `x { }`, on one line
-    let after_task = stmt.prev_named_sibling().is_some_and(|t| {
-        text(t, src) == "task" && t.end_position().row == stmt.start_position().row
-    });
+fn untyped_task(src: &Source, cl: Node) -> bool {
+    let Some(p) = src.parent(cl) else {
+        return false;
+    };
     match p.kind() {
-        "command_chain" => {
-            let mut c = p.walk();
-            after_task
-                && p.child_by_field_name("receiver")
-                    .is_some_and(|r| r.kind() == "identifier")
-                && p.children_by_field_name("argument", &mut c).eq([cl])
-        }
         "method_invocation" if p.child_by_field_name("closure") == Some(cl) => {
             let Some(f) = p.child_by_field_name("function") else {
                 return false;
@@ -941,7 +1046,7 @@ fn untyped_task(src: &str, cl: Node) -> bool {
             ) {
                 positional == 1
             } else {
-                after_task && positional == 0
+                positional == 0 && names_task(src, p)
             }
         }
         _ => false,
@@ -950,12 +1055,12 @@ fn untyped_task(src: &str, cl: Node) -> bool {
 
 /// Adds to `declared` the configurations `n` makes: the names a `configurations { }` block
 /// (`n`) makes or reads, or `configurations.create('compile')` and the like.
-fn declares(src: &str, n: Node, declared: &mut HashSet<String>) {
+fn declares(src: &Source, n: Node, declared: &mut HashSet<String>) {
     if let Some(c) = call(n, src)
         && let Some(b) = c.body
         && c.name == "configurations"
     {
-        for s in statements(b) {
+        for s in statements(b, src) {
             // create('runtime'), register('runtime') { }, ...
             if let Some(c) = call(s, src)
                 && DECLARING.contains(&c.name)
@@ -973,7 +1078,8 @@ fn declares(src: &str, n: Node, declared: &mut HashSet<String>) {
         // `integrationTestRuntime.extendsFrom testRuntime` (#145)
         crate::preorder(b, |x| {
             if x.kind() == "identifier"
-                && x.parent()
+                && src
+                    .parent(x)
                     .is_none_or(|p| p.child_by_field_name("field") != Some(x))
             {
                 declared.insert(text(x, src).to_string());
@@ -989,9 +1095,7 @@ fn declares(src: &str, n: Node, declared: &mut HashSet<String>) {
                 .iter()
                 .any(|d| t.strip_suffix(d).is_some_and(|r| r.ends_with('.')))
         })
-        && let Some(a) = n
-            .child_by_field_name("arguments")
-            .and_then(|a| a.named_child(0))
+        && let Some(a) = n.child_by_field_name("arguments").and_then(first_named)
         && let Some(name) = constant_value(a, src)
     {
         declared.insert(name);
@@ -999,7 +1103,7 @@ fn declares(src: &str, n: Node, declared: &mut HashSet<String>) {
 }
 
 /// Whether `n` applies a plugin from `JVM_PLUGINS` or a script, which may apply one.
-fn may_apply_java(src: &str, n: Node) -> bool {
+fn may_apply_java(src: &Source, n: Node) -> bool {
     applied_plugin(src, n).is_some_and(|p| JVM_PLUGINS.contains(&p.as_str()))
         || apply_value(src, n, "from").is_some()
 }
@@ -1181,7 +1285,7 @@ const REMOVED_UTIL: &[&str] = &[
 ];
 
 fn removed_api<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     n: Node<'a>,
     out: &mut Vec<(Node<'a>, String, u32)>,
     conf_refs: &mut Vec<(Node<'a>, &'a str)>,
@@ -1253,7 +1357,7 @@ fn removed_api<'a>(
     ];
     for (body, props, tasks, since) in bodies {
         let Some(body) = body else { continue };
-        for s in statements(body) {
+        for s in statements(body, src) {
             let name = match call(s, src) {
                 Some(c) if !c.args.is_empty() && c.body.is_none() => Some(c.name),
                 _ => s
@@ -1307,16 +1411,16 @@ fn removed_api<'a>(
 /// (`COPY_TYPES`, `COPY_TASKS`), `copy { }`, `sync { }` or a distribution's `contents { }`.
 /// A plugin's own spec (nebula's `ospackage { from(x) { fileMode 0755 } }`, which builds on
 /// Gradle 9.8.2) is not.
-fn in_copy_spec(src: &str, n: Node) -> bool {
+fn in_copy_spec(src: &Source, n: Node) -> bool {
     let closures =
-        std::iter::successors(n.parent(), |p| p.parent()).filter(|p| p.kind() == "closure");
+        std::iter::successors(src.parent(n), |p| src.parent(*p)).filter(|p| p.kind() == "closure");
     for (cl, name) in closures.zip(owners(n, src)) {
         if matches!(name, "from" | "into") {
             continue;
         }
-        let m = cl.parent().and_then(|p| {
+        let m = src.parent(cl).and_then(|p| {
             if p.kind() == "argument_list" {
-                p.parent()
+                src.parent(p)
             } else {
                 Some(p)
             }
@@ -1334,13 +1438,13 @@ const REPORTS: &[&str] = &["html", "xml", "csv", "junitXml", "sarif", "text"];
 /// `xml.destination f` or `xml.destination(f)` in a `reports { }` block or on `reports.`, and
 /// `destination = f` or `destination f` in `reports { html { } }`. Each checked to work under
 /// 8.14.4 and fail under 9.9.1, and `outputLocation = f` to work under both. A read is left
-/// alone: `destination` is write-only on 8.x too, so a read fails there as well.
-fn report_destination<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> {
-    let p = n.parent()?;
+/// alone: `destination` is write-only on 8.x too, so a read fails there as well. Detekt's
+/// reports have a `destination` of their own.
+fn report_destination<'a>(src: &Source, n: Node<'a>) -> Option<(Node<'a>, String)> {
+    let p = src.parent(n)?;
     let mut owners = owners(n, src);
     let set = match n.kind() {
-        // `html.destination = f`, `xml.destination(f)`, and `xml.destination f`, which the
-        // grammar reads as two statements on one line
+        // `html.destination = f`, `xml.destination(f)` and `xml.destination f`
         "field_access" => {
             let o = text(n.child_by_field_name("object")?, src);
             let mut path = o.rsplit('.');
@@ -1348,12 +1452,12 @@ fn report_destination<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> 
                 && REPORTS.contains(&path.next()?)
                 && (path.next() == Some("reports")
                     || (!o.contains('.') && owners.next() == Some("reports")))
-                && (p.child_by_field_name("left") == Some(n)
-                    || p.child_by_field_name("function") == Some(n)
-                    || p.kind() == "expression_statement")
+                && ["left", "function", "receiver"]
+                    .iter()
+                    .any(|f| p.child_by_field_name(f) == Some(n))
         }
-        // `reports { html { destination = f } }`
-        "expression_statement" => {
+        // `reports { html { destination = f } }` or `destination f`
+        "expression_statement" | "command_chain" => {
             let name = match call(n, src) {
                 Some(c) if !c.args.is_empty() && c.body.is_none() => c.name,
                 _ => n
@@ -1368,7 +1472,8 @@ fn report_destination<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> 
                 && owners.next() == Some("reports")
         }
         _ => false,
-    };
+    } && !self::owners(n, src).any(|o| o == "detekt")
+        && !text(n, src).starts_with("detekt.");
     set.then(|| {
         (
             n,
@@ -1381,8 +1486,8 @@ fn report_destination<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> 
 /// in `idea { module { } }` or as `idea.module.testSourceDirs`, set or read. Checked to work
 /// under 8.14.4 and fail under 9.9.1, and `testSources.from(...)` and
 /// `testResources.from(...)` to work under both.
-fn idea_test_dirs<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> {
-    let p = n.parent()?;
+fn idea_test_dirs<'a>(src: &Source, n: Node<'a>) -> Option<(Node<'a>, String)> {
+    let p = src.parent(n)?;
     let name = match n.kind() {
         "field_access"
             if n.child_by_field_name("object")
@@ -1391,9 +1496,10 @@ fn idea_test_dirs<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> {
             text(n.child_by_field_name("field")?, src)
         }
         "identifier"
-            if !["field", "function", "key", "name"]
-                .iter()
-                .any(|f| p.child_by_field_name(f) == Some(n))
+            if matches!(text(n, src), "testSourceDirs" | "testResourceDirs")
+                && !["field", "function", "key", "name"]
+                    .iter()
+                    .any(|f| p.child_by_field_name(f) == Some(n))
                 && owners(n, src).take(2).eq(["module", "idea"]) =>
         {
             text(n, src)
@@ -1419,7 +1525,7 @@ fn idea_test_dirs<'a>(src: &str, n: Node<'a>) -> Option<(Node<'a>, String)> {
 /// it may be, nor on another receiver (`execOperations.exec { }`, `providers.exec { }`),
 /// nor in a `with { }`, `tap { }` or `identity { }`, which hands the closure another
 /// delegate (gocd's `injected.execOps.with { exec { } }`).
-fn project_exec<'a>(src: &'a str, n: Node<'a>) -> Option<(Node<'a>, &'a str)> {
+fn project_exec<'a>(src: &'a Source<'a>, n: Node<'a>) -> Option<(Node<'a>, &'a str)> {
     let (name, closure) = match n.kind() {
         "command_chain" => {
             let mut c = n.walk();
@@ -1442,10 +1548,10 @@ fn project_exec<'a>(src: &'a str, n: Node<'a>) -> Option<(Node<'a>, &'a str)> {
                 }
                 _ => return None,
             };
-            let only_closure_arg = n.child_by_field_name("arguments").is_some_and(|a| {
-                a.named_child_count() == 1
-                    && a.named_child(0).is_some_and(|x| x.kind() == "closure")
-            });
+            let only_closure_arg = n
+                .child_by_field_name("arguments")
+                .and_then(only_named)
+                .is_some_and(|x| x.kind() == "closure");
             (
                 name,
                 n.child_by_field_name("closure").is_some() || only_closure_arg,
@@ -1456,7 +1562,8 @@ fn project_exec<'a>(src: &'a str, n: Node<'a>) -> Option<(Node<'a>, &'a str)> {
     let name = text(name, src);
     (closure
         && matches!(name, "exec" | "javaexec")
-        && !std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.kind() == "class_body")
+        && !std::iter::successors(src.parent(n), |p| src.parent(*p))
+            .any(|p| p.kind() == "class_body")
         && !owners(n, src).any(|o| matches!(o, "with" | "tap" | "identity")))
     .then_some((n, name))
 }
@@ -1464,11 +1571,11 @@ fn project_exec<'a>(src: &'a str, n: Node<'a>) -> Option<(Node<'a>, &'a str)> {
 /// Whether `n`, a `configurations.<name>`, runs only when an `if` or `?:` above it found
 /// the configuration: `if (configurations.hasProperty('compile')) { configurations.compile }`
 /// (or `findByName`), which a Gradle without it never evaluates (#222).
-fn guarded(src: &str, n: Node, name: &str) -> bool {
+fn guarded(src: &Source, n: Node, name: &str) -> bool {
     let checks = ["hasProperty", "findByName"]
         .map(|m| [format!("{m}('{name}')"), format!("{m}(\"{name}\")")]);
     let mut inner = n;
-    std::iter::successors(n.parent(), |p| p.parent()).any(|p| {
+    std::iter::successors(src.parent(n), |p| src.parent(*p)).any(|p| {
         let child = std::mem::replace(&mut inner, p);
         matches!(p.kind(), "if_statement" | "ternary_expression")
             && p.child_by_field_name("consequence")
@@ -1483,7 +1590,7 @@ fn guarded(src: &str, n: Node, name: &str) -> bool {
 /// The plugin id `n` applies: `apply plugin: 'java'` or `apply(plugin: 'java')` (`n` is the
 /// named argument), or `id 'java'` in a `plugins { }` block (`n` is the statement; a
 /// `version` after the id is allowed).
-fn applied_plugin(src: &str, n: Node) -> Option<String> {
+fn applied_plugin(src: &Source, n: Node) -> Option<String> {
     if n.kind() == "named_argument" {
         return apply_argument(src, n, "plugin");
     }
@@ -1501,12 +1608,12 @@ fn applied_plugin(src: &str, n: Node) -> Option<String> {
 
 /// The string the named argument `n` passes to `apply` as `key`: `apply plugin: 'java'`,
 /// `apply(from: 'deps.gradle')`.
-fn apply_argument(src: &str, n: Node, key: &str) -> Option<String> {
+fn apply_argument(src: &Source, n: Node, key: &str) -> Option<String> {
     apply_value(src, n, key).and_then(|v| constant_value(v, src))
 }
 
 /// The string literal the named argument `n` passes to `apply` as `key`, interpolated or not.
-fn apply_value<'a>(src: &str, n: Node<'a>, key: &str) -> Option<Node<'a>> {
+fn apply_value<'a>(src: &Source, n: Node<'a>, key: &str) -> Option<Node<'a>> {
     if n.kind() != "named_argument" {
         return None;
     }
@@ -1515,10 +1622,11 @@ fn apply_value<'a>(src: &str, n: Node<'a>, key: &str) -> Option<Node<'a>> {
         .child_by_field_name("key")
         .is_some_and(|k| text(k, src) == key)
         && val.kind() == "string_literal"
-        && n.parent()
+        && src
+            .parent(n)
             .and_then(|p| {
                 if p.kind() == "argument_list" {
-                    p.parent()
+                    src.parent(p)
                 } else {
                     Some(p)
                 }
@@ -1543,13 +1651,13 @@ const DECLARING: &[&str] = &[
 ];
 
 /// The names of the calls whose closures hold `n`, innermost first.
-fn owners<'a>(n: Node<'a>, src: &'a str) -> impl Iterator<Item = &'a str> {
-    std::iter::successors(n.parent(), |p| p.parent())
+fn owners<'a>(n: Node<'a>, src: &'a Source<'a>) -> impl Iterator<Item = &'a str> {
+    std::iter::successors(src.parent(n), |p| src.parent(*p))
         .filter(|p| p.kind() == "closure")
         .map(move |cl| {
-            let p = cl.parent();
+            let p = src.parent(cl);
             p.and_then(|p| call(p, src))
-                .or_else(|| p.and_then(|p| p.parent()).and_then(|g| call(g, src)))
+                .or_else(|| p.and_then(|p| src.parent(p)).and_then(|g| call(g, src)))
                 .map(|c| c.name)
                 .or_else(|| {
                     p.filter(|p| p.kind() == "method_invocation")
@@ -1563,7 +1671,12 @@ fn owners<'a>(n: Node<'a>, src: &'a str) -> impl Iterator<Item = &'a str> {
 /// The configuration block of a task of one of `types`: one of the `tasks` names alone
 /// (`jar { }`, where it means the task) or on `tasks` (`tasks.jar { }`), `task x(type: Jar) { }`, `tasks.register('x', Zip)
 /// { }`, `tasks.withType(Jar) { }` or `tasks.withType(Jar).configureEach { }`.
-fn task_body<'a>(src: &'a str, n: Node<'a>, types: &[&str], tasks: &[&str]) -> Option<Node<'a>> {
+fn task_body<'a>(
+    src: &'a Source<'a>,
+    n: Node<'a>,
+    types: &[&str],
+    tasks: &[&str],
+) -> Option<Node<'a>> {
     let typed = |m: Node| {
         let Some(a) = m.child_by_field_name("arguments") else {
             return false;
@@ -1601,7 +1714,7 @@ fn task_body<'a>(src: &'a str, n: Node<'a>, types: &[&str], tasks: &[&str]) -> O
                         .is_some_and(|o| matches!(text(o, src), "tasks" | "project.tasks")))
                     && tasks.contains(&last(text(f, src)))
                     && n.child_by_field_name("arguments")
-                        .is_none_or(|a| a.named_child_count() == 0)
+                        .is_none_or(|a| first_named(a).is_none())
                     && in_scope());
             ok.then_some(body)
         }
@@ -1618,26 +1731,29 @@ fn task_body<'a>(src: &'a str, n: Node<'a>, types: &[&str], tasks: &[&str]) -> O
 /// `jcenter()` or `jcenter { ... }` in a repositories block. A plain `jcenter()` statement
 /// in a `repositories { }` block is fixed: it becomes `mavenCentral()`, or its line goes
 /// when the block already has a plain `mavenCentral()`.
-fn jcenter(src: &str, n: Node, v: &mut Vec<Violation>) {
+fn jcenter(src: &Source, n: Node, v: &mut Vec<Violation>) {
     let f = n
         .child_by_field_name("function")
         .or_else(|| n.child_by_field_name("receiver"));
     let Some(f) = f.filter(|f| matches!(text(*f, src), "jcenter" | "repositories.jcenter")) else {
         return;
     };
-    let fix = n
-        .parent()
+    let fix = src
+        .parent(n)
         .filter(|s| {
             text(*s, src) == "jcenter()"
                 && s.kind() == "expression_statement"
                 && owners(*s, src).next() == Some("repositories")
         })
         .and_then(|s| {
-            let block = s.parent()?;
-            if statements(block)
-                .iter()
-                .any(|x| text(*x, src) == "mavenCentral()")
-            {
+            let block = src.parent(s)?;
+            let central = src.names(block, "repositories", || {
+                let all = statements(block, src).into_iter();
+                all.map(|x| (text(x, src).to_string(), x))
+                    .filter(|x| x.0 == "mavenCentral()")
+                    .collect()
+            });
+            if !central.is_empty() {
                 own_lines(src, s)
             } else {
                 Some(Edit {
@@ -1656,18 +1772,15 @@ fn jcenter(src: &str, n: Node, v: &mut Vec<Violation>) {
     });
 }
 
-/// `task hello << { ... }`. The grammar reads it as two statements, `task` and
-/// `hello << { ... }`, so this looks at the statement after a bare `task` on the same line;
-/// `task 'hello' << { }` is one command whose argument is the `<<`.
-fn left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
+/// `task hello << { ... }`, a command whose argument is the `<<`. With a comment after the
+/// name the grammar reads two statements, `task` and `hello/*x*/ << { ... }`, so this also
+/// looks at the second half of that command.
+fn left_shift(src: &Source, n: Node, v: &mut Vec<Violation>) {
     let e = if n.kind() == "command_chain" {
         n.child_by_field_name("argument")
     } else {
-        n.next_named_sibling()
-            .filter(|next| {
-                next.kind() == "expression_statement"
-                    && next.start_position().row == n.end_position().row
-            })
+        src.argument(n)
+            .filter(|next| next.kind() == "expression_statement")
             .and_then(|next| next.named_child(0))
     };
     let Some(e) = e else { return };
@@ -1695,7 +1808,7 @@ fn left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
         && src[op.end_byte()..body.start_byte()]
             .chars()
             .all(|ch| ch == ' ' || ch == '\t');
-    let fix = (n.kind() == "expression_statement" && named && plain).then(|| Edit {
+    let fix = (named && plain).then(|| Edit {
         range: n.start_byte()..body.end_byte(),
         with: format!(
             "{}{{ doLast {} }}",
@@ -1715,7 +1828,7 @@ fn left_shift(src: &str, n: Node, v: &mut Vec<Violation>) {
 }
 
 /// A `+` or `latest.*` version in `group:name:version` or `version: '...'`.
-fn dynamic_version(src: &str, c: &super::jenkins::Call, v: &mut Vec<Violation>) {
+fn dynamic_version(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     for a in &c.args {
         let (lit, version) = match a.kind() {
             "string_literal" => (*a, 2),
@@ -1744,7 +1857,7 @@ fn dynamic_version(src: &str, c: &super::jenkins::Call, v: &mut Vec<Violation>) 
             v.push(at(
                 lit,
                 "GradleDynamicVersion",
-                format!("Dynamic version `{ver}` makes builds unrepeatable; pin a version (or use a lock file)"),
+                format!("Dynamic version `{ver}` makes builds unrepeatable; pin a version (or use a lock file)", ver = quoted(ver)),
             ));
         }
     }
@@ -1775,7 +1888,7 @@ const NOT_CONFIGURATIONS: &[&str] = &[
 
 /// Whether only `,` and whitespace separate `args`, so rewriting the text around them
 /// drops no comment.
-fn plain_list(src: &str, args: &[Node]) -> bool {
+fn plain_list(src: &Source, args: &[Node]) -> bool {
     args.windows(2)
         .all(|w| src[w[0].end_byte()..w[1].start_byte()].trim() == ",")
 }
@@ -1785,8 +1898,10 @@ fn plain_list(src: &str, args: &[Node]) -> bool {
 /// without a closure or a named argument, all on one line, each starting with a letter, `_`
 /// or a quote. Anything else first would read differently without the parentheses: `[`
 /// as an index (`implementation [0, 1].first()`), `(` as the call's own arguments, `-` as a
-/// subtraction, `/` as a division. `fix::check` also parses the result to be sure.
-fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
+/// subtraction, `/` as a division. After a capitalized name, `Impl foo`
+/// declares a variable, `Impl foo()` a method, and Groovy 2.5 rejects `Impl 'a', 'b'` (#308). `fix::check` also parses the result to
+/// be sure.
+fn parentheses(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let Some(e) = c.node.named_child(0).filter(|e| {
         c.node.kind() == "expression_statement"
             && e.kind() == "method_invocation"
@@ -1807,6 +1922,12 @@ fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
             _ => false,
         } && text(*a, src)
             .starts_with(|ch: char| ch.is_ascii_alphabetic() || matches!(ch, '_' | '\'' | '"')))
+        && (!c.name.starts_with(char::is_uppercase)
+            || (c.args.len() == 1
+                && first.kind() != "identifier"
+                && first
+                    .child_by_field_name("function")
+                    .is_none_or(|f| f.kind() != "identifier")))
         && plain_list(src, &c.args)
         && src[list.start_byte() + 1..first.start_byte()]
             .trim()
@@ -1832,7 +1953,7 @@ fn parentheses(src: &str, c: &Call, v: &mut Vec<Violation>) {
 /// GradleDependencyTuple: `implementation group: 'a', name: 'b', version: '1'`, which the
 /// string `'a:b:1'` says the same as. Only `group`, `name` and `version` keys (group and
 /// name required), each a plain string with no `:`, `@`, quote, `\`, `$` or space.
-fn tuple(src: &str, c: &Call, v: &mut Vec<Violation>) {
+fn tuple(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let (Some(first), Some(last)) = (c.args.first(), c.args.last()) else {
         return;
     };
@@ -1881,7 +2002,10 @@ fn tuple(src: &str, c: &Call, v: &mut Vec<Violation>) {
     let mut x = at(
         s,
         "GradleDependencyTuple",
-        format!("Dependency in map notation (deprecated in Gradle 9.1); write {notation}"),
+        format!(
+            "Dependency in map notation (deprecated in Gradle 9.1); write {notation}",
+            notation = quoted(&notation)
+        ),
     );
     x.fix = Some(Edit {
         range: s.byte_range(),
@@ -1902,30 +2026,19 @@ const TASK_PROPERTIES: &[&str] = &["description", "group"];
 /// `allprojects`, `subprojects` or `project(':x')` block, where they set the project's;
 /// `description` and `group` in a task's block (`task x { }`, `task x(type: T) { }`,
 /// `task('x') { }`, `tasks.register('x') { }`, `tasks.create` and `tasks.named`).
-fn property_scope(src: &str, n: Node) -> Option<&'static [&'static str]> {
+fn property_scope(src: &Source, n: Node) -> Option<&'static [&'static str]> {
     if n.kind() == "source_file" {
         return Some(PROJECT_PROPERTIES);
     }
     if n.kind() != "closure" {
         return None;
     }
-    let p = n.parent()?;
-    // `task x { }` reads as `task` and then `x { }`
-    let after_task = |stmt: Node| {
-        stmt.prev_named_sibling().is_some_and(|t| {
-            t.kind() == "expression_statement"
-                && text(t, src) == "task"
-                && t.end_position().row == stmt.start_position().row
-        })
-    };
+    let p = src.parent(n)?;
     let name = match p.kind() {
         "command_chain" => {
             let c = call(p, src)?;
             if c.body != Some(n) || !c.args.is_empty() {
                 return None;
-            }
-            if after_task(p) {
-                return Some(TASK_PROPERTIES);
             }
             c.name
         }
@@ -1939,7 +2052,7 @@ fn property_scope(src: &str, n: Node) -> Option<&'static [&'static str]> {
                     && matches!(tail[0], "register" | "create" | "named"))
                 .then_some(TASK_PROPERTIES);
             }
-            if p.parent().is_some_and(after_task) || t == "task" {
+            if names_task(src, p) || t == "task" {
                 return Some(TASK_PROPERTIES);
             }
             if t == "project" {
@@ -1957,7 +2070,7 @@ fn property_scope(src: &str, n: Node) -> Option<&'static [&'static str]> {
 /// comment: `group 'a' version 'b'` is the call chain `group('a').version('b')`. Quiet under a wrapper pinning a Gradle before
 /// 8.12, which deprecated it.
 fn space_assignment(
-    src: &str,
+    src: &Source,
     s: Node,
     names: &[&str],
     deprecated: &std::cell::OnceCell<bool>,
@@ -1986,6 +2099,7 @@ fn space_assignment(
         || !alone(src, s.start_byte(), arg.end_byte())
         || !*deprecated.get_or_init(|| build.wrapper_version().is_none_or(|v| v >= (8, 12)))
         || shadowed(src, s, c.name)
+        || own_method(src, c.name)
     {
         return;
     }
@@ -2010,17 +2124,43 @@ fn space_assignment(
 /// Whether a block around `s` declares a variable `name` (`def version = '1'`, at any
 /// place in the block): then `version x` calls that variable, and `version = x` would
 /// assign it instead of the project's property (#192).
-fn shadowed(src: &str, s: Node, name: &str) -> bool {
-    std::iter::successors(s.parent(), |p| p.parent()).any(|b| {
-        statements(b).iter().any(|d| {
-            matches!(
-                d.kind(),
-                "local_variable_declaration" | "field_declaration" | "multi_assignment_declaration"
-            ) && super::unused::declarators(src, *d)
-                .iter()
-                .any(|(n, _)| *n == name)
+fn shadowed(src: &Source, s: Node, name: &str) -> bool {
+    std::iter::successors(src.parent(s), |p| src.parent(*p)).any(|b| {
+        src.names(b, "variables", || {
+            let declares = |d: &Node| {
+                matches!(
+                    d.kind(),
+                    "local_variable_declaration"
+                        | "field_declaration"
+                        | "multi_assignment_declaration"
+                )
+            };
+            let all = statements(b, src).into_iter().filter(declares);
+            all.flat_map(|d| super::unused::declarators(src, d))
+                .map(|(name, n)| (name.to_string(), n))
+                .collect()
         })
+        .contains_key(name)
     })
+}
+
+/// Whether the script `s` is in declares a method `name` with a parameter: then `version x`
+/// calls that method, and `version = x` would not (#308).
+fn own_method(src: &Source, name: &str) -> bool {
+    let root = src.root();
+    src.names(root, "methods", || {
+        let mut c = root.walk();
+        root.named_children(&mut c)
+            .filter(|m| {
+                m.kind() == "method_declaration"
+                    && m.child_by_field_name("parameters")
+                        .is_some_and(|p| first_named(p).is_some())
+            })
+            .filter_map(|m| m.child_by_field_name("name"))
+            .map(|n| (text(n, src).trim_matches(['\'', '"']).to_string(), n))
+            .collect()
+    })
+    .contains_key(name)
 }
 
 /// The statement `src[start..end]` is one of its own, not part of a call chain
@@ -2051,6 +2191,7 @@ pub(super) fn opt_in_compile(vs: &mut [Violation], src: &str, with: &str) {
         }
         let plugins = plugins.get_or_insert_with(|| {
             let tree = crate::parse(src);
+            let src = &Source::new(src, tree.root_node());
             let mut ps = HashSet::new();
             crate::preorder(tree.root_node(), |n| {
                 ps.extend(applied_plugin(src, n));
@@ -2078,20 +2219,20 @@ pub(super) fn opt_in_compile(vs: &mut [Violation], src: &str, with: &str) {
     }
 }
 
-/// The call statement spanning exactly `r` (with an argument the grammar reads as the next
-/// statement, `api project(':x')`): its name, its arguments' kinds and texts, and its
+/// The call statement spanning exactly `r`: its name, its arguments' kinds and texts, and its
 /// closure's text.
 type CallText<'a> = (&'a str, Vec<(&'a str, &'a str)>, Option<&'a str>);
 
-fn call_at<'a>(src: &'a str, root: Node<'a>, r: &std::ops::Range<usize>) -> Option<CallText<'a>> {
-    let n = root.descendant_for_byte_range(r.start, r.start + 1)?;
-    std::iter::successors(Some(n), |p| p.parent())
+fn call_at<'a>(
+    src: &'a Source<'a>,
+    root: Node<'a>,
+    r: &std::ops::Range<usize>,
+) -> Option<CallText<'a>> {
+    let n = root.named_descendant_for_byte_range(r.start, r.start + 1)?;
+    std::iter::successors(Some(n), |p| src.parent(*p))
         .take_while(|p| p.start_byte() == r.start && p.end_byte() <= r.end)
         .filter_map(|p| call(p, src))
-        .find(|c| {
-            let ends = c.args.iter().chain(&c.body).map(|a| a.end_byte());
-            ends.chain([c.node.end_byte()]).max() == Some(r.end)
-        })
+        .find(|c| c.node.end_byte() == r.end)
         .map(|c| {
             let args = c.args.iter().map(|a| (a.kind(), text(*a, src))).collect();
             (c.name, args, c.body.map(|b| text(b, src)))
@@ -2104,10 +2245,10 @@ fn call_at<'a>(src: &'a str, root: Node<'a>, r: &std::ops::Range<usize>) -> Opti
 /// string. Without the parentheses, `implementation [0, 1].first()` indexes a property and
 /// `implementation ('x').toUpperCase()` calls a method on the result.
 pub(crate) fn same_call(
-    src: &str,
+    src: &Source,
     before: Node,
     range: &std::ops::Range<usize>,
-    out: &str,
+    out: &Source,
     after: Node,
     ins: &std::ops::Range<usize>,
 ) -> bool {
@@ -2125,7 +2266,7 @@ pub(crate) fn same_call(
 /// of one argument, and `after[ins]` of `out` a statement of its own that assigns that
 /// argument's text to the property the call named.
 pub(crate) fn same_assignment(
-    src: &str,
+    src: &Source,
     before: Node,
     range: &std::ops::Range<usize>,
     out: &str,
@@ -2168,6 +2309,42 @@ mod tests {
             .filter(|v| v.rule.starts_with("Gradle"))
             .map(|v| (v.rule, v.line))
             .collect()
+    }
+
+    /// A script that asks for the Gradle version picks the branch that Gradle can run.
+    #[test]
+    fn version_branches() {
+        let old = "dependencies { testCompile 'a:b:1' }\nrepositories { jcenter() }\ntask a << { }\napply plugin: 'maven'\ngroup 'x'\n";
+        let java = "apply plugin: 'java'\n";
+        let all = vec![
+            ("GradleRemovedConfiguration", 3),
+            ("GradleJcenter", 4),
+            ("GradleLeftShiftTask", 5),
+            ("GradleRemovedApi", 6),
+        ];
+        let run = |test: &str| {
+            let mut r = rules("build.gradle", &format!("{java}if ({test}) {{\n{old}}}\n"));
+            r.sort_by_key(|x| x.1);
+            r
+        };
+        assert_eq!(run("project.hasProperty('a')"), all);
+        for test in [
+            "gradleMajor < 7",
+            "gradle.gradleVersion.tokenize('.')[0].toInteger() < 7",
+            "GradleVersion.current() < GradleVersion.version('7.0')",
+        ] {
+            assert_eq!(run(test), vec![], "{test}");
+        }
+        // the `else`, an `if` inside, and only there: not before, between or after
+        let src = "apply plugin: 'java'\nrepositories { jcenter() }\nif (gradleVersion >= '7') { } else {\n  if (gradleMajor > 5) { }\n  repositories { jcenter() }\n}\nrepositories { jcenter() }\nrepositories { gradleMajor < 7 ? jcenter() : mavenCentral() }\nrepositories { jcenter() }\n";
+        assert_eq!(
+            rules("build.gradle", src),
+            vec![
+                ("GradleJcenter", 2),
+                ("GradleJcenter", 7),
+                ("GradleJcenter", 9)
+            ]
+        );
     }
 
     #[test]
@@ -2688,6 +2865,46 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The Fabric template's rename runs only when its `from` file is beside the build script.
+    /// Checked under 9.9.4: `jar` fails with a `LICENSE` there and passes without one.
+    #[test]
+    fn removed_convention_read_in_a_rename_needs_its_file() {
+        let root = std::env::temp_dir().join(format!("groovyfmt-rename-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+        std::fs::write(
+            root.join("gradle/wrapper/gradle-wrapper.properties"),
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\n",
+        )
+        .unwrap();
+        let hits = |name: &str, src: &str| {
+            rules(root.join(name).to_str().unwrap(), src)
+                .iter()
+                .filter(|r| r.0 == "GradleRemovedApi")
+                .count()
+        };
+        let read = "rename { \"${it}_${project.archivesBaseName}\" }";
+        let jar = format!("jar {{\n    from('LICENSE') {{\n        {read}\n    }}\n}}\n");
+        assert_eq!(hits("build.gradle", &jar), 0);
+        // a script applied from elsewhere, a block for other projects, a pattern, a second
+        // file, a rename of everything, and a read outside the rename
+        assert_eq!(hits("jar.gradle", &jar), 1);
+        for src in [
+            format!("subprojects {{ {jar} }}\n"),
+            jar.replace("'LICENSE'", "\"${x}\""),
+            jar.replace("'LICENSE'", "'LICENSE*'"),
+            jar.replace("'LICENSE'", "'LICENSE', 'NOTICE'"),
+            format!("jar {{ {read} }}\n"),
+            "jar { from('LICENSE') { into project.archivesBaseName } }\n".to_string(),
+        ] {
+            assert_eq!(hits("build.gradle", &src), 1, "{src}");
+        }
+        std::fs::write(root.join("LICENSE.txt"), "").unwrap();
+        assert_eq!(hits("build.gradle", &jar), 0);
+        std::fs::write(root.join("LICENSE"), "").unwrap();
+        assert_eq!(hits("build.gradle", &jar), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn removed_exec() {
         // #222: Project/Script exec and javaexec and JavaExec's `main`, removed in 9.0
@@ -2731,6 +2948,13 @@ mod tests {
             ),
             Vec::<usize>::new()
         );
+        // a task called `exec`, and its configuration
+        for task in [
+            "task exec(type: JavaExec) { mainClass = 'X' }\n",
+            "task exec { }\nexec { dependsOn 'a' }\n",
+        ] {
+            assert_eq!(lines("build.gradle", task), Vec::<usize>::new(), "{task}");
+        }
         // #245: a settings or init script's too (Gradle 9.9.1: "Could not find method exec()")
         assert_eq!(
             lines("settings.gradle", "exec { commandLine 'a' }\n"),
@@ -2804,16 +3028,17 @@ idea {
 }
 idea.module.testSourceDirs += file('it')
 distributions { main { contents { from('bin') { fileMode = 0755 } } } }
+test { reports { junitXml { destination file('j') } } }
 ";
         wrapper("9.9.1");
         assert_eq!(
             lines(src),
             vec![
-                1, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15, 18, 19, 21, 22, 24, 25, 26, 29, 32, 33
+                1, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15, 18, 19, 21, 22, 24, 25, 26, 29, 32, 33, 34
             ]
         );
         wrapper("9.0.0");
-        assert_eq!(lines(src).len(), 21);
+        assert_eq!(lines(src).len(), 22);
         // under Gradle 8, or with no wrapper, quiet: they work there
         wrapper("8.14.4");
         assert_eq!(lines(src), Vec::<usize>::new());
@@ -2831,8 +3056,11 @@ tasks.named('compileJava') { targetCompatibility = 17 }
 compileJava { sourceCompatibility = 17 }
 jacocoTestReport { reports { html.outputLocation = file('h'); xml.required = true } }
 println jacocoTestReport.reports.xml.destination
+jacocoTestReport { reports { html.destination } }
 publication.destination = file('x')
 html.destination = file('x')
+detekt { reports { html { destination = file('x') } } }
+detekt { reports { xml.destination = file('x') } }
 ospackage { fileMode = 0644 }
 ospackage { from('bin') { fileMode 0755 } }
 from('x') { fileMode 0755 }
@@ -2906,6 +3134,19 @@ import java.io.File
 import groovy.xml.XmlParser
 GPathResult r = new XmlSlurper().parse(new File('x'))
 println new XmlParser()"
+        );
+        // #308: below a package line, which must come first, and in the file's line endings
+        assert_eq!(
+            fixed(path, None, "// a\npackage x\ndef p = new XmlParser()\n"),
+            "// a\npackage x\nimport groovy.xml.XmlParser\ndef p = new XmlParser()\n"
+        );
+        assert_eq!(
+            fixed(path, None, "import a.B\r\nB x = new XmlSlurper()\r\n"),
+            "import a.B\r\nimport groovy.xml.XmlSlurper\r\nB x = new XmlSlurper()\r\n"
+        );
+        assert_eq!(
+            fixed(path, None, "def x = new XmlSlurper()\r\nx.y()\r\n"),
+            "import groovy.xml.XmlSlurper\r\ndef x = new XmlSlurper()\r\nx.y()\r\n"
         );
         // the new imports, a star import, an alias, a class of the name, a field, other
         // packages' names
@@ -3031,6 +3272,10 @@ println new a.util.XmlSlurper()
             "group 'a' \\\n  version 'b'\n",
             "version -1\n",
             "version [1]\n",
+            // #308: a call of the script's own method
+            "def version(v) { println v }\nversion '1.0'\n",
+            "version '1.0'\nvoid version(String v) { }\n",
+            "def 'version'(v) { println v }\nversion '1.0'\n",
         ] {
             assert_eq!(rules("build.gradle", src), vec![], "{src}");
             assert_eq!(fixed("build.gradle", None, src), src, "{src}");
@@ -3062,6 +3307,11 @@ println new a.util.XmlSlurper()
                 "description = 'x' \\\n  + 'y'\n",
             ),
             ("version x\n", "version = x\n"),
+            // a method that takes no argument isn't the one called
+            (
+                "def version() { 'a' }\nversion '1'\n",
+                "def version() { 'a' }\nversion = '1'\n",
+            ),
         ] {
             assert_eq!(fixed("build.gradle", None, src), out, "{src}");
         }
@@ -3106,6 +3356,18 @@ println new a.util.XmlSlurper()
                 ("GradleDependencyTuple", 5),
                 ("GradleDependencyTuple", 6),
                 ("GradleDependencyParentheses", 8),
+            ]
+        );
+        // #308: `Impl foo` would declare a variable
+        assert_eq!(
+            rules(
+                "build.gradle",
+                "dependencies {\n    Impl(foo)\n    Impl(foo())\n    Impl('a:b:1', 'c:d:2')\n    Impl('a:b:1')\n    Impl(libs.foo)\n    Impl(libs.foo())\n}\n"
+            ),
+            vec![
+                ("GradleDependencyParentheses", 5),
+                ("GradleDependencyParentheses", 6),
+                ("GradleDependencyParentheses", 7),
             ]
         );
         // a closure after it, a list or a negative first, several lines, a comment, a call
@@ -3186,16 +3448,18 @@ println new a.util.XmlSlurper()
     #[test]
     fn fixes_only_where_the_report_fires() {
         // a configuration the build makes itself, a removed name outside dependencies
-        let src = "configurations { compile; testCompile }\ndependencies {\n    compile 'a:b:1'\n    testCompile 'a:b:1'\n}\ntask compile { }\n";
+        // (each with the Java plugin, without which none of these names is fixed)
+        let src = "apply plugin: 'java-library'\nconfigurations { compile; testCompile }\ndependencies {\n    compile 'a:b:1'\n    testCompile 'a:b:1'\n}\ntask compile { }\n";
         assert_eq!(fixed("build.gradle", Some("implementation"), src), src);
         // jcenter with a configuration block, or sharing its line, stays
         let src = "repositories {\n    jcenter { url 'x' }\n}\nrepositories { jcenter(); mavenCentral() }\n";
         assert_eq!(fixed("build.gradle", None, src), src);
         // a name that only starts with `compile`
-        let src = "configurations { compileX }\ndependencies {\n    compileX 'a:b:1'\n}\n";
+        let src = "apply plugin: 'java-library'\nconfigurations { compileX }\ndependencies {\n    compileX 'a:b:1'\n}\n";
         assert_eq!(fixed("build.gradle", Some("api"), src), src);
         // not a Gradle file
-        let src = "dependencies {\n    testCompile 'a:b:1'\n}\n";
+        let src = "apply plugin: 'java-library'\ndependencies {\n    testCompile 'a:b:1'\n}\n";
+        assert_ne!(fixed("build.gradle", None, src), src);
         assert_eq!(fixed("Build.groovy", None, src), src);
         // under a wrapper pinning Gradle 6, which still has the configurations
         let root = std::env::temp_dir().join(format!("groovyfmt-fix6-{}", std::process::id()));
@@ -3212,7 +3476,7 @@ println new a.util.XmlSlurper()
 
     #[test]
     fn fixed_dependency_notation_parses_as_the_same_call() {
-        use crate::lint::jenkins::call;
+        use crate::lint::ast::call;
         let src = "apply plugin: 'java'\ndependencies {\n    implementation('a:b:1', libs.foo)\n    api(project(':x'))\n    runtimeOnly(name: 'b', group: 'a') { transitive = false }\n}\n";
         let out = fixed_with("build.gradle", None, true, src);
         assert_eq!(
@@ -3220,15 +3484,16 @@ println new a.util.XmlSlurper()
             "apply plugin: 'java'\ndependencies {\n    implementation 'a:b:1', libs.foo\n    api project(':x')\n    runtimeOnly('a:b') { transitive = false }\n}\n"
         );
         let tree = crate::parse(&out);
+        let src = &super::Source::new(&out, tree.root_node());
         let body = tree
             .root_node()
             .named_child(1)
-            .and_then(|d| call(d, &out))
+            .and_then(|d| call(d, src))
             .and_then(|c| c.body)
             .unwrap();
-        let calls: Vec<(String, Vec<String>)> = super::statements(body)
+        let calls: Vec<(String, Vec<String>)> = super::statements(body, src)
             .into_iter()
-            .filter_map(|s| call(s, &out))
+            .filter_map(|s| call(s, src))
             .map(|c| {
                 let args = c
                     .args

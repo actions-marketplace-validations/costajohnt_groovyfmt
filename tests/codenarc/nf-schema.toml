@@ -1,9 +1,9 @@
 # groovyfmt --import-codenarc .groovylintrc.json
-# (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.1 presets)
+# (CodeNarc 4.0.0 rulesets, npm-groovy-lint 19.0.3 presets)
 
 [lint]
-UnusedImport = true
-DuplicateImport = true
+UnusedImport = "info"
+DuplicateImport = "info"
 UnnecessarySemicolon = false
 EmptyCatchBlock = true
 EmptyIfStatement = true
@@ -18,9 +18,9 @@ AssignmentInConditional = true
 ComparisonWithSelf = true
 ConstantIfExpression = true
 UnnecessaryGString = false
-UnnecessaryGroovyImport = true
-ImportFromSamePackage = true
-DeadCode = true
+UnnecessaryGroovyImport = "info"
+ImportFromSamePackage = "info"
+DeadCode = "error"
 DuplicateSetValue = true
 EqualsAndHashCode = true
 EqualsOverloaded = true
@@ -31,7 +31,7 @@ EmptySwitchStatement = true
 EmptyStaticInitializer = true
 EmptyInstanceInitializer = true
 ConstantTernaryExpression = true
-ConstantAssertExpression = true
+ConstantAssertExpression = "info"
 ComparisonOfTwoConstants = true
 BrokenNullCheck = true
 BrokenOddnessCheck = true
@@ -44,48 +44,336 @@ BigDecimalInstantiation = true
 BitwiseOperatorInConditional = true
 DoubleNegative = true
 EmptySynchronizedStatement = true
-ForLoopShouldBeWhileLoop = true
+ForLoopShouldBeWhileLoop = "info"
 IntegerGetInteger = true
 RandomDoubleCoercedToZero = true
-UnnecessaryInstanceOfCheck = true
-UnnecessaryModOne = true
+UnnecessaryInstanceOfCheck = "info"
+UnnecessaryModOne = "info"
 ClassNameSameAsFilename = true
-UnusedPrivateField = true
-UnusedPrivateMethod = true
-UnusedVariable = true
+UnusedPrivateField = "error"
+UnusedPrivateMethod = "error"
+UnusedVariable = "error"
+CatchArrayIndexOutOfBoundsException = true
+CatchError = true
+CatchException = true
+CatchIllegalMonitorStateException = true
+CatchIndexOutOfBoundsException = true
+CatchNullPointerException = true
+CatchRuntimeException = true
+CatchThrowable = true
+ThrowError = true
+ThrowException = "info"
+ThrowNullPointerException = "info"
+ThrowRuntimeException = "info"
+ThrowThrowable = "info"
+ConfusingClassNamedException = true
+ExceptionExtendsError = true
+ExceptionExtendsThrowable = true
+ReturnNullFromCatchBlock = true
+BusyWait = true
+DoubleCheckedLocking = true
+InconsistentPropertyLocking = true
+InconsistentPropertySynchronization = true
+NestedSynchronization = true
+NoScriptBindings = false
+StaticCalendarField = true
+StaticConnection = true
+StaticDateFormatField = true
+StaticMatcherField = true
+StaticSimpleDateFormatField = true
+SynchronizedMethod = true
+SynchronizedOnBoxedPrimitive = true
+SynchronizedOnGetClass = true
+SynchronizedOnReentrantLock = true
+SynchronizedOnString = true
+SynchronizedOnThis = true
+SynchronizedReadObjectMethod = true
+ThisReferenceEscapesConstructor = true
+ThreadGroup = true
+ThreadLocalNotStaticFinal = true
+ThreadYield = true
+UseOfNotifyMethod = true
+VolatileArrayField = true
+WaitOutsideOfWhileLoop = true
+FileCreateTempFile = true
+GrailsMassAssignment = false
+InsecureRandom = true
+NonFinalPublicField = true
+ObjectFinalize = true
+PublicFinalizeMethod = true
+SystemExit = true
+UnsafeArrayDeclaration = true
+EnumCustomSerializationIgnored = true
+SerialPersistentFields = true
+SerialVersionUID = true
+SerializableClassMustDefineSerialVersionUID = true
+LoggerForDifferentClass = true
+LoggerWithWrongModifiers = true
+LoggingSwallowsStacktrace = true
+MultipleLoggers = true
+PrintStackTrace = true
+AssignmentToStaticFieldFromInstanceMethod = true
+BooleanMethodReturnsNull = true
+BuilderMethodWithSideEffects = true
+ClassNameSameAsSuperclass = true
+CloneableWithoutClone = true
+CompareToWithoutComparable = true
+ConfusingMethodName = true
+EmptyClass = true
+EmptyMethod = true
+GroovyLangImmutable = true
+InterfaceNameSameAsSuperInterface = true
+ReturnsNullInsteadOfEmptyArray = true
+ReturnsNullInsteadOfEmptyCollection = true
+UnusedMethodParameter = true
+UnusedPrivateMethodParameter = "error"
+BooleanGetBoolean = true
+ClassForName = true
+CollectAllIsDeprecated = true
+ConfusingMultipleReturns = true
+ExplicitGarbageCollection = true
+GStringAsMapKey = true
+GStringExpressionWithinString = true
+HardCodedWindowsFileSeparator = true
+HardCodedWindowsRootDirectory = true
+HashtableIsObsolete = true
+ImportFromSunPackages = true
+LocaleSetDefault = true
+LongLiteralWithLowerCaseL = true
+MultipleUnaryOperators = true
+ParameterAssignmentInFilterClosure = true
+SimpleDateFormatMissingLocale = true
+UnnecessaryBooleanExpression = "info"
+UnnecessaryCollectionCall = "info"
+UnnecessarySelfAssignment = "info"
+UnusedArray = "error"
+UnusedObject = "error"
+VectorIsObsolete = true
+JUnitLostTest = false
+AbstractClassName = false
+ClassName = false
+FieldName = false
+InterfaceName = false
+MethodName = false
+PackageName = false
+PackageNameMatchesFilePath = true
+ParameterName = false
+PropertyName = false
+VariableName = false
+AbcMetric = false
+ClassSize = false
+CyclomaticComplexity = false
+LineLength = false
+MethodCount = false
+MethodSize = false
+NestedBlockDepth = false
+ParameterCount = false
+IllegalClassMember = false
+IllegalClassReference = false
+IllegalPackageReference = false
+IllegalRegex = false
+IllegalString = false
+IllegalSubclass = false
+RequiredRegex = false
+RequiredString = false
+BlankLineBeforePackage = false
+BlockEndsWithBlankLine = false
+BlockStartsWithBlankLine = false
+ClassEndsWithBlankLine = false
+ClassStartsWithBlankLine = false
+ClosureStatementOnOpeningLineOfMultipleLineClosure = false
+MissingBlankLineAfterImports = false
+MissingBlankLineAfterPackage = false
+MissingBlankLineBeforeAnnotatedField = false
+NoTabCharacter = false
+SpaceAfterCommentDelimiter = false
+SpaceBeforeCommentDelimiter = false
+TrailingComma = false
+BracesForClass = false
+BracesForForLoop = false
+BracesForIfElse = false
+BracesForMethod = false
+BracesForTryCatchFinally = false
+ElseBlockBraces = false
+ForStatementBraces = false
+IfStatementBraces = false
+WhileStatementBraces = false
+UnnecessaryCatchBlock = false
+UnnecessaryConstructor = false
+UnnecessaryDefInFieldDeclaration = false
+UnnecessaryDefInMethodDeclaration = false
+UnnecessaryDefInVariableDeclaration = false
+UnnecessaryElseStatement = false
+UnnecessaryFinalOnPrivateMethod = false
+UnnecessaryIfStatement = false
+UnnecessaryNullCheck = false
+UnnecessaryNullCheckBeforeInstanceOf = false
+UnnecessaryOverridingMethod = false
+UnnecessaryPublicModifier = false
+UnnecessaryReturnKeyword = false
+UnnecessaryTernaryExpression = false
+UnnecessaryTransientModifier = false
+ClassJavadoc = false
+ClosureAsLastMethodParameter = false
+CompileStatic = false
+FieldTypeRequired = false
+ImplicitReturnStatement = false
+MethodParameterTypeRequired = false
+MethodReturnTypeRequired = false
+MisorderedStaticImports = false
+NoDef = false
+NoWildcardImports = false
+VariableTypeRequired = false
+DuplicateListLiteral = false
+DuplicateMapLiteral = false
+DuplicateNumberLiteral = false
+DuplicateStringLiteral = false
+UnnecessaryBigDecimalInstantiation = false
+UnnecessaryBigIntegerInstantiation = false
+UnnecessaryBooleanInstantiation = false
+UnnecessaryCallForLastElement = false
+UnnecessaryCallToSubstring = false
+UnnecessaryCast = false
+UnnecessaryCollectCall = false
+UnnecessaryDotClass = false
+UnnecessaryDoubleInstantiation = false
+UnnecessaryFail = false
+UnnecessaryFloatInstantiation = false
+UnnecessaryGetter = false
+UnnecessaryInstantiationToGetClass = false
+UnnecessaryIntegerInstantiation = false
+UnnecessaryLongInstantiation = false
+UnnecessaryObjectReferences = false
+UnnecessaryPackageReference = false
+UnnecessaryParenthesesForMethodCallWithClosure = false
+UnnecessarySafeNavigationOperator = false
+UnnecessarySetter = false
+UnnecessaryStringInstantiation = false
+UnnecessaryToString = false
+AddEmptyString = false
+ConfusingTernary = false
+ConsecutiveLiteralAppends = false
+ConsecutiveStringConcatenation = false
+CouldBeElvis = false
+IfStatementCouldBeTernary = false
+InvertedCondition = false
+InvertedIfElse = false
+TernaryCouldBeElvis = false
+ExplicitArrayListInstantiation = false
+ExplicitCallToAndMethod = false
+ExplicitCallToCompareToMethod = false
+ExplicitCallToDivMethod = false
+ExplicitCallToEqualsMethod = false
+ExplicitCallToGetAtMethod = false
+ExplicitCallToLeftShiftMethod = false
+ExplicitCallToMinusMethod = false
+ExplicitCallToModMethod = false
+ExplicitCallToMultiplyMethod = false
+ExplicitCallToOrMethod = false
+ExplicitCallToPlusMethod = false
+ExplicitCallToPowerMethod = false
+ExplicitCallToPutAtMethod = false
+ExplicitCallToRightShiftMethod = false
+ExplicitCallToXorMethod = false
+ExplicitHashMapInstantiation = false
+ExplicitHashSetInstantiation = false
+ExplicitLinkedHashMapInstantiation = false
+ExplicitLinkedListInstantiation = false
+ExplicitStackInstantiation = false
+ExplicitTreeSetInstantiation = false
+CloseWithoutCloseable = false
+ClosureInGString = false
+Instanceof = false
+JUnitPublicNonTestMethod = false
+JUnitTestMethodWithoutAssert = false
+Println = false
+StatelessClass = false
+SystemErrPrint = false
+SystemOutPrint = false
+CouldBeSwitchStatement = false
+FactoryMethodName = false
+GetterMethodCouldBeProperty = false
+ImplementationAsType = false
+ImplicitClosureParameter = false
+JUnitPublicProperty = false
+JavaIoPackageAccess = true
+NestedForLoop = false
+NoDouble = false
+ParameterReassignment = false
+PrivateFieldCouldBeFinal = false
+StaticFieldsBeforeInstanceFields = false
+StaticMethodsBeforeInstanceMethods = false
+AbstractClassWithPublicConstructor = false
+AbstractClassWithoutAbstractMethod = false
+AssignCollectionSort = false
+AssignCollectionUnique = false
+CloneWithoutCloneable = false
+ConstantsOnlyInterface = false
+DirectConnectionManagement = false
+EmptyMethodInAbstractClass = false
+FinalClassWithProtectedMember = false
+JdbcConnectionReference = false
+JdbcResultSetReference = false
+JdbcStatementReference = false
+MissingOverrideAnnotation = false
+NoFloat = false
+NoJavaUtilDate = false
+NonFinalSubclassOfSensitiveInterface = true
+OptionalCollectionReturnType = false
+OptionalField = false
+OptionalMethodParameter = false
+PublicInstanceField = false
+PublicMethodsBeforeNonPublicMethods = false
+StatelessSingleton = false
+SwallowThreadDeath = true
+SystemRunFinalizersOnExit = true
+UnsafeImplementationAsMap = false
+UseCollectMany = false
+UseCollectNested = false
+VolatileLongOrDoubleField = true
+JavadocConsecutiveEmptyLines = false
+JavadocEmptyAuthorTag = false
+JavadocEmptyExceptionTag = false
+JavadocEmptyFirstLine = false
+JavadocEmptyLastLine = false
+JavadocEmptyParamTag = false
+JavadocEmptyReturnTag = false
+JavadocEmptySeeTag = false
+JavadocEmptySinceTag = false
+JavadocEmptyThrowsTag = false
+JavadocEmptyVersionTag = false
+JavadocMissingExceptionDescription = false
+JavadocMissingParamDescription = false
+JavadocMissingThrowsDescription = false
+GrailsDomainGormMethods = false
+GrailsDomainHasEquals = false
+GrailsDomainHasToString = false
+GrailsDomainReservedSqlKeywordName = false
+GrailsDomainStringPropertyMaxSize = false
+GrailsDomainWithServiceReference = false
+GrailsDuplicateConstraint = false
+GrailsDuplicateMapping = false
+GrailsPublicControllerMethod = false
+GrailsServletContextReference = false
+GrailsStatelessService = false
+ChainedTest = false
+CoupledTestCase = false
+JUnitAssertAlwaysFails = false
+JUnitAssertAlwaysSucceeds = false
+JUnitAssertEqualsConstantActualValue = false
+JUnitFailWithoutMessage = false
+JUnitPublicField = false
+JUnitSetUpCallsSuper = false
+JUnitStyleAssertions = false
+JUnitTearDownCallsSuper = false
+JUnitUnnecessarySetUp = false
+JUnitUnnecessaryTearDown = false
+JUnitUnnecessaryThrowsException = false
+SpockIgnoreRestUsed = false
+UseAssertEqualsInsteadOfAssertTrue = false
+UseAssertFalseInsteadOfNegation = false
+UseAssertNullInsteadOfAssertEquals = false
+UseAssertSameInsteadOfAssertTrue = false
+UseAssertTrueInsteadOfAssertEquals = false
+UseAssertTrueInsteadOfNegation = false
 # groovyfmt's Jenkins, Gradle and Spock rules, UnusedSuppression, Groovy24EmptyElement, StringLeftShiftDiscarded, NegatedInCheck and the other rules CodeNarc doesn't have keep their defaults.
-
-# Enabled in the source, no groovyfmt equivalent yet (100):
-#   AssignmentToStaticFieldFromInstanceMethod, BooleanGetBoolean,
-#   BooleanMethodReturnsNull, BuilderMethodWithSideEffects, BusyWait,
-#   CatchArrayIndexOutOfBoundsException, CatchError, CatchException,
-#   CatchIllegalMonitorStateException, CatchIndexOutOfBoundsException,
-#   CatchNullPointerException, CatchRuntimeException, CatchThrowable, ClassForName,
-#   ClassNameSameAsSuperclass, CloneableWithoutClone, CollectAllIsDeprecated,
-#   CompareToWithoutComparable, ConfusingClassNamedException, ConfusingMethodName,
-#   ConfusingMultipleReturns, DoubleCheckedLocking, EmptyClass, EmptyMethod,
-#   EnumCustomSerializationIgnored, ExceptionExtendsError, ExceptionExtendsThrowable,
-#   ExplicitGarbageCollection, FileCreateTempFile, GStringAsMapKey,
-#   GStringExpressionWithinString, GroovyLangImmutable, HardCodedWindowsFileSeparator,
-#   HardCodedWindowsRootDirectory, HashtableIsObsolete, ImportFromSunPackages,
-#   InconsistentPropertyLocking, InconsistentPropertySynchronization, InsecureRandom,
-#   InterfaceNameSameAsSuperInterface, JavaIoPackageAccess, LocaleSetDefault,
-#   LoggerForDifferentClass, LoggerWithWrongModifiers, LoggingSwallowsStacktrace,
-#   LongLiteralWithLowerCaseL, MultipleLoggers, MultipleUnaryOperators,
-#   NestedSynchronization, NonFinalPublicField, NonFinalSubclassOfSensitiveInterface,
-#   ObjectFinalize, PackageNameMatchesFilePath, ParameterAssignmentInFilterClosure,
-#   PrintStackTrace, PublicFinalizeMethod, ReturnNullFromCatchBlock,
-#   ReturnsNullInsteadOfEmptyArray, ReturnsNullInsteadOfEmptyCollection,
-#   SerialPersistentFields, SerialVersionUID, SerializableClassMustDefineSerialVersionUID,
-#   SimpleDateFormatMissingLocale, StaticCalendarField, StaticConnection,
-#   StaticDateFormatField, StaticMatcherField, StaticSimpleDateFormatField,
-#   SwallowThreadDeath, SynchronizedMethod, SynchronizedOnBoxedPrimitive,
-#   SynchronizedOnGetClass, SynchronizedOnReentrantLock, SynchronizedOnString,
-#   SynchronizedOnThis, SynchronizedReadObjectMethod, SystemExit,
-#   SystemRunFinalizersOnExit, ThisReferenceEscapesConstructor, ThreadGroup,
-#   ThreadLocalNotStaticFinal, ThreadYield, ThrowError, ThrowException,
-#   ThrowNullPointerException, ThrowRuntimeException, ThrowThrowable,
-#   UnnecessaryBooleanExpression, UnnecessaryCollectionCall, UnnecessarySelfAssignment,
-#   UnsafeArrayDeclaration, UnusedArray, UnusedMethodParameter, UnusedObject,
-#   UnusedPrivateMethodParameter, UseOfNotifyMethod, VectorIsObsolete, VolatileArrayField,
-#   VolatileLongOrDoubleField, WaitOutsideOfWhileLoop

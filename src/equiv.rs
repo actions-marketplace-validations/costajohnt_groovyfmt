@@ -1,27 +1,49 @@
 //! The safety checks behind every edit: formatting, wrapping, `--lines` and `--fix` keep
 //! every token and the shape of the parse tree, outside the ranges an edit rewrites.
 
+use crate::kind;
+use std::borrow::Cow;
 use std::ops::Range;
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Tree, TreeCursor};
 
 /// A node's kind, field in its parent and depth, in document order (see `shape`).
 pub type Shape = Vec<(u16, Option<u16>, usize)>;
 
-/// Whether `n` lies within one of `skip`.
+/// Whether `n` lies within one of `skip`, which are in order and apart.
 fn skipped(n: Node, skip: &[Range<usize>]) -> bool {
-    skip.iter()
-        .any(|r| r.start <= n.start_byte() && n.end_byte() <= r.end)
+    within(skip, &n.byte_range())
 }
 
-/// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments are compared
-/// without trailing whitespace, since stripping it from a line comment is a legitimate
+/// Whether one of `ranges`, in order and none overlapping another, holds all of `x`.
+pub fn within(ranges: &[Range<usize>], x: &Range<usize>) -> bool {
+    let after = ranges.partition_point(|r| r.start <= x.start);
+    ranges[..after].last().is_some_and(|r| x.end <= r.end)
+}
+
+/// A comment without the whitespace at the end of its lines, which formatting may remove.
+fn trimmed(comment: &str) -> Cow<'_, str> {
+    if comment.contains('\n') {
+        let lines: Vec<&str> = comment.split('\n').map(str::trim_end).collect();
+        lines.join("\n").into()
+    } else {
+        comment.trim_end().into()
+    }
+}
+
+/// Whether formatting may remove whitespace at the end of `n`'s lines: a comment, or the `#!` line.
+fn trims(n: Node, text: &str) -> bool {
+    kind::is(n, kind::COMMENT) || text.starts_with("#!") && n.kind() == "shebang"
+}
+
+/// Leaf tokens outside `skip`, as (kind, text). With `trim_comments`, comments and the
+/// `#!` line are compared without trailing whitespace, since stripping it is a legitimate
 /// formatting change; any other leaf, string fragments included, must match exactly.
 pub fn tokens<'a>(
     src: &'a str,
     tree: &Tree,
     skip: &[Range<usize>],
     trim_comments: bool,
-) -> Vec<(u16, &'a str)> {
+) -> Vec<(u16, Cow<'a, str>)> {
     let mut v = Vec::new();
     crate::preorder(tree.root_node(), |n| {
         if skipped(n, skip) {
@@ -29,12 +51,66 @@ pub fn tokens<'a>(
         }
         if n.child_count() == 0 {
             let t = crate::text(n, src);
-            let trim = trim_comments && n.kind().contains("comment");
-            v.push((n.kind_id(), if trim { t.trim_end() } else { t }));
+            let trim = trim_comments && trims(n, t);
+            v.push((n.kind_id(), if trim { trimmed(t) } else { t.into() }));
         }
         true
     });
     v
+}
+
+/// Whether two texts have the same leaf tokens, comments and the `#!` line aside from
+/// the whitespace they end in:
+/// `tokens(a, a_tree, &[], true) == tokens(b, b_tree, &[], true)`, read side by side.
+fn same_tokens((a, a_tree): (&str, &Tree), (b, b_tree): (&str, &Tree)) -> bool {
+    let token = |n: Node, src| {
+        let t = crate::text(n, src);
+        let trim = trims(n, t);
+        (n.kind_id(), if trim { trimmed(t) } else { t.into() })
+    };
+    let (mut x, mut y) = (Leaves::new(a_tree), Leaves::new(b_tree));
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return true,
+            (Some(m), Some(n)) if token(m, a) == token(n, b) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The leaves of a tree, in document order.
+struct Leaves<'t> {
+    cursor: TreeCursor<'t>,
+    /// The cursor is at the last leaf returned (`Some(true)`), at the root before the first
+    /// (`Some(false)`), or past the end
+    at: Option<bool>,
+}
+
+impl<'t> Leaves<'t> {
+    fn new(tree: &'t Tree) -> Leaves<'t> {
+        Leaves {
+            cursor: tree.walk(),
+            at: Some(false),
+        }
+    }
+}
+
+impl<'t> Iterator for Leaves<'t> {
+    type Item = Node<'t>;
+
+    fn next(&mut self) -> Option<Node<'t>> {
+        if self.at? {
+            while !self.cursor.goto_next_sibling() {
+                if !self.cursor.goto_parent() {
+                    self.at = None;
+                    return None;
+                }
+            }
+        }
+        while self.cursor.goto_first_child() {}
+        self.at = Some(true);
+        Some(self.cursor.node())
+    }
 }
 
 /// Visit each node outside `skip` as (kind, field, depth) in document order, until `f`
@@ -87,6 +163,11 @@ pub fn has_shape(t: &Tree, want: &[(u16, Option<u16>, usize)]) -> bool {
     same && i == want.len()
 }
 
+/// The characters of `s` that aren't whitespace: equal for two texts that differ only in it.
+pub fn non_whitespace(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().filter(|c| !c.is_whitespace())
+}
+
 /// Whether `out` (parsed as `out_tree`) is `src` (parsed as `tree`) with only whitespace
 /// changed: it parses, and has the same tokens and, with `same_shape`, the same tree.
 pub fn whitespace_only(
@@ -95,6 +176,58 @@ pub fn whitespace_only(
     same_shape: bool,
 ) -> bool {
     !out_tree.root_node().has_error()
-        && tokens(src, tree, &[], true) == tokens(out, out_tree, &[], true)
+        && same_tokens((src, tree), (out, out_tree))
         && (!same_shape || shape(tree, &[]) == shape(out_tree, &[]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn within_is_every_range_asked() {
+        // as edits leave them: apart, abutting, and empty ones between
+        let ranges = [0..2, 2..2, 2..5, 5..5, 7..7, 8..10, 12..12, 12..14];
+        for (a, b) in (0..16).flat_map(|a| (a..16).map(move |b| (a, b))) {
+            let any = ranges.iter().any(|r| r.start <= a && b <= r.end);
+            assert_eq!(within(&ranges, &(a..b)), any, "{a}..{b}");
+        }
+    }
+
+    /// The side-by-side comparison answers as comparing the two lists of tokens does.
+    #[test]
+    fn same_tokens_is_the_lists_compared() {
+        let texts = [
+            "",
+            "\n",
+            "a",
+            "a b",
+            "a b\n",
+            "a( b )",
+            "a(b) // c",
+            "a(b) // c  \n",
+            "a(b) // d",
+            "a(b) /* c */",
+            "a(b) /* c\n */",
+            "a(b) /* c \n */",
+            "a(b) /* c\n\n */",
+            "a(b)\nc",
+            "def x = 'a'",
+            "def x = 'a '",
+            "def x = \"a${b}\"",
+            "class A { int x; def f() { [1, 2] } }",
+            "class A {\n    int x\n    def f() { [1, 2] }\n}",
+            "class A {\n  int x\n  def f() {\n    [1, 2]\n  }\n}",
+        ];
+        for a in texts {
+            for b in texts {
+                let (x, y) = (crate::parse(a), crate::parse(b));
+                assert_eq!(
+                    same_tokens((a, &x), (b, &y)),
+                    tokens(a, &x, &[], true) == tokens(b, &y, &[], true),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
 }

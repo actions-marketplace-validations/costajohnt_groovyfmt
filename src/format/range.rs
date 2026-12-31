@@ -2,7 +2,7 @@
 //! `format` leaves as they are by formatting the rest as `--lines` does.
 
 use super::{Outcome, Style, format_rows, lone_cr};
-use crate::equiv::whitespace_only;
+use crate::equiv::non_whitespace;
 
 /// `format`, changing only the lines in `ranges` (1-based, inclusive): the whole file is
 /// formatted, since indentation comes from the whole tree, then every line outside the
@@ -14,7 +14,7 @@ pub fn format_lines(src: &str, style: &Style, ranges: &[(usize, usize)]) -> Outc
 }
 
 fn lines_of(src: &str, style: &Style, ranges: &[(usize, usize)]) -> Outcome {
-    let ranges = &without(ranges, &off_lines(src));
+    let ranges = &without(ranges, &off_lines(src, style));
     let out = match format_rows(src, style, ranges) {
         Outcome::Formatted(out) => out,
         other => return other,
@@ -25,9 +25,9 @@ fn lines_of(src: &str, style: &Style, ranges: &[(usize, usize)]) -> Outcome {
     if kept == src {
         return Outcome::Unchanged;
     }
-    let (before, after) = (crate::parse(src), crate::parse(&kept));
+    let (before, after) = (style.parse(src).0, style.parse(&kept).0);
     let same_shape = style.normalize_spacing || style.max_line_length.is_some();
-    if !whitespace_only((src, &before), (&kept, &after), same_shape) {
+    if !style.keeps((src, &before), (&kept, &after), same_shape) {
         return Outcome::Skipped("token mismatch after formatting");
     }
     Outcome::Formatted(kept)
@@ -36,12 +36,12 @@ fn lines_of(src: &str, style: &Style, ranges: &[(usize, usize)]) -> Outcome {
 /// The lines formatting leaves alone: from a `// groovyfmt: off` comment to the next
 /// `// groovyfmt: on` (or the end of the file), both comment lines included, 1-based. Either
 /// comment form works; the comment must hold nothing else.
-pub fn off_lines(src: &str) -> Vec<(usize, usize)> {
+pub fn off_lines(src: &str, style: &Style) -> Vec<(usize, usize)> {
     // most files have none: skip the parse
     if !src.contains("groovyfmt: off") {
         return Vec::new();
     }
-    let tree = crate::parse(src);
+    let tree = style.parse(src).0;
     let (mut out, mut from) = (Vec::new(), None);
     crate::preorder(tree.root_node(), |n| {
         if !n.kind().ends_with("comment") {
@@ -90,12 +90,6 @@ fn without(ranges: &[(usize, usize)], off: &[(usize, usize)]) -> Vec<(usize, usi
     out
 }
 
-/// Whether two lines hold the same text apart from spaces and tabs (and line ending).
-fn same_but_spaces(a: &str, b: &str) -> bool {
-    let text = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    text(a) == text(b)
-}
-
 /// `out` (the formatted `src`) for the lines in `ranges`, `src` for the others. Formatting
 /// keeps every non-blank line, in order, changing only its spaces and tabs (the leading and
 /// trailing ones, and with `normalize_spacing` those between tokens), except that wrapping
@@ -108,7 +102,7 @@ fn same_but_spaces(a: &str, b: &str) -> bool {
 /// changes nothing.
 fn keep_outside(src: &str, out: &str, ranges: &[(usize, usize)]) -> Option<String> {
     let formatted: Vec<&str> = out.split_inclusive('\n').collect();
-    let text = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let text = |s: &str| non_whitespace(s).collect::<String>();
     let mut j = 0;
     let mut s = String::with_capacity(src.len());
     for (i, line) in src.split_inclusive('\n').enumerate() {
@@ -116,7 +110,10 @@ fn keep_outside(src: &str, out: &str, ranges: &[(usize, usize)]) -> Option<Strin
         let n = i + 1;
         let inside = ranges.iter().any(|&(a, b)| a <= n && n <= b);
         let from = j;
-        if formatted.get(j).is_some_and(|f| same_but_spaces(f, line)) {
+        if formatted
+            .get(j)
+            .is_some_and(|f| non_whitespace(f).eq(non_whitespace(line)))
+        {
             j += 1;
         } else if line.trim().is_empty() {
             s.push_str(if inside { eol } else { line });

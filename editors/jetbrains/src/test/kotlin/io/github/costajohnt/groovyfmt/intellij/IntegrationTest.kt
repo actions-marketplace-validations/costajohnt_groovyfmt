@@ -1,26 +1,39 @@
 package io.github.costajohnt.groovyfmt.intellij
 
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
+import com.intellij.codeInsight.navigation.actions.GotoDeclarationAction
+import com.intellij.find.findUsages.FindUsagesOptions
 import com.intellij.ide.impl.isTrusted
 import com.intellij.ide.impl.setTrusted
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider
 import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
+import com.intellij.openapi.util.TextRange
+import com.intellij.platform.backend.documentation.DocumentationData
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.UsefulTestCase
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture
 import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory
 import com.intellij.testFramework.fixtures.impl.TempDirTestFixtureImpl
+import com.intellij.usages.UsageInfo2UsageAdapter
 import com.redhat.devtools.lsp4ij.LanguageServerManager
 import com.redhat.devtools.lsp4ij.LanguageServersRegistry
 import com.redhat.devtools.lsp4ij.LanguageServiceAccessor
 import com.redhat.devtools.lsp4ij.ServerStatus
+import com.redhat.devtools.lsp4ij.features.documentation.LSPDocumentationTarget
+import com.redhat.devtools.lsp4ij.features.documentation.LSPPendingHoverDocumentationTarget
 import com.redhat.devtools.lsp4ij.server.definition.launching.UserDefinedLanguageServerDefinition
 import com.redhat.devtools.lsp4ij.templates.ServerMappingSettings
+import com.redhat.devtools.lsp4ij.usages.LSPUsageSearcher
+import com.redhat.devtools.lsp4ij.usages.LSPUsageTriggeredPsiElement
 import java.io.File
 import java.nio.file.Files
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 // A lint violation and indentation groovyfmt fixes. groovyfmt keeps at most one blank line in a
@@ -206,6 +219,67 @@ class IntegrationTest : UsefulTestCase() {
         waitFor("fix all", 30_000) { fixture.editor.document.text == FORMATTED.replace("println 1;", "println 1") }
     }
 
+    /** Go to definition, find usages and hover on the steps of a Jenkins shared library (#346). */
+    fun testNavigationInASharedLibrary() {
+        val step = "// deploys\ndef call(String env) {\n    println env\n}\n\ndef rollback() {\n    println 'back'\n}\n"
+        val pipeline = "// caf\u00e9\nnode {\n    deployApp('prod')\n    deployApp.rollback()\n}\n"
+        GroovyfmtSettings.get().path = bin()
+        // steps are looked up below the nearest directory with .git or a config file
+        fixture.addFileToProject(".groovyfmt.toml", "")
+        fixture.addFileToProject("vars/deployApp.groovy", step)
+        fixture.addFileToProject("vars/deployApp.txt", "Deploys the application.")
+        fixture.addFileToProject("vars/release.groovy", "def call() {\n    deployApp 'staging'\n}\n")
+        fixture.configureByText("warmup.txt", "")
+        fixture.doHighlighting()
+        // configureByText takes a name without a dot for an extension
+        val file = fixture.addFileToProject("Jenkinsfile", pipeline)
+        fixture.configureFromExistingVirtualFile(file.virtualFile)
+        restart()
+        highlightOnceStarted(SERVER_ID)
+        val project = fixture.project
+
+        // where go to definition leads from the text at `offset`: file and offset there
+        fun definition(offset: Int): List<Pair<String, Int>> =
+            GotoDeclarationAction.findAllTargetElements(project, fixture.editor, offset).map { it.containingFile.virtualFile.name to it.textOffset }
+        fun leadsTo(from: String, to: String) {
+            var found = listOf<Pair<String, Int>>()
+            waitFor("the definition of $from", 30_000, { "found $found" }) {
+                found = definition(pipeline.indexOf(from) + 1)
+                found == listOf("deployApp.groovy" to step.indexOf(to))
+            }
+        }
+        leadsTo("deployApp('prod')", "call(")
+        leadsTo("rollback()", "rollback(")
+
+        // the search behind Find Usages: the step's definition and its two other uses
+        val name = pipeline.indexOf("deployApp('prod')")
+        val usages = ApplicationManager.getApplication().executeOnPooledThread<List<String>> {
+            val found = Collections.synchronizedList(mutableListOf<String>())
+            val element = ReadAction.compute<LSPUsageTriggeredPsiElement, Throwable> { LSPUsageTriggeredPsiElement(file, TextRange(name, name + "deployApp".length)) }
+            LSPUsageSearcher().processElementUsages(element, { usage ->
+                val at = usage as UsageInfo2UsageAdapter
+                found.add("${at.file.name}:${at.line + 1}")
+                true
+            }, FindUsagesOptions(project))
+            found.sorted()
+        }
+        waitFor("the usages", 30_000) { usages.isDone }
+        assertEquals(listOf("Jenkinsfile:3", "Jenkinsfile:4", "deployApp.groovy:2", "release.groovy:2"), usages.get())
+
+        // hover: the signature and the step's help
+        var html = listOf<String>()
+        waitFor("the hover text", 30_000, { "found $html" }) {
+            html = IdeDocumentationTargetProvider.getInstance(project).documentationTargets(fixture.editor, file, name + 1).mapNotNull {
+                when (it) {
+                    is LSPDocumentationTarget -> (it.computeDocumentation() as? DocumentationData)?.html
+                    is LSPPendingHoverDocumentationTarget -> it.html
+                    else -> null
+                }
+            }
+            html.any { it.contains("call(String env)") && it.contains("Deploys the application.") }
+        }
+    }
+
     fun testUntrustedProjectRunsNothingFromTheProject() {
         val project = fixture.project
         val base = File(project.basePath!!)
@@ -259,9 +333,9 @@ class IntegrationTest : UsefulTestCase() {
     /**
      * A restart superseded by a later one before its UI step runs must not start the server:
      * here the second turns the plugin off while the server runs. Both resolve before the UI
-     * step of either runs, since this test holds the UI thread. (With LSP4IJ 0.21.0 this also
-     * passes without the plugin's staleness check: its default start options re-enable the
-     * server instead of throwing. It guards the outcome, not that mechanism.)
+     * step of either runs, since this test holds the UI thread. LSP4IJ hides
+     * the outcome (its default start options re-enable the server), so this also checks that
+     * the plugin itself skipped the first restart's step.
      */
     fun testASupersededRestartDoesNotStartTheServer() {
         GroovyfmtSettings.get().path = bin()
@@ -271,16 +345,18 @@ class IntegrationTest : UsefulTestCase() {
         waitFor("the server to start", 60_000) {
             LanguageServerManager.getInstance(fixture.project).getServerStatus(SERVER_ID) == ServerStatus.started
         }
-        val first = service.restart()
+        val staleBefore = service.staleRestarts
+        // resolved to the binary before the plugin is turned off, or it isn't superseded at all
+        service.restart().get(30, TimeUnit.SECONDS)
         GroovyfmtSettings.get().enabled = false
         val second = service.restart()
-        first.get(30, TimeUnit.SECONDS)
         second.get(30, TimeUnit.SECONDS)
         repeat(20) {
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
             Thread.sleep(100)
         }
         assertNull(service.binary)
+        assertEquals(staleBefore + 1, service.staleRestarts)
         assertTrue(LanguageServerManager.getInstance(fixture.project).getServerStatus(SERVER_ID) != ServerStatus.started)
     }
 

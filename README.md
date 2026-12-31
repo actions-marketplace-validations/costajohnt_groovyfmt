@@ -2,6 +2,8 @@
 
 A fast formatter and linter for Groovy, Gradle build scripts and Jenkinsfiles. One static binary, no JVM. Written in Rust on a [tree-sitter](https://tree-sitter.github.io/) grammar.
 
+It has all of npm-groovy-lint's rules and reads its `.groovylintrc.json`, so you can [switch](#switching-from-npm-groovy-lint) without a new configuration.
+
 By default the formatter re-indents every line from the parse tree, trims trailing whitespace and collapses runs of blank lines; spacing within lines and line wrapping are opt-in ([formatting](https://github.com/costajohnt/groovyfmt/blob/main/docs/formatting.md)).
 
 ```console
@@ -41,9 +43,9 @@ test/groovy/BaseTest.groovy:2:1: UnusedImport: The [mock.CurrentBuild] import is
 <sub>Run on [jenkins-infra/pipeline-library](https://github.com/jenkins-infra/pipeline-library).</sub>
 
 - **Safe.** Formatting changes whitespace only by default. Output is re-parsed and token-compared with the input, and a file is left untouched if anything else would change. Files that don't parse are never touched.
-- **Fast.** Formats the 635-file [spock](https://github.com/spockframework/spock) repo in 0.19 s (measured on 0.5). npm-groovy-lint didn't finish in 15 minutes ([benchmark](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md#speed)).
-- **Compared.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter (greclipse), on the JVM inside a Gradle or Maven build. [npm-groovy-lint](https://github.com/nvuillam/npm-groovy-lint) runs CodeNarc on a JVM. groovyfmt runs without a JVM or a build.
-- **Broad.** 99.6% of a 23,766-file corpus (grails-core, gradle, spock, nextflow, Jenkins pipelines) parses ([coverage](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md)).
+- **Fast.** Linting 27 projects, 4,571 files in all, takes 0.81 s. npm-groovy-lint takes 136 s with its server already running ([comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md#time-and-memory)).
+- **No JVM, no build.** [Spotless](https://github.com/diffplug/spotless) formats Groovy with the Eclipse formatter on a JVM, inside a Gradle or Maven build. groovyfmt is one binary that runs anywhere.
+- **Broad.** 99.6% of a 24,019-file corpus (grails-core, groovy, gradle, spock, nextflow and more) parses ([coverage](https://github.com/costajohnt/groovyfmt/blob/main/docs/coverage.md)).
 - **Tested on real code.** Run against more than 6,000 open source repositories without changing what any file means. Bugs it found have been fixed upstream in Apache Solr, Apache Beam, Spinnaker, GoCD, graphql-java, Nextflow and others: 22 merged so far.
 
 ## Install
@@ -60,7 +62,30 @@ Homebrew 7 loads formulae from third-party taps only once they are trusted; with
 
 Prebuilt binaries for Linux (static musl), macOS and Windows, each with a `.sha256`, are on every [release](https://github.com/costajohnt/groovyfmt/releases). See also [Windows](https://github.com/costajohnt/groovyfmt/blob/main/docs/windows.md).
 
-In a Gradle build, the [Gradle plugin](https://github.com/costajohnt/groovyfmt/tree/main/gradle-plugin) adds `groovyfmtCheck` and `groovyfmtLint` to `check`: `id 'io.github.costajohnt.groovyfmt' version '0.32.0'`.
+In a Gradle build, the [Gradle plugin](https://github.com/costajohnt/groovyfmt/tree/main/gradle-plugin) adds `groovyfmtCheck` and `groovyfmtLint` to `check`: `id 'io.github.costajohnt.groovyfmt' version '0.36.2'`.
+
+## Switching from npm-groovy-lint
+
+Run it next to your current linter. It uses the project's `.groovylintrc.json`, and `groovylint-disable` comments keep working:
+
+```sh
+npx groovyfmt --lint       # the lint rules
+npx groovyfmt --check      # the layout rules, such as Indentation
+```
+
+We ran both on 27 public projects that use npm-groovy-lint, each with its own configuration:
+
+| | npm-groovy-lint 19.0.3 | groovyfmt 0.36.0 |
+|---|---:|---:|
+| Lint all projects | 136 s, 281 s without its server | 0.81 s |
+| Most memory | 2.4 GB | 62 MB |
+| Files that no longer parse after fixes | 11 | 0 |
+| Reports left after fixes, of 12,704 | 6,168 | 6,147 |
+| The same without those 11 files, of 12,252 | 6,152 | 5,766 |
+
+All of its 390 rules are covered, 368 by a rule of the same name and 22 by the formatter. 89% of its reports stay. Most of the others are false alarms, or left out on purpose.
+
+groovyfmt doesn't compile your code, and doesn't run rules written in Groovy or read a `.groovylintrc.js`. The [comparison](https://github.com/costajohnt/groovyfmt/blob/main/docs/comparison.md) lists every difference, also where npm-groovy-lint is better.
 
 ## Usage
 
@@ -92,11 +117,13 @@ exclude = ["generated/**"]
 UnnecessaryGString = true
 ```
 
+Without one, a project's `.groovylintrc.json` or `.groovylintrc.yml` (npm-groovy-lint's configuration) [is used](https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md#npm-groovy-lints-configuration).
+
 `// groovyfmt: off` / `// groovyfmt: on` protect a region. More in [Formatting](https://github.com/costajohnt/groovyfmt/blob/main/docs/formatting.md) and [Configuration](https://github.com/costajohnt/groovyfmt/blob/main/docs/configuration.md).
 
 ## Linting
 
-92 rules, 68 on by default (`groovyfmt --rules`).
+417 rules, 87 on by default (`groovyfmt --rules`).
 - General rules follow [CodeNarc](https://codenarc.org/) names. `groovyfmt --import-codenarc <config>` converts a CodeNarc or npm-groovy-lint config.
 - Jenkinsfile, Gradle and Spock rules catch mistakes that otherwise surface only when a build runs, such as Gradle 9 and Groovy 4 removals.
 - `// groovyfmt-ignore` or `@SuppressWarnings` suppress a report; `--write-baseline` lets you adopt lint gradually.
@@ -112,7 +139,7 @@ build.gradle:3:1: GradleRemovedApi: The project property `sourceCompatibility` w
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: costajohnt/groovyfmt@v0.32.0      # runs groovyfmt --check --output-format github
+- uses: costajohnt/groovyfmt@v0.36.2      # runs groovyfmt --check --output-format github
 - run: groovyfmt --lint --output-format github
 ```
 
@@ -121,7 +148,7 @@ pre-commit:
 ```yaml
 repos:
   - repo: https://github.com/costajohnt/groovyfmt
-    rev: v0.32.0
+    rev: v0.36.2
     hooks:
       - id: groovyfmt        # or groovyfmt-check
       - id: groovyfmt-lint
@@ -137,7 +164,7 @@ Coding agents editing a Jenkinsfile have no compiler to catch a broken file. `gr
 
 ## Contributing
 
-See [Development](https://github.com/costajohnt/groovyfmt/blob/main/docs/development.md) for tests, the corpus workflow, grammar changes and releases.
+[CONTRIBUTING.md](https://github.com/costajohnt/groovyfmt/blob/main/CONTRIBUTING.md) has the setup and how to pick something to work on. Issues labelled [good first issue](https://github.com/costajohnt/groovyfmt/labels/good%20first%20issue) are a good start. [Development](https://github.com/costajohnt/groovyfmt/blob/main/docs/development.md) covers the corpus workflow, grammar changes and releases.
 
 ## License
 

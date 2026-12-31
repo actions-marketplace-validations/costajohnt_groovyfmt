@@ -1,6 +1,6 @@
 [package]
 name = "groovyfmt"
-version = "0.32.0"
+version = "0.36.2"
 edition = "2024"
 rust-version = "1.90"
 description = "Fast formatter and linter for Groovy, Gradle build scripts, and Jenkinsfiles"
@@ -12,11 +12,22 @@ categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/grammar", "/build.rs", "/tests", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
-tree-sitter = "0.26"
+tree-sitter = "0.27"
+# rule options: linear-time regular expressions, small, no dependencies of its own
+regex-lite = "0.1.9"
 toml = "1.2"
+# .groovylintrc.yml: a YAML parser without unsafe code that hands over one event at a time, so
+# yaml.rs can bound what a file may take
+saphyr-parser = "0.4.1"
 # The Groovy grammar is vendored in grammar/ and compiled by build.rs; grammar/README.md
 # says where it comes from and how to update it.
 tree-sitter-language = "0.1.7"
+
+# musl's own malloc takes one lock for the whole process, so the static Linux binaries spent
+# most of their time waiting for it. `override` replaces the C malloc as well, which the
+# tree-sitter parser calls.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "3.7", default-features = false, features = ["override"] }
 
 [build-dependencies]
 cc = "1.2"

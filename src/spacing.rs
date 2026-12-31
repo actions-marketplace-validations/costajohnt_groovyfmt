@@ -13,9 +13,11 @@
 //!
 //! `format` re-parses the result and requires the same tokens and the same tree shape, so a
 //! rule that changed how the code parses would be rejected and the file formatted without
-//! spacing changes; the rules below leave the ambiguous shapes (`a -b`, `foo (x).y`) alone so
+//! spacing changes; the rules below leave the ambiguous shapes (`a -b`, `a [1]`) alone so
 //! the check doesn't have to.
 
+use crate::format::MapColon;
+use crate::kind;
 use std::cell::Cell;
 use tree_sitter::{Node, Tree};
 
@@ -46,20 +48,35 @@ struct Gap {
 /// A leaf token: a node without children, or a whole string or comment.
 struct Tok<'t> {
     node: Node<'t>,
-    parent: &'static str,
-    field: Option<&'static str>,
+    parent: &'t str,
+    field: Option<&'t str>,
     /// in a `where:` block
     table: bool,
     /// a brace of a closure that stands alone as a statement or follows `$`
     odd: bool,
+    /// a child of the expression a statement starts with (`a -b` in `a -b + c`)
+    leads: bool,
 }
 
 pub(crate) fn is_atom(n: Node) -> bool {
-    let k = n.kind();
     n.child_count() == 0
-        || k.contains("string")
-        || k.contains("comment")
-        || k == "quoted_identifier"
+        || kind::is(n, kind::STRING | kind::COMMENT)
+        || n.kind() == "quoted_identifier"
+}
+
+/// Whether the `+` or `-` at `sign` follows a name in parentheses, `(width) - 1`: the grammar
+/// reads a cast of `-1` to a type `width`, but it is as likely a subtraction, so its spaces
+/// are the author's (#321). After a primitive type, `(int) -x`, it is a cast.
+fn after_name_cast(sign: Node, src: &str) -> bool {
+    const PRIMITIVES: [&str; 7] = ["byte", "char", "double", "float", "int", "long", "short"];
+    sign.parent()
+        .and_then(|unary| unary.parent())
+        .filter(|cast| cast.kind() == "parenthesized_type_cast")
+        .and_then(|cast| cast.child_by_field_name("type"))
+        .is_some_and(|t| {
+            matches!(t.kind(), "type_identifier" | "qualified_type")
+                && !PRIMITIVES.contains(&crate::text(t, src))
+        })
 }
 
 /// A statement at or after the `where:` label of its block, where Spock's data tables
@@ -76,14 +93,16 @@ fn is_table(n: Node, src: &str, after_where: &mut bool) -> bool {
 
 /// An ancestor on the walk: the node, its field in its parent, whether it is a table row,
 /// and whether a `where:` label came among its children so far.
-type Anc<'t> = (Node<'t>, Option<&'static str>, bool, bool);
+type Anc<'t> = (Node<'t>, Option<&'t str>, bool, bool);
 
 /// Every gap between two tokens on the same line, in source order.
-fn gaps(src: &str, tree: &Tree) -> Vec<Gap> {
+fn gaps(src: &str, tree: &Tree, colon: MapColon) -> Vec<Gap> {
     let mut out = Vec::new();
     let mut c = tree.walk();
     let mut anc: Vec<Anc> = Vec::new();
     let mut tables = 0usize;
+    // where each expression statement around the node starts
+    let mut statements: Vec<usize> = Vec::new();
     let mut prev: Option<Tok> = None;
     loop {
         let n = c.node();
@@ -100,6 +119,7 @@ fn gaps(src: &str, tree: &Tree) -> Vec<Gap> {
                     }
                     _ => false,
                 },
+                leads: (anc.last()).is_some_and(|a| statements.last() == Some(&a.0.start_byte())),
             };
             if let Some(a) = &prev {
                 let (s, e) = (a.node.end_byte(), n.start_byte());
@@ -108,9 +128,11 @@ fn gaps(src: &str, tree: &Tree) -> Vec<Gap> {
                         .iter()
                         .all(|b| matches!(b, b' ' | b'\t'))
                 {
-                    let (want, rule) = want(a, &tok, &anc, src);
+                    let (want, rule) = want(a, &tok, &anc, src, colon);
                     let group = match anc.as_slice() {
-                        [.., (list, ..), (entry, ..)] if rule == "colon" && want == Want::Zero => {
+                        [.., (list, ..), (entry, ..)]
+                            if rule == "colon" && tok.node.kind() == ":" =>
+                        {
                             Some((
                                 list.start_byte(),
                                 list.start_position().row,
@@ -136,6 +158,9 @@ fn gaps(src: &str, tree: &Tree) -> Vec<Gap> {
                 a.3 = after_where;
             }
             tables += usize::from(t);
+            if n.kind() == "expression_statement" {
+                statements.push(n.start_byte());
+            }
             anc.push((n, c.field_name(), t, false));
             c.goto_first_child();
             continue;
@@ -144,8 +169,11 @@ fn gaps(src: &str, tree: &Tree) -> Vec<Gap> {
             if !c.goto_parent() {
                 return out;
             }
-            if anc.pop().is_some_and(|a| a.2) {
-                tables -= 1;
+            if let Some((left, _, table, _)) = anc.pop() {
+                tables -= usize::from(table);
+                if left.kind() == "expression_statement" {
+                    statements.pop();
+                }
             }
         }
     }
@@ -201,20 +229,6 @@ const MEMBER: &[&str] = &[
     ".", "?.", "*.", ".&", ".@", "*.@", "?.@", "??.", ".*", "..", "..<", "<..", "<..<", "...", "@",
 ];
 
-/// Where a call's `(` may lose the space before it: the call is a whole statement, argument,
-/// value or element. Anywhere else (`foo (x).y`, `foo (x) + 1`) the space may be what makes
-/// Groovy read it as a command call with a parenthesized argument, so it stays.
-const CALL_CONTEXTS: &[&str] = &[
-    "expression_statement",
-    "argument_list",
-    "variable_declarator",
-    "local_variable_declaration",
-    "return_statement",
-    "list_literal",
-    "map_entry",
-    "named_argument",
-];
-
 fn is_op(t: &Tok) -> bool {
     let k = t.node.kind();
     !t.node.is_named()
@@ -235,6 +249,16 @@ pub(crate) fn lopsided(op: Node, src: &str) -> bool {
     before && !after
 }
 
+/// `foo -1`, `foo +x -y`: an operator that could also start an argument, in the operation a
+/// statement starts with, with a space before it and none after. Groovy subtracts, but a reader
+/// may see the call `foo(-1)`, so its spaces are the author's. Anywhere else (`x = a -b`,
+/// `f(a, b -c)`) it can only be an operator: Groovy 2.4 to 5 read it the same with the space.
+fn command_like(op: &Tok, src: &str) -> bool {
+    op.leads
+        && matches!(op.node.kind(), "+" | "-" | "*" | "/" | "&" | "<" | "<<")
+        && lopsided(op.node, src)
+}
+
 /// `x as Kind<Path>[]` read as `Kind < Path > []`: a `<` or `>` comparison chained with the
 /// other one is a generic type the grammar didn't recognize; spacing it would change the parse.
 pub(crate) fn generic_like(op: Node) -> bool {
@@ -251,11 +275,12 @@ pub(crate) fn generic_like(op: Node) -> bool {
 }
 
 /// The spacing between `a` and the next token `b` on its line. `anc` holds `b`'s ancestors.
-fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
+fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str, colon: MapColon) -> (Want, &'static str) {
     use Want::*;
+    let space = |on: bool| if on { One } else { Zero };
     let (ak, bk) = (a.node.kind(), b.node.kind());
     let (pa, pb) = (a.parent, b.parent);
-    if a.table || b.table || ak.contains("comment") || bk.contains("comment") {
+    if a.table || b.table || kind::is(a.node, kind::COMMENT) || kind::is(b.node, kind::COMMENT) {
         return (Keep, "");
     }
     if MEMBER.contains(&ak) || MEMBER.contains(&bk) {
@@ -318,8 +343,12 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
         return (Zero, "member");
     }
     // prefix and postfix operators: `-x`, `!x`, `*args`, `i++`
+    if matches!(ak, "+" | "-") && pa == "unary_expression" && after_name_cast(a.node, src) {
+        return (Keep, "");
+    }
     if UNARY.contains(&pa) && !a.node.is_named() && a.node.prev_sibling().is_none() {
-        return if b.node.is_named() || bk == "(" {
+        // after a `!`, whatever it is before: `! -x`, `! [].any()`
+        return if b.node.is_named() || matches!((ak, bk), ("!", _) | (_, "(")) {
             (Zero, "unary")
         } else {
             (Keep, "")
@@ -341,7 +370,7 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
         None
     };
     if let Some(op) = op {
-        if matches!(op.parent, "binary_expression" | "power_expression") && lopsided(op.node, src) {
+        if matches!(op.parent, "binary_expression" | "power_expression") && command_like(op, src) {
             return (Keep, "");
         }
         if matches!(op.node.kind(), "<" | ">")
@@ -354,13 +383,15 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
     }
     // map entries, named arguments, labels, case labels: `a: 1`, `case 1:`
     if bk == ":" && matches!(pb, "map_entry" | "named_argument") {
-        return (Zero, "colon");
+        return (space(colon.before), "colon");
     }
     if bk == ":" && matches!(pb, "labeled_statement" | "switch_case" | "switch_default") {
         return (Zero, "label");
     }
     if ak == ":" && matches!(pa, "map_entry" | "named_argument") {
-        return (One, "colon");
+        // `*: map` is no key and value to CodeNarc either
+        let spread = || src[..a.node.start_byte()].trim_end().ends_with('*');
+        return (space(colon.after || spread()), "colon");
     }
     // `(String) x`
     if ak == ")" && pa == "parenthesized_type_cast" {
@@ -378,16 +409,13 @@ fn want(a: &Tok, b: &Tok, anc: &[Anc], src: &str) -> (Want, &'static str) {
     }
     // `foo(x)`, `new Foo(x)`, `@Foo(x)`, `def foo(x)`
     if bk == "(" && pb == "argument_list" && anc.len() >= 3 {
-        let (call, field, _, _) = anc[anc.len() - 2];
-        let ctx = anc[anc.len() - 3].0.kind();
-        let ok = match call.kind() {
-            "annotation" => true,
-            "method_invocation" | "object_creation_expression" => {
-                CALL_CONTEXTS.contains(&ctx)
-                    || (ctx == "assignment_expression" && field == Some("right"))
-            }
-            _ => false,
-        };
+        let call = anc[anc.len() - 2].0;
+        // whatever is done with the result: Groovy 2.4 to 5 read `foo (x).bar()` and
+        // `foo (x) + 1` as they do without the space
+        let ok = matches!(
+            call.kind(),
+            "annotation" | "method_invocation" | "object_creation_expression"
+        );
         // the name ends the callee: not `(byte[]) (x)`, a cast read as a call
         let named = a.node.is_named() || ak == ">";
         return if ok && named && a.node.start_byte() >= call.start_byte() {
@@ -697,8 +725,9 @@ pub(crate) fn respace(
     lines: &mut [(String, &str)],
     bodies: &[Option<(usize, usize)>],
     tab: usize,
+    colon: MapColon,
 ) -> bool {
-    respace_capped(src, tree, lines, bodies, tab, MAX_SWEEPS)
+    respace_capped(src, tree, lines, bodies, (tab, colon), MAX_SWEEPS)
 }
 
 /// Columns `s` takes from column `col`, a tab reaching the next multiple of `tab`.
@@ -722,7 +751,8 @@ pub(crate) fn expand_tabs(
     bodies: &[Option<(usize, usize)>],
     tab: usize,
 ) {
-    let (gaps, info, rows, source) = prepare(src, tree, lines, bodies, tab);
+    let colon = MapColon::default();
+    let (gaps, info, rows, source) = prepare(src, tree, lines, bodies, tab, colon);
     expand(src, lines, &gaps, &info, &rows, &source);
 }
 
@@ -734,8 +764,9 @@ fn prepare<'s>(
     lines: &[(String, &str)],
     bodies: &[Option<(usize, usize)>],
     tab: usize,
+    colon: MapColon,
 ) -> (Vec<Gap>, Vec<GapInfo>, Vec<Row<'s>>, Vec<Vec<usize>>) {
-    let gaps = gaps(src, tree);
+    let gaps = gaps(src, tree, colon);
     let info: Vec<GapInfo> = gaps
         .iter()
         .map(|x| {
@@ -836,10 +867,10 @@ fn respace_capped(
     tree: &Tree,
     lines: &mut [(String, &str)],
     bodies: &[Option<(usize, usize)>],
-    tab: usize,
+    (tab, colon): (usize, MapColon),
     max_sweeps: usize,
 ) -> bool {
-    let (gaps, info, rows, source) = prepare(src, tree, lines, bodies, tab);
+    let (gaps, info, rows, source) = prepare(src, tree, lines, bodies, tab, colon);
     let original: Vec<String> = rows.iter().map(|r| lines[r.line].0.clone()).collect();
     // tabs become spaces before the sweeps, so they see a run as wide as it looked
     expand(src, lines, &gaps, &info, &rows, &source);
@@ -1147,10 +1178,16 @@ mod tests {
         check(&[
             ("x = - y", "x = -y"),
             ("x = ! y", "x = !y"),
+            ("x = ! -y", "x = !-y"),
+            ("x = ! [].any()", "x = ![].any()"),
             ("i ++", "i++"),
             ("m = f( * args)", "m = f(*args)"),
             ("u = String :: valueOf", "u = String::valueOf"),
+            ("c = (int) - y", "c = (int) -y"),
             // left as written
+            ("s = (width) - 1", "s = (width) - 1"),
+            ("s = (width) -1", "s = (width) -1"),
+            ("s = (a.b) + c", "s = (a.b) + c"),
             ("n = list*.name", "n = list*.name"),
             ("o = p?.q", "o = p?.q"),
             ("p = foo.&bar", "p = foo.&bar"),
@@ -1203,6 +1240,24 @@ mod tests {
             ("foo (x)", "foo(x)"),
             ("def a = foo (x)", "def a = foo(x)"),
             ("stage ('b') {\n}", "stage('b') {\n}"),
+            // each has the same tree in Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3
+            ("foo (x).bar()", "foo(x).bar()"),
+            ("def a1 = foo (x).bar()", "def a1 = foo(x).bar()"),
+            (
+                "v = a.foo (b: 1, c: 2).bar { it }",
+                "v = a.foo(b: 1, c: 2).bar { it }",
+            ),
+            ("y = foo (x) + 1", "y = foo(x) + 1"),
+            ("foo (x) -1", "foo(x) -1"),
+            ("foo (x)?.y", "foo(x)?.y"),
+            ("foo (x)[0]", "foo(x)[0]"),
+            ("return foo (x) ?: y", "return foo(x) ?: y"),
+            ("v = foo (x) ? 1 : 2", "v = foo(x) ? 1 : 2"),
+            ("v = foo (x) as String", "v = foo(x) as String"),
+            ("assert foo (x) == 1", "assert foo(x) == 1"),
+            ("if (foo (x).bar()) {}", "if (foo(x).bar()) {}"),
+            ("g(foo (x) << 1)", "g(foo(x) << 1)"),
+            ("v = new Foo (x).bar()", "v = new Foo(x).bar()"),
             (
                 "def f2 ( String a , int b ){ return a }",
                 "def f2(String a, int b) { return a }",
@@ -1224,9 +1279,8 @@ mod tests {
             // to a reader, a command call with a negative argument
             ("a -b", "a -b"),
             ("println -1", "println -1"),
-            // Groovy may read these as `foo((x).bar())` and `foo((x) + 1)`
-            ("def a1 = foo (x).bar()", "def a1 = foo (x).bar()"),
-            ("y = foo (x) + 1", "y = foo (x) + 1"),
+            ("a -b -c", "a -b -c"),
+            ("a.b *c + d", "a.b *c + d"),
             // a subscript, or a command call with a list
             ("a [1]", "a [1]"),
             ("ok = x !in y", "ok = x !in y"),
@@ -1239,6 +1293,70 @@ mod tests {
                 "def c = { int a, int b=2 -> a + b }",
             ),
         ]);
+    }
+
+    #[test]
+    fn an_operator_with_a_space_before_it_only() {
+        // each has the same tree in Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.8
+        check(&[
+            ("x = a -b", "x = a - b"),
+            ("def x = foo.bar -1", "def x = foo.bar - 1"),
+            ("return a -b", "return a - b"),
+            ("x = 'a' + b +'\"'", "x = 'a' + b + '\"'"),
+            ("f(s[0] +',on', b -c)", "f(s[0] + ',on', b - c)"),
+            ("foo a, b -c", "foo a, b - c"),
+            ("x = a &b", "x = a & b"),
+            ("x = a <b", "x = a < b"),
+            ("x = a <<b", "x = a << b"),
+            ("x = a /b + c", "x = a / b + c"),
+            ("a &&b", "a && b"),
+            ("[a: b -c]", "[a: b - c]"),
+            ("if (a -b) {}", "if (a - b) {}"),
+        ]);
+    }
+
+    #[test]
+    fn a_map_entrys_colon_as_configured() {
+        use crate::format::MapColon;
+        let src = "m = [a:1, b : 2, (c) :3, *: d.e]\ng(a:1, b :2)\nlbl :\nx = a ? b : c\n";
+        let rest = "lbl:\nx = a ? b : c\n";
+        for (name, want) in [
+            ("after", "m = [a: 1, b: 2, (c): 3, *: d.e]\ng(a: 1, b: 2)\n"),
+            (
+                "before",
+                "m = [a :1, b :2, (c) :3, *: d.e]\ng(a :1, b :2)\n",
+            ),
+            (
+                "both",
+                "m = [a : 1, b : 2, (c) : 3, *: d.e]\ng(a : 1, b : 2)\n",
+            ),
+            ("none", "m = [a:1, b:2, (c):3, *: d.e]\ng(a:1, b:2)\n"),
+        ] {
+            let colon = MapColon::from_name(name).unwrap();
+            assert_eq!(colon.name(), name);
+            let style = Style {
+                map_entry_colon: colon,
+                ..on()
+            };
+            let want = format!("{want}{rest}");
+            assert_eq!(format(src, &style), Outcome::Formatted(want.clone()));
+            assert_eq!(format(&want, &style), Outcome::Unchanged, "{name}");
+            // keys and values in columns stay in them
+            let columns = "m = [\n    a   : 1,\n    bcd : 2,\n]\n";
+            let columns = match colon.after {
+                true => columns.to_string(),
+                false => columns.replace(": ", ":"),
+            };
+            if colon.before {
+                assert_eq!(format(&columns, &style), Outcome::Unchanged, "{name}");
+            }
+            // nothing without `normalize_spacing`
+            let off = Style {
+                normalize_spacing: false,
+                ..style
+            };
+            assert_eq!(format(src, &off), Outcome::Unchanged);
+        }
     }
 
     #[test]
@@ -1455,10 +1573,22 @@ mod tests {
         let mut lines = vec![("f(a,b)".to_string(), "\n")];
         let bodies = [Some((0, 0))];
         assert!(!super::respace_capped(
-            src, &tree, &mut lines, &bodies, 8, 1
+            src,
+            &tree,
+            &mut lines,
+            &bodies,
+            (8, Default::default()),
+            1
         ));
         assert_eq!(lines[0].0, "f(a,b)");
-        assert!(super::respace_capped(src, &tree, &mut lines, &bodies, 8, 2));
+        assert!(super::respace_capped(
+            src,
+            &tree,
+            &mut lines,
+            &bodies,
+            (8, Default::default()),
+            2
+        ));
         assert_eq!(lines[0].0, "f(a, b)");
     }
 

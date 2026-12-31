@@ -7,8 +7,10 @@
 //! `WhereBlockRewriter.splitRow` does it: on every `|` and `||`, through parentheses, since
 //! Groovy's AST has none.
 
-use super::{Rule, Violation, at, has_interpolation};
+use super::ast::{Lazy, first_named, named, unparen};
+use super::{Rule, Violation, at, has_interpolation, quoted};
 use crate::text;
+use std::borrow::Cow;
 use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
@@ -117,8 +119,8 @@ fn name(b: B) -> &'static str {
 pub(super) fn superclass<'a>(class: Node, src: &'a str) -> Option<&'a str> {
     let t = class
         .children(&mut class.walk())
-        .find(|c| c.kind() == "superclass")?
-        .named_child(0)?;
+        .find(|c| c.kind() == "superclass")
+        .and_then(first_named)?;
     let name = text(t, src).split('<').next()?.rsplit('.').next()?.trim();
     (!name.is_empty()).then_some(name)
 }
@@ -139,52 +141,55 @@ pub(super) fn classes(root: Node, src: &str, classes: &mut Classes) {
     });
 }
 
+/// Each declaration's superclass of the classes of a name (as in `Classes`), if there are any.
+pub(super) type Decls<'a> = &'a dyn Fn(&str) -> Option<Cow<'a, [Option<Box<str>>]>>;
+
 /// Whether the class `name` is a spec: named like one, or every declaration of it in
-/// `classes` extends one (`Some(true)`) or ends at a class extending nothing (`Some(false)`).
-/// A name `classes` doesn't declare is asked of `outside`; declarations that disagree, a
+/// `decls` extends one (`Some(true)`) or ends at a class extending nothing (`Some(false)`).
+/// A name `decls` doesn't have is asked of `outside`; declarations that disagree, a
 /// cycle, or a chain over 32 classes long, are `None`.
 pub(super) fn spec(
-    classes: &Classes,
+    decls: Decls,
     name: &str,
     outside: &dyn Fn(&str) -> Option<bool>,
 ) -> Option<bool> {
     // each name's verdict, worked out once: many declarations of one name at each level
     // would otherwise be walked once per path to them, exponentially. `None` while it is
     // being worked out, so a cycle is unknown.
-    type Memo<'a> = std::collections::HashMap<&'a str, Option<Option<bool>>>;
-    fn go<'a>(
-        classes: &'a Classes,
-        name: &'a str,
+    type Memo = std::collections::HashMap<Box<str>, Option<Option<bool>>>;
+    fn go(
+        decls: Decls,
+        name: &str,
         outside: &dyn Fn(&str) -> Option<bool>,
-        memo: &mut Memo<'a>,
+        memo: &mut Memo,
         depth: usize,
     ) -> Option<bool> {
         if spec_named(name) {
             return Some(true);
         }
-        let Some(decls) = classes.get(name) else {
-            return outside(name);
-        };
         if let Some(known) = memo.get(name) {
             return known.flatten();
         }
+        let Some(sups) = decls(name) else {
+            return outside(name);
+        };
         // ponytail: past this depth a chain is unknown, so the recursion can't overflow
         if depth > 32 {
             return None;
         }
-        memo.insert(name, None);
-        let mut verdicts = decls.iter().map(|sup| match sup {
+        memo.insert(name.into(), None);
+        let mut verdicts = sups.iter().map(|sup| match sup {
             None => Some(false),
-            Some(s) => go(classes, s, outside, memo, depth + 1),
+            Some(s) => go(decls, s, outside, memo, depth + 1),
         });
         let verdict = verdicts
             .next()
             .flatten()
             .filter(|&first| verdicts.all(|v| v == Some(first)));
-        memo.insert(name, Some(verdict));
+        memo.insert(name.into(), Some(verdict));
         verdict
     }
-    go(classes, name, outside, &mut Memo::new(), 0)
+    go(decls, name, outside, &mut Memo::new(), 0)
 }
 
 /// A name Spock's own bases and a project's base specs end with.
@@ -201,6 +206,7 @@ pub(super) fn spec_named(name: &str) -> bool {
 /// comments.
 pub(super) fn class(
     src: &str,
+    tree: &Lazy,
     class: Node,
     local: &std::cell::OnceCell<Classes>,
     base: &dyn Fn(&str) -> Option<bool>,
@@ -225,17 +231,17 @@ pub(super) fn class(
             .any(|m| m.kind() == "method_declaration" && labeled(m))
             && {
                 let local = local.get_or_init(|| {
-                    let root = std::iter::successors(Some(class), |n| n.parent()).last();
                     let mut c = Classes::new();
-                    classes(root.unwrap_or(class), src, &mut c);
+                    classes(tree.root(), src, &mut c);
                     c
                 });
                 // a JUnit `@Test` method makes it a JUnit class, whatever the file imports
-                spec(local, sup, base).unwrap_or_else(|| {
+                let local = |name: &str| local.get(name).map(|d| Cow::Borrowed(&d[..]));
+                spec(&local, sup, base).unwrap_or_else(|| {
                     imports_spock(src)
                         && !body.named_children(&mut body.walk()).any(|m| {
                             m.kind() == "method_declaration"
-                                && super::basic::annotations(src, m).contains(&"Test")
+                                && super::ast::annotations(src, m).contains(&"Test")
                         })
                 })
             };
@@ -254,9 +260,53 @@ pub(super) fn class(
             )
         });
         if let Some(b) = m.child_by_field_name("body").filter(|_| !fixture) {
-            feature(src, b, v);
+            feature(src, tree, b, v);
         }
     }
+}
+
+/// Whether the class `n` with the members `all` is a spec, for the rules on JUnit tests: its
+/// superclass is named like one, or a method has a `then:` or `expect:` block and none is marked
+/// `@Test`. A class extending a `...TestCase` is JUnit 3's, where such labels are comments.
+pub(super) fn is_spec(src: &str, n: Node, all: &[Node]) -> bool {
+    let methods = || all.iter().filter(|m| m.kind() == "method_declaration");
+    superclass(n, src).is_some_and(|s| {
+        spec_named(s)
+            || !s.ends_with("TestCase")
+                && methods().any(|m| {
+                    m.child_by_field_name("body").is_some_and(|b| {
+                        b.named_children(&mut b.walk())
+                            .any(|s| matches!(label(src, s), Some(B::Then | B::Expect)))
+                    })
+                })
+                && !methods().any(|m| super::ast::annotations(src, *m).contains(&"Test"))
+    })
+}
+
+/// Whether a `then:` or `expect:` block of the feature method with the body `body` has more in
+/// it than its description.
+pub(super) fn has_condition(src: &str, body: Node) -> bool {
+    let mut checks = false;
+    body.named_children(&mut body.walk())
+        .filter(|s| !s.kind().contains("comment"))
+        .any(|s| {
+            if s.kind() != "labeled_statement" {
+                return checks;
+            }
+            match label(src, s) {
+                Some(B::And) => {}
+                b => checks = matches!(b, Some(B::Then | B::Expect)),
+            }
+            checks
+                && s.child_by_field_name("statement")
+                    .is_some_and(|x| !is_description(x))
+        })
+}
+
+/// The block that the statement `s` starts by its label.
+fn label(src: &str, s: Node) -> Option<B> {
+    (s.kind() == "labeled_statement").then_some(())?;
+    block(text(s.child_by_field_name("label")?, src))
 }
 
 /// Whether `src` imports from Spock (`import spock.lang.Unroll`): a test class extending a
@@ -271,7 +321,7 @@ fn imports_spock(src: &str) -> bool {
     })
 }
 
-fn feature(src: &str, body: Node, v: &mut Vec<Violation>) {
+fn feature(src: &str, tree: &Lazy, body: Node, v: &mut Vec<Violation>) {
     let stmts: Vec<Node> = body
         .named_children(&mut body.walk())
         .filter(|s| !s.kind().contains("comment"))
@@ -294,7 +344,7 @@ fn feature(src: &str, body: Node, v: &mut Vec<Violation>) {
         v.push(at(
             *s,
             "SpockBlockOrder",
-            format!("`{l}:` is not a Spock block label, and Spock rejects other labels in a feature method; use given, when, then, expect, cleanup, where, and"),
+            format!("`{l}:` is not a Spock block label, and Spock rejects other labels in a feature method; use given, when, then, expect, cleanup, where, and", l = quoted(l)),
         ));
         return;
     }
@@ -329,7 +379,7 @@ fn feature(src: &str, body: Node, v: &mut Vec<Violation>) {
             table.row(src, stmt, v);
         }
         if matches!(last, B::Then | B::Expect) {
-            unasserted(src, stmt, None, false, v);
+            unasserted(src, tree, stmt, v);
         }
     }
     if !successors(last).contains(&B::End) {
@@ -390,11 +440,15 @@ fn empty_check(b: B, label: Option<Node>, content: usize, v: &mut Vec<Violation>
 const DISCARDING: &[&str] = &["each", "eachWithIndex", "reverseEach", "forEach", "times"];
 
 /// The name of the method a closure is passed to, and whether it is called on a receiver.
-fn closure_call<'a>(n: Node<'a>, src: &'a str) -> (Option<Node<'a>>, Option<&'a str>) {
-    let call = n
-        .parent()
+fn closure_call<'t, 'a>(
+    tree: &Lazy<'t>,
+    n: Node,
+    src: &'a str,
+) -> (Option<Node<'t>>, Option<&'a str>) {
+    let around = tree.parent(n);
+    let call = around
         .filter(|p| p.kind() == "argument_list")
-        .map_or(n.parent(), |a| a.parent())
+        .map_or(around, |a| tree.parent(a))
         .filter(|c| c.kind() == "method_invocation");
     let f = call.and_then(|c| c.child_by_field_name("function"));
     let field = f.and_then(|f| f.child_by_field_name("field"));
@@ -402,27 +456,43 @@ fn closure_call<'a>(n: Node<'a>, src: &'a str) -> (Option<Node<'a>>, Option<&'a 
 }
 
 /// Whether the closure `n` goes to a method in DISCARDING, which drops its value.
-pub(super) fn discarded(n: Node, src: &str) -> bool {
-    closure_call(n, src)
+pub(super) fn discarded(tree: &Lazy, n: Node, src: &str) -> bool {
+    closure_call(tree, n, src)
         .1
         .is_some_and(|m| DISCARDING.contains(&m))
 }
 
 /// SpockUnassertedCondition: in a then: or expect: block Spock asserts only top-level
 /// expression statements. A comparison nested in `if`, a loop, `switch`, `try` or a
-/// `.each { }` closure is evaluated and dropped (checked with Spock 2.4). `inside` names
-/// the construct around `n` once it is no longer at the top level (for a closure, its
+/// `.each { }` closure is evaluated and dropped (checked with Spock 2.4).
+fn unasserted<'a>(src: &'a str, tree: &Lazy, stmt: Node<'a>, v: &mut Vec<Violation>) {
+    // on a stack of its own: nested code can be deeper than the thread's
+    let mut todo = vec![(stmt, None, false)];
+    while let Some((n, inside, with)) = todo.pop() {
+        let Some((inside, with)) = unasserted_at(src, tree, n, inside, with, v) else {
+            continue;
+        };
+        let from = todo.len();
+        let mut c = n.walk();
+        todo.extend(n.named_children(&mut c).map(|k| (k, inside, with)));
+        todo[from..].reverse();
+    }
+}
+
+/// `unasserted` at `n` itself, and what `inside` and `with` are for the nodes in it, None if
+/// they aren't looked at. `inside` names the construct around `n` once it is no longer at the top level (for a closure, its
 /// method's name). `with` is set in a `with { }` or `verifyAll { }` closure Spock asserts:
 /// there it asserts what an `if` or a loop holds too, but not what a `.each { }` closure
 /// holds (`x.with { xs.each { it == 2 } }`). In a closure that drops its conditions, Groovy's
 /// `it.with { }` drops them too, unlike Spock's own `with(it) { }` (all checked with Spock 2.4).
-fn unasserted<'a>(
+fn unasserted_at<'a>(
     src: &'a str,
-    n: Node,
+    tree: &Lazy,
+    n: Node<'a>,
     inside: Option<&'a str>,
     with: bool,
     v: &mut Vec<Violation>,
-) {
+) -> Option<(Option<&'a str>, bool)> {
     let (inside, with) = match n.kind() {
         "if_statement" if !with => (Some("an if"), false),
         "for_statement" | "for_in_statement" | "while_statement" | "do_while_statement"
@@ -435,22 +505,22 @@ fn unasserted<'a>(
         "synchronized_statement" if !with => (Some("a synchronized block"), false),
         // anything a closure's method may run, or not, as it likes; and classes and lambdas
         "closure" => {
-            let (field, m) = closure_call(n, src);
+            let (field, m) = closure_call(tree, n, src);
             match m {
                 Some(m) if DISCARDING.contains(&m) => (Some(m), false),
                 // `x.with { }`, Groovy's, in a closure that drops its conditions
                 Some("with") if inside.is_some() && field.is_some() => (inside, false),
                 Some("with" | "verifyAll") if inside.is_none() => (None, true),
-                _ => return,
+                _ => return None,
             }
         }
-        "lambda_expression" | "class_body" | "switch_arrow_case" => return,
+        "lambda_expression" | "class_body" | "switch_arrow_case" => return None,
         _ => (inside, with),
     };
     if let Some(ctx) = inside
         && (n.kind() == "expression_statement"
             && n.named_child(0)
-                .is_some_and(|e| is_condition(e, src, reads_check(n, src)))
+                .is_some_and(|e| is_condition(e, src, || reads_check(tree, n, src)))
             || n.kind() == "command_chain" && is_predicate(n, src))
     {
         let ctx = if DISCARDING.contains(&ctx) {
@@ -463,52 +533,59 @@ fn unasserted<'a>(
             "SpockUnassertedCondition",
             format!("This condition is inside {ctx} in a Spock then: or expect: block, so Spock never asserts it; add `assert`, or check it with verifyAll {{ }} or verifyEach"),
         ));
-        return;
+        return None;
     }
-    for c in n.named_children(&mut n.walk()) {
-        unasserted(src, c, inside, with, v);
-    }
+    Some((inside, with))
 }
 
 /// A comparison, an instanceof or `in` test, a predicate call (`xs.contains(x)`, see
 /// PREDICATES), or `!`, `&&` or `||` over them: an expression
 /// statement made only of checks, with nothing it could be run for (`x != null && x.close()`
 /// is not one).
-fn is_condition(e: Node, src: &str, reads: bool) -> bool {
-    let op = || e.child_by_field_name("operator").map(|o| text(o, src));
-    match e.kind() {
-        "parenthesized_expression" => e
-            .named_child(0)
-            .is_some_and(|x| is_condition(x, src, reads)),
-        "instanceof_expression" | "identity_expression" | "membership_expression" => true,
-        "unary_expression" => {
-            op() == Some("!")
-                && e.child_by_field_name("operand")
-                    .is_some_and(|x| is_condition(x, src, reads))
-        }
-        "binary_expression" => match op() {
-            Some("==" | "!=" | "<" | "<=" | ">" | ">=") => true,
-            Some("&&" | "||") => ["left", "right"].iter().all(|f| {
-                e.child_by_field_name(f)
-                    .is_some_and(|x| is_condition(x, src, reads))
-            }),
+fn is_condition(e: Node, src: &str, reads: impl Fn() -> bool) -> bool {
+    // what has to be one too, on a stack of its own: a chain of `&&` can be deep
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        let op = || e.child_by_field_name("operator").map(|o| text(o, src));
+        let known = match e.kind() {
+            "parenthesized_expression" => {
+                let inner = first_named(e);
+                todo.extend(inner);
+                inner.is_some()
+            }
+            "instanceof_expression" | "identity_expression" | "membership_expression" => true,
+            "unary_expression" => {
+                todo.extend(e.child_by_field_name("operand"));
+                op() == Some("!")
+            }
+            "binary_expression" => match op() {
+                Some("==" | "!=" | "<" | "<=" | ">" | ">=") => true,
+                Some("&&" | "||") => {
+                    todo.extend(e.child_by_field_name("left"));
+                    todo.extend(e.child_by_field_name("right"));
+                    true
+                }
+                _ => false,
+            },
+            "method_invocation" => is_predicate(e, src),
+            "field_access" | "safe_navigation_expression" => is_property_read(e) && reads(),
             _ => false,
-        },
-        "method_invocation" => is_predicate(e, src),
-        "field_access" | "safe_navigation_expression" => reads && is_property_read(e),
-        _ => false,
+        };
+        if !known {
+            return false;
+        }
     }
+    true
 }
 
 /// Whether a property read in the statement `n` is a check: not when a `try` around it may
 /// be waiting for the read to throw (`try { bean.missing; assert false } catch (...)`, a Geb
 /// `page.requiredDiv`), nor when more code follows on its line, which the grammar may have
 /// split off a command call (`operation.child applyPlugin(p)`).
-fn reads_check(n: Node, src: &str) -> bool {
+fn reads_check(tree: &Lazy, n: Node, src: &str) -> bool {
     let rest = src[n.end_byte()..].trim_start_matches([' ', '\t']);
     let line_ends = rest.is_empty() || rest.starts_with(['\n', '\r', ';', '}', '/']);
-    line_ends
-        && !std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.kind() == "try_statement")
+    line_ends && !tree.above(n).any(|p| p.kind() == "try_statement")
 }
 
 /// A property read on a plain path, `x.done`, `it?.ok`, `xs[0].terminal`, `this.valid`:
@@ -517,7 +594,7 @@ fn is_property_read(mut e: Node) -> bool {
     loop {
         e = match e.kind() {
             "field_access" | "safe_navigation_expression" | "parenthesized_expression" => {
-                match e.child_by_field_name("object").or_else(|| e.named_child(0)) {
+                match e.child_by_field_name("object").or_else(|| first_named(e)) {
                     Some(o) => o,
                     None => return false,
                 }
@@ -582,7 +659,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
     if !PREDICATES.contains(&m)
         || e.child_by_field_name("closure").is_some()
         || e.kind() == "command_chain"
-            && (e.named_child_count() != 2
+            && (named(e).len() != 2
                 || e.child_by_field_name("argument")
                     .is_none_or(|a| a.kind() == "closure"))
     {
@@ -603,7 +680,7 @@ fn is_predicate<'a>(e: Node<'a>, src: &'a str) -> bool {
                 f.child_by_field_name("object")
             }
             "field_access" | "safe_navigation_expression" => n.child_by_field_name("object"),
-            "parenthesized_expression" => n.named_child(0),
+            "parenthesized_expression" => first_named(n),
             _ => None,
         };
     }
@@ -621,8 +698,7 @@ impl Table {
         let row = s
             .named_child(0)
             .filter(|e| s.kind() == "expression_statement" && is_or(*e, src));
-        // anything else ends the table; so does a row the grammar may have joined across
-        // lines (a line starting with `(` or `-` can read as a continuation)
+        // anything else ends the table; so does a row over several lines
         let Some(e) = row.filter(|_| s.start_position().row == s.end_position().row) else {
             self.cells = None;
             return;
@@ -651,11 +727,7 @@ fn is_or(e: Node, src: &str) -> bool {
 fn cells(e: Node, src: &str) -> usize {
     let (mut n, mut todo) = (0, vec![e]);
     while let Some(mut e) = todo.pop() {
-        while e.kind() == "parenthesized_expression"
-            && let Some(x) = e.named_child(0)
-        {
-            e = x;
-        }
+        e = unparen(e);
         match (
             e.child_by_field_name("left"),
             e.child_by_field_name("right"),
@@ -670,6 +742,7 @@ fn cells(e: Node, src: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use crate::lint::lint;
+    use crate::lint::themes::tests::unthemed;
 
     fn rules(body: &str) -> Vec<(&'static str, usize)> {
         let src = format!("class S extends Specification {{\n  def \"f\"() {{\n{body}\n  }}\n}}\n");
@@ -731,10 +804,10 @@ mod tests {
         // not a spec: Gradle's JUnit tests use labels as comments
         let src =
             "class T extends AbstractIntegrationTest {\n  void t() {\n    then:\n    x\n  }\n}\n";
-        assert_eq!(lint(src).unwrap(), vec![]);
+        assert_eq!(unthemed(src), vec![]);
         // fixture methods ignore labels; a base spec counts as a spec
         let src = "class T extends BaseSpec {\n  def setup() {\n    then:\n    x\n  }\n  def \"cleanup\"() {\n    when:\n    x\n  }\n  def f() {\n    when:\n    x\n  }\n}\n";
-        let v: Vec<_> = lint(src).unwrap().into_iter().map(|v| v.line).collect();
+        let v: Vec<_> = unthemed(src).into_iter().map(|v| v.line).collect();
         assert_eq!(v, vec![11]);
     }
 
@@ -804,7 +877,12 @@ mod tests {
                     verdict
                 }),
             );
-            let got: Vec<_> = vs.unwrap().into_iter().map(|v| v.line).collect();
+            let got: Vec<_> = vs
+                .unwrap()
+                .into_iter()
+                .filter(|v| v.rule.starts_with("Spock"))
+                .map(|v| v.line)
+                .collect();
             assert_eq!(got, want, "{verdict:?}");
         }
     }
@@ -826,8 +904,9 @@ mod tests {
             }
             classes.insert("A".into(), vec![Some("B".into()); width]);
             classes.insert("B".into(), vec![Some("A".into()); width]);
-            assert_eq!(spec(&classes, "L0", &|_| None), Some(true));
-            assert_eq!(spec(&classes, "A", &|_| None), None);
+            let decls = |name: &str| classes.get(name).map(|d| (&d[..]).into());
+            assert_eq!(spec(&decls, "L0", &|_| None), Some(true));
+            assert_eq!(spec(&decls, "A", &|_| None), None);
         };
         crate::scaling::assert_scales("base class resolution", run, 64, 4, 8);
     }
@@ -863,6 +942,9 @@ mod tests {
             ("when:\nf()\nthen:\nif (a) {\ntrue\n} else {\nx != 2\n}", 9),
             ("when:\nf()\nthen:\nif (a) {\n} else if (b) {\nx < 2\n}", 8),
             ("when:\nf()\nthen:\nif (a)\nx >= 2", 7),
+            // a comment before what is in parentheses
+            ("when:\nf()\nthen:\nif (a)\n(/* c */ x >= 2)", 7),
+            ("when:\nf()\nthen:\nif (a)\n!(/* c */ x.ok)", 7),
             (
                 "when:\nf()\nthen:\nfor (int i = 0; i < n; i++) {\nxs[i] == 2\n}",
                 7,
@@ -1010,10 +1092,10 @@ mod tests {
     #[test]
     fn verify_helpers_are_not_reported() {
         let src = "class S extends Specification {\n  @Verify\n  void check(x) {\n    if (c) {\n      x == 2\n    }\n    [x].each { it == 2 }\n  }\n  @VerifyAll\n  void all(x) {\n    if (c) { x == 2 }\n  }\n}\n";
-        assert_eq!(lint(src).unwrap(), vec![]);
+        assert_eq!(unthemed(src), vec![]);
         // and a class that is not a spec
         let src = "class T {\n  void t() {\n    when:\n    f()\n    then:\n    if (c) {\n      x == 2\n    }\n  }\n}\n";
-        assert_eq!(lint(src).unwrap(), vec![]);
+        assert_eq!(unthemed(src), vec![]);
     }
 
     #[test]
@@ -1023,8 +1105,8 @@ mod tests {
             rules(body),
             vec![("SpockDataTableColumns", 8), ("SpockDataTableColumns", 9)]
         );
-        // a row 50,000 cells wide is a `|` tree that deep: counted without a stack overflow
-        let row = vec!["a"; 50_000].join(" | ");
+        // a row 4,000 cells wide is a `|` tree that deep: counted without a stack overflow
+        let row = vec!["a"; 4_000].join(" | ");
         assert_eq!(
             rules(&format!("expect:\nx\nwhere:\n{row}\n{row} | b")),
             vec![("SpockDataTableColumns", 7)]

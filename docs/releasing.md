@@ -2,12 +2,13 @@
 
 ## A release
 
-1. Bump `version` in `Cargo.toml` (and `Cargo.lock`) and in the VS Code extension (`npm version <version> --no-git-tag-version` in `editors/vscode`, which updates `package.json` and `package-lock.json`; CI and the tag check fail when the two differ), add a heading to `editors/vscode/CHANGELOG.md` if the extension itself changed, and to `editors/jetbrains/CHANGELOG.md` if the JetBrains plugin changed (the plugin takes its version from `Cargo.toml`, and its Marketplace change notes are that file's first section), add a `## <version> (<date>)` heading to `CHANGELOG.md`, and update the version pinned in the examples (`costajohnt/groovyfmt@v<version>`, `rev: v<version>`, `version: <version>`, `version = '<version>'`, `version '<version>'`) in `README.md`, `docs/ci.md` and `gradle-plugin/README.md`; `grep -rnF '<old version>' README.md docs/ci.md gradle-plugin/README.md` finds them. Merge to `main`.
+1. Bump `version` in `Cargo.toml` (and `Cargo.lock`) and in the VS Code extension (`npm version <version> --no-git-tag-version` in `editors/vscode`, which updates `package.json` and `package-lock.json`; CI and the tag check fail when the two differ), add a heading to `editors/vscode/CHANGELOG.md` if the extension itself changed, and to `editors/jetbrains/CHANGELOG.md` if the JetBrains plugin changed (the plugin takes its version from `Cargo.toml`, and its Marketplace change notes are that file's first section), add a `## <version> (<date>)` heading to `CHANGELOG.md`, and update the version pinned in the examples (`costajohnt/groovyfmt@v<version>`, `rev: v<version>`, `version: <version>`, `version = '<version>'`, `version '<version>'`) in `README.md`, `docs/ci.md`, `gradle-plugin/README.md` and `site/index.html`; `grep -nF '<old version>' README.md docs/ci.md gradle-plugin/README.md site/index.html` finds them, and the tag check fails on one left behind. Merge to `main`.
 2. Run `gh workflow run ci.yml --ref main` and wait for it to pass. Pull requests and pushes skip the two macOS release builds and the macOS action and npm jobs (hosted macOS runners are scarce); this run has them, so a macOS break shows up before the tag does.
 3. Tag the merge commit `v<version>` and push the tag.
 4. When `release` has succeeded, update the [Homebrew](#homebrew) formula.
+5. In `mega-linter-plugin-groovyfmt/groovyfmt.megalinter-descriptor.yml`, set the new version (the install command and the npm package) and the SHA-256 of the two linux-musl archives, from their `.sha256` files. It can only be done after the release, since the archives don't exist before it.
 
-`release.yml` then checks the tag (`check`), runs all of `ci.yml` on it (`ci`), and creates the GitHub release with the five archives and their `.sha256` files (`release`): a `.tar.gz` for each Linux and macOS target and a `.zip` for Windows, plus the VS Code extension as `groovyfmt-<version>.vsix`. The `jetbrains` job tests and packages the JetBrains plugin before that, and `release` attaches `groovyfmt-jetbrains-<version>.zip` with the rest: releases are immutable, so no asset can be added once one is published, and a failed plugin build stops the release. The pre-commit hooks (`.pre-commit-hooks.yaml`) and the GitHub Action (`action.yml`) need nothing more: they are used straight from the tag.
+`release.yml` then checks the tag (`check`), runs all of `ci.yml` on it (`ci`), and creates the GitHub release with the five archives and their `.sha256` files (`release`): a `.tar.gz` for each Linux and macOS target and a `.zip` for Windows, plus the VS Code extension as `groovyfmt-<version>.vsix`. The `jetbrains` job tests and packages the JetBrains plugin before that, and `release` attaches `groovyfmt-jetbrains-<version>.zip` with the rest: releases are immutable, so no asset can be added once one is published, and a failed plugin build stops the release. The pre-commit hooks (`.pre-commit-hooks.yaml`) and the GitHub Action (`action.yml`) need nothing more: they are used straight from the tag. Each job that uses the archives first compares them with the SHA-256 their build jobs gave as outputs (`.github/scripts/verify-archives.sh`), which no other job of the run can change.
 
 Seven more jobs publish to registries. Each is off until a repository variable switches it on, and each runs only after `release` succeeds (`publish-jetbrains` after the JetBrains build), on the tag push itself. Rerunning a whole release workflow fails at `release` because the GitHub release already exists, so switch a channel on before pushing the tag you want it to publish.
 
@@ -23,6 +24,10 @@ Seven more jobs publish to registries. Each is off until a repository variable s
 
 Set one with `gh variable set PUBLISH_NPM --body true --repo costajohnt/groovyfmt`, and unset it the same way with `--body false` or `gh variable delete`. A version with a `-` (a prerelease) is published under the npm dist-tag `next` and gets no `latest` image tag.
 
+### The `release` environment
+
+Every publish job runs in the GitHub environment `release`, which waits for the owner's approval and accepts only `v*` tags. The three registries with trusted publishing (crates.io, npm and the Visual Studio Marketplace) name the same environment, so a token from any other job, also one in a changed `release.yml` on a branch, is refused. The names have to match: a registry that names another environment refuses the publish. After the GitHub release is made, the run waits with "Review deployments"; one approval covers the publish jobs that are waiting.
+
 ## npm
 
 `npm/build.mjs <version> <archives-dir>` builds the packages into `npm/dist/` from the release archives, checking each against its `.sha256`: one package per platform holding the binary, with `os` and `cpu` set so npm installs only the matching one, and the `groovyfmt` package with a small Node launcher and those packages as optional dependencies. CI builds them from the latest release, packs them, installs the tarballs and runs `groovyfmt --version` on Linux and macOS. The Windows package is built from the `.zip` (unpacked with Node's own zlib), so until a release has the Windows asset, a by-hand CI run fails at its npm job.
@@ -31,7 +36,7 @@ Set one with `gh variable set PUBLISH_NPM --body true --repo costajohnt/groovyfm
 
 1. The repository public. npm does not attach provenance for private repositories, and the job passes `--provenance`.
 2. The `@groovyfmt` scope: on npmjs.com, create the organization `groovyfmt` (free for public packages) with your account as owner. Done on 2026-11-11: the organization exists and 0.9.1 of all six packages was published by hand.
-3. A trusted publisher on each of the six packages (`groovyfmt`, `@groovyfmt/darwin-arm64`, `@groovyfmt/darwin-x64`, `@groovyfmt/linux-arm64`, `@groovyfmt/linux-x64`, `@groovyfmt/win32-x64`): in the package's Settings, Trusted Publisher, GitHub Actions, with organization or user `costajohnt`, repository `groovyfmt`, workflow filename `release.yml`, and no environment. Then, under publishing access, require two-factor authentication and disallow tokens.
+3. A trusted publisher on each of the six packages (`groovyfmt`, `@groovyfmt/darwin-arm64`, `@groovyfmt/darwin-x64`, `@groovyfmt/linux-arm64`, `@groovyfmt/linux-x64`, `@groovyfmt/win32-x64`): in the package's Settings, Trusted Publisher, GitHub Actions, with organization or user `costajohnt`, repository `groovyfmt`, workflow filename `release.yml`, and environment `release`. Then, under publishing access, require two-factor authentication and disallow tokens.
 
    The trusted publisher form lives on a package's settings page, so a package may have to exist first. If so, publish the first version of each package by hand (`npm login`, then `node npm/build.mjs v<version> <dir>` on archives fetched with `gh release download v<version> --repo costajohnt/groovyfmt --pattern 'groovyfmt-*'`, then `npm publish ./npm/dist/<package> --access public` for the five platform packages and `groovyfmt` last), configure the trusted publishers, and let CI publish every later version.
 4. `gh variable set PUBLISH_NPM --body true --repo costajohnt/groovyfmt`.
@@ -60,9 +65,9 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=$PWD/scripts/wine-run.sh cargo test --
 
 ## Gradle plugin
 
-`gradle-plugin/` is a Gradle build of its own (Java, no runtime dependencies). Its version is read from `Cargo.toml`, so a release tag publishes the plugin at the tag's version, and by default it downloads that release. `./gradlew check` there runs the unit tests and the TestKit tests on the wrapper's Gradle and on the oldest supported one (`minGradle` in `build.gradle`); `scripts/ci-local.sh` runs it when a JDK 17+ is present. The wrapper jar is Gradle's own (its SHA-256 matches `https://services.gradle.org/distributions/gradle-<version>-wrapper.jar.sha256`) and `distributionSha256Sum` pins the distribution; to upgrade, run `./gradlew wrapper --gradle-version <v> --gradle-distribution-sha256-sum <sum>` with the sum from `https://services.gradle.org/distributions/gradle-<v>-bin.zip.sha256`.
+`gradle-plugin/` is a Gradle build of its own (Java, no runtime dependencies). Its version is read from `Cargo.toml`, so a release tag publishes the plugin at the tag's version, and by default it downloads that release. `./gradlew check` there runs the unit tests and the TestKit tests on the wrapper's Gradle and on the oldest supported one (`minGradle` in `build.gradle`); `scripts/ci-local.sh` runs it when a JDK 17+ is present. The wrapper jar is Gradle's own (its SHA-256 matches `https://services.gradle.org/distributions/gradle-<version>-wrapper.jar.sha256`) and `distributionSha256Sum` pins the distribution; to upgrade, run `./gradlew wrapper --gradle-version <v> --gradle-distribution-sha256-sum <sum>` with the sum from `https://services.gradle.org/distributions/gradle-<v>-bin.zip.sha256`. The published plugin carries the SHA-256 of the five archives built in the same run (`-PgroovyfmtArchives=<dir>`), and `gradle/verification-metadata.xml` pins every dependency of its build: after changing one, run `./gradlew --write-verification-metadata sha256 check` with JDK 17 and review the diff.
 
-`publish-gradle-plugin` runs `./gradlew check publishPlugins` (`com.gradle.plugin-publish`). That needs, once:
+`test-gradle-plugin` runs the plugin's tests with no secrets, and `publish-gradle-plugin` then runs `./gradlew publishPlugins` (`com.gradle.plugin-publish`). That needs, once:
 
 1. The repository public. The plugin downloads release assets, and once published anyone can apply it; while the repository is private, only users with a token can.
 2. A Gradle Plugin Portal account (https://plugins.gradle.org, sign in with GitHub as `costajohnt`). Sign in with the GitHub account: an `io.github.costajohnt.*` id is approved automatically when the account is linked to that GitHub user, and goes to manual review otherwise. Done: the id was approved on the second submission, after the first was rejected for missing documentation (the plugin's `README.md` answers that).
@@ -71,7 +76,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=$PWD/scripts/wine-run.sh cargo test --
 
 The portal refuses a version it already has, so a rerun of an already published version fails at `publishPlugins`. To publish by hand instead: `cd gradle-plugin && GRADLE_PUBLISH_KEY=... GRADLE_PUBLISH_SECRET=... ./gradlew publishPlugins` from the tagged commit (`--validate-only` checks everything without uploading).
 
-The two secrets are set only for the job's one step, but that step runs the whole Gradle build, its plugins and the tests with them in the environment, so a compromised build dependency could read them. The follow-up is to build and test in a job without secrets and publish the prebuilt artifact in a separate step, as `publish-jetbrains` does.
+The two secrets are set only for the job's one step, but that step still builds the plugin with Gradle and its plugins, so a compromised build dependency could read them. The tests and their dependencies run in a job without them. The follow-up is to publish a prebuilt artifact, as `publish-jetbrains` does.
 
 ## VS Code extension
 
@@ -86,7 +91,7 @@ Both publish jobs publish that same `.vsix`, skip a version the registry already
 `publish-vscode` publishes with Marketplace trusted publishing (OIDC, `vsce publish --oidc`): no token secret. Azure DevOps retires global personal access tokens on 2026-12-01, so a token-based setup would stop working then. That needs, once:
 
 1. A publisher with the id `groovyfmt`, the `publisher` in `editors/vscode/package.json`: sign in at https://marketplace.visualstudio.com/manage with a Microsoft account, Create publisher, ID `groovyfmt`. The id can't be changed later. Done on 2026-11-13: the publisher exists.
-2. A trusted publishing policy: on that page, open the publisher, Trusted Publishing, Create, with repository owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, and no environment. Done on 2026-11-13: the policy is active.
+2. A trusted publishing policy: on that page, open the publisher, Trusted Publishing, Create, with repository owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, and environment `release`. Done on 2026-11-13: the policy is active.
 3. `gh variable set PUBLISH_VSCODE --body true --repo costajohnt/groovyfmt`.
 
 If a repository secret `VSCE_PAT` exists, the job uses it instead of OIDC. It would be an Azure DevOps personal access token with the Organization "All accessible organizations" and the scope Marketplace, Manage (`gh secret set VSCE_PAT --repo costajohnt/groovyfmt`). Leave it unset to use trusted publishing.
@@ -158,7 +163,7 @@ brew upgrade costajohnt/tap/groovyfmt && groovyfmt --version
 
 `groovyfmt` 0.9.2 was published to crates.io by hand on 2026-11-12, from the `v0.9.2` tag, with a short-lived API token (crates.io allows trusted publishing only for a crate that already exists). Later versions publish from `release.yml`'s `publish-crate` job:
 
-- crates.io trusts this repository's `release.yml` (crate settings, Trusted Publishing: owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, no environment).
+- crates.io trusts this repository's `release.yml` (crate settings, Trusted Publishing: owner `costajohnt`, repository `groovyfmt`, workflow `release.yml`, environment `release`).
 - `rust-lang/crates-io-auth-action` trades the job's OIDC token for a publish token, and revokes it when the job ends. No token secret is stored.
 - The job runs `cargo publish --locked` from the tag, after `release` succeeds, when `PUBLISH_CRATE` is `true`.
 

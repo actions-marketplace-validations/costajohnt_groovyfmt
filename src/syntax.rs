@@ -3,7 +3,10 @@
 //! files fail to parse. A few constructs that parse are also reported because Groovy 2.4, 3
 //! and 4 all reject them (`rejected`).
 
+use crate::Locator;
 use crate::text;
+use std::ops::Range;
+use std::path::Path;
 use tree_sitter::{Node, Tree};
 
 /// Places reported per file; the rest are only counted.
@@ -19,14 +22,26 @@ pub struct SyntaxError {
     pub message: String,
 }
 
-/// `errors` for source text, and the places that parse but that Groovy 2.4, 3 and 4 all
+/// `errors` for `src`, the text of the file at `path`, and the places that parse but that Groovy 2.4, 3 and 4 all
 /// reject (`rejected`).
-pub fn check(src: &str) -> (Vec<SyntaxError>, usize) {
-    let tree = crate::parse(src);
+pub fn check(path: &Path, src: &str) -> (Vec<SyntaxError>, usize) {
+    let (tree, _) = crate::nextflow::parse(path, src);
     let (mut found, mut total) = errors(src, &tree);
-    let extra = rejected(src, &tree);
+    let mut extra = rejected(src, &tree);
     total += extra.len();
-    found.extend(extra);
+    extra.sort_by_key(|(range, _)| range.start);
+    extra.truncate(MAX_REPORTED);
+    found.extend(extra.into_iter().map(|(range, message)| {
+        let (line, col) = position(src, byte_point(src, range.start));
+        let (end_line, end_col) = position(src, byte_point(src, range.end));
+        SyntaxError {
+            line,
+            col,
+            end_line,
+            end_col,
+            message,
+        }
+    }));
     found.sort_by_key(|e| (e.line, e.col));
     found.truncate(MAX_REPORTED);
     (found, total)
@@ -38,60 +53,36 @@ pub fn check(src: &str) -> (Vec<SyntaxError>, usize) {
 /// `$[`; a backslash in a quoted string that starts no escape, `'a\d+'`; a label on a
 /// `return`'s line, which is a command call as its value, `return readJSON text: x`; a line
 /// ending in `A.<T>` (`split_type_arguments`). All but the
-/// first two are found from the text, so a file without them costs no walk of the tree.
+/// first two are found from the text, so a file without them costs no walk of the tree. Each
+/// is a byte range and a message, in no particular order.
 // ponytail: a primitive type name as a variable's name (`{ char -> }`) is rejected by Groovy
 // too, but where the grammar misreads a valid declaration the name lands on `int` or `boolean`,
 // so checking it reported valid files.
-fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
+fn rejected(src: &str, tree: &Tree) -> Vec<(Range<usize>, String)> {
     let root = tree.root_node();
     let mut out = Vec::new();
     let mut c = root.walk();
     let mut packages = 0;
     for n in root.children(&mut c) {
         if n.kind() == "shebang" && n.start_position().row > 0 {
-            out.push(at(
-                src,
-                n,
-                "a shebang (`#!`) must be on the file's first line",
-            ));
+            out.push(at(n, "a shebang (`#!`) must be on the file's first line"));
         }
         if n.kind() == "package_declaration" {
             packages += 1;
             if packages > 1 {
-                out.push(at(src, n, "a file has at most one `package` statement"));
+                out.push(at(n, "a file has at most one `package` statement"));
             }
         }
     }
-    // Not after an unclosed `${` in the string's text: where the grammar takes a `${` for text
-    // (`"""{"a": "${f('$.x')}"}"""`, after a `"` in a triple-quoted string) its code is text too.
-    let in_gstring = |i: usize| {
-        root.descendant_for_byte_range(i, i + 1)
-            .filter(|n| n.kind() == "string_fragment")
-            .and_then(|n| n.parent())
-            .is_some_and(|s| {
-                let before = &src[s.start_byte()..i];
-                s.kind() == "string_literal"
-                    && before.starts_with('"')
-                    && before.rfind("${").is_none_or(|o| before[o..].contains('}'))
-            })
-    };
-    let mut push = |i: usize, len: usize, message: String| {
-        let (line, col) = position(src, byte_point(src, i));
-        out.push(SyntaxError {
-            line,
-            col,
-            end_line: line,
-            end_col: col + len,
-            message,
-        });
-    };
     // A `$` in a double-quoted string that starts no name or `${`: `"$(x)"`, `"$[x]"`, `"a$"`.
+    let mut nodes = Locator::new(root);
+    let mut strings = GStrings::default();
     for (i, _) in src.match_indices('$') {
         let escaped = src[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
         let next = src[i + 1..].chars().next();
         if escaped
             || next.is_some_and(|c| c == '{' || c == '_' || c.is_alphabetic())
-            || !in_gstring(i)
+            || !strings.text_at(src, i, nodes.at(i))
         {
             continue;
         }
@@ -101,11 +92,13 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
             "`$` in a double-quoted string must start a name or `${...}`: write `\\$` for a dollar sign"
                 .into()
         };
-        push(i, 1 + usize::from(next == Some('(')), message);
+        out.push((i..i + 1 + usize::from(next == Some('(')), message));
     }
     // A backslash in a quoted string that starts no escape: `'a\d+'` (a slashy string,
     // `/a\d+/`, takes it).
     let mut after_escape = 0;
+    let mut nodes = Locator::new(root);
+    let mut strings = GStrings::default();
     for (i, _) in src.match_indices('\\') {
         if i < after_escape {
             continue;
@@ -125,25 +118,25 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
         if valid {
             continue;
         }
-        let quoted = root
-            .descendant_for_byte_range(i, i + 1)
-            .is_some_and(|n| n.kind() == "string_literal" && text(n, src).starts_with('\''))
-            || in_gstring(i);
+        let quoted = nodes.at(i).next().is_some_and(|n| {
+            n.kind() == "string_literal" && src[n.start_byte()..].starts_with('\'')
+        }) || strings.text_at(src, i, nodes.at(i));
         if quoted {
-            push(
-                i,
-                2,
+            out.push((
+                i..after_escape,
                 format!(
                     "`\\{c}` is not an escape in a quoted string: write `\\\\{c}`, or use a slashy string"
                 ),
-            );
+            ));
         }
     }
+    let mut nodes = Locator::new(root);
     for (i, _) in src.match_indices("return") {
-        let Some(r) = root
-            .descendant_for_byte_range(i, i + 6)
+        let mut up = nodes.at(i);
+        let Some(r) = up
+            .next()
             .filter(|n| n.kind() == "return")
-            .and_then(|n| n.parent())
+            .and_then(|_| up.next())
             .filter(|r| r.kind() == "return_statement")
         else {
             continue;
@@ -151,7 +144,8 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
         // Only a label: a name argument (`return foo x`) is rejected too, but where the grammar
         // misreads a valid value (`return pipeline { }`, `return y.new X()`) a statement
         // follows the same way.
-        if let Some(next) = r.next_sibling().filter(|n| {
+        let next = up.next().and_then(|p| p.first_child_for_byte(r.end_byte()));
+        if let Some(next) = next.filter(|n| {
             n.kind() == "labeled_statement"
                 && n.start_position().row == r.end_position().row
                 && !src[r.start_byte()..n.start_byte()]
@@ -159,7 +153,6 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
                     .ends_with(';')
         }) {
             out.push(at(
-                src,
                 next,
                 "a `return` value can't be a command call: put its arguments in parentheses",
             ));
@@ -167,17 +160,18 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
     }
     // A dotted name as a map key or named argument, `[a: 1, b.c: 2]` (#230): Groovy takes a
     // name, a literal or a parenthesized expression there. Found from the `:`s.
+    let mut nodes = Locator::new(root);
     for (i, _) in src.match_indices(':') {
-        if let Some(key) = root
-            .descendant_for_byte_range(i, i + 1)
+        let mut up = nodes.at(i);
+        if let Some(key) = up
+            .next()
             .filter(|n| n.kind() == ":")
-            .and_then(|n| n.parent())
+            .and_then(|_| up.next())
             .filter(|e| matches!(e.kind(), "map_entry" | "named_argument"))
             .and_then(|e| e.child_by_field_name("key"))
             .filter(|k| k.kind() == "field_access" && k.end_byte() <= i)
         {
             out.push(at(
-                src,
                 key,
                 "a dotted map key must be quoted or in parentheses: `'a.b': x` or `(a.b): x`",
             ));
@@ -185,7 +179,6 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
     }
     for t in split_type_arguments(src, root) {
         out.push(at(
-            src,
             t,
             "a `.<Type>` must have its name on the same line, `A.<T>name`: the line ends after the type arguments",
         ));
@@ -201,29 +194,30 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
     if root.has_error() {
         return out;
     }
-    let in_block = |p: Node| match p.kind() {
+    let in_block = |p: Node, owner: Option<Node>| match p.kind() {
         "closure" => true,
-        "block" => p
-            .parent()
+        "block" => owner
             .is_some_and(|o| !matches!(o.kind(), "method_declaration" | "constructor_declaration")),
         _ => false,
     };
     // Found from the `{`s that open a method's body, which costs less than a walk of the tree.
+    let mut nodes = Locator::new(root);
     for (i, _) in src.match_indices('{') {
         if !declaration_before(src, i) {
             continue;
         }
-        let Some(n) = root
-            .descendant_for_byte_range(i, i + 1)
+        let mut up = nodes.at(i);
+        let Some(n) = up
+            .next()
             .filter(|b| b.kind() == "{")
-            .and_then(|b| b.parent())
+            .and_then(|_| up.next())
             .filter(|b| b.kind() == "block")
-            .and_then(|b| b.parent())
+            .and_then(|_| up.next())
             .filter(|m| m.kind() == "method_declaration")
         else {
             continue;
         };
-        if n.parent().is_some_and(in_block)
+        if up.next().is_some_and(|p| in_block(p, up.next()))
             && n.child_by_field_name("return_type").is_none_or(|t| {
                 let name = text(t, src);
                 t.kind() == "type_identifier"
@@ -243,7 +237,6 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
             })
         {
             out.push(at(
-                src,
                 n,
                 "a method can't be declared in a closure or block: declare it at the top level or in a class, or assign a closure",
             ));
@@ -257,14 +250,21 @@ fn rejected(src: &str, tree: &Tree) -> Vec<SyntaxError> {
 /// `A.<T>name` on one line), while the grammar takes the next line's first name as the
 /// field, joining the lines. The formatter skips such a file. Found from the `>`s.
 pub(crate) fn split_type_arguments<'a>(src: &str, root: Node<'a>) -> Vec<Node<'a>> {
+    let mut nodes = Locator::new(root);
+    // The name after such a `>` is on a later line. After most of a file's `>`s, the ones of
+    // `->` and comparisons, there is code on the same line, and those cost no lookup.
+    let ends_line = |i: usize| {
+        let next = src[i + 1..].trim_start_matches([' ', '\t']).bytes().next();
+        !src[..i].ends_with('-')
+            && next.is_none_or(|b| !b.is_ascii_graphic() || b"/\\".contains(&b))
+    };
     src.match_indices('>')
+        .filter(|(i, _)| ends_line(*i))
         .filter_map(|(i, _)| {
-            let t = root
-                .descendant_for_byte_range(i, i + 1)
-                .filter(|n| n.kind() == ">")?
-                .parent()
-                .filter(|t| t.kind() == "type_arguments")?;
-            t.parent()
+            let mut up = nodes.at(i);
+            up.next().filter(|n| n.kind() == ">")?;
+            let t = up.next().filter(|t| t.kind() == "type_arguments")?;
+            up.next()
                 .filter(|f| f.kind() == "field_access")?
                 .child_by_field_name("field")
                 .filter(|f| f.start_position().row > t.end_position().row)
@@ -307,15 +307,40 @@ fn declaration_before(src: &str, i: usize) -> bool {
             .is_some_and(|c| word(c) || matches!(c, b'>' | b']'))
 }
 
-fn at(src: &str, n: Node, message: &str) -> SyntaxError {
-    let (line, col) = position(src, n.start_position());
-    let (end_line, end_col) = position(src, n.end_position());
-    SyntaxError {
-        line,
-        col,
-        end_line,
-        end_col,
-        message: message.into(),
+fn at(n: Node, message: &str) -> (Range<usize>, String) {
+    (n.byte_range(), message.into())
+}
+
+/// Whether a position is in the text of a double-quoted string, asked at rising positions.
+/// Not after an unclosed `${` in it: where the grammar takes a `${` for text
+/// (`"""{"a": "${f('$.x')}"}"""`, after a `"` in a triple-quoted string) its code is text too.
+#[derive(Default)]
+struct GStrings {
+    scanned: usize, // up to where `open` is known
+    // for each `{` without its `}`, where the `${` is that it starts or stands in, 0 for none
+    open: Vec<usize>,
+}
+
+impl GStrings {
+    /// `up`: the nodes at `i`, the smallest first.
+    fn text_at<'a>(&mut self, src: &str, i: usize, mut up: impl Iterator<Item = Node<'a>>) -> bool {
+        for (at, c) in src[self.scanned..i].match_indices(['{', '}']) {
+            let at = self.scanned + at;
+            if c == "}" {
+                self.open.pop();
+            } else if src[..at].ends_with('$') {
+                self.open.push(at - 1);
+            } else {
+                self.open.push(self.open.last().copied().unwrap_or(0));
+            }
+        }
+        self.scanned = i;
+        up.next().is_some_and(|n| n.kind() == "string_fragment")
+            && up.next().is_some_and(|s| {
+                s.kind() == "string_literal"
+                    && src[s.start_byte()..].starts_with('"')
+                    && self.open.last().is_none_or(|&o| o <= s.start_byte())
+            })
     }
 }
 
@@ -337,27 +362,46 @@ fn position(src: &str, p: tree_sitter::Point) -> (usize, usize) {
     (p.row + 1, col + 1)
 }
 
+/// The message for a file that took more work to parse than its size allows.
+pub const GAVE_UP: &str = "too much work for a file of its size, as thousands of chained casts, lambdas, nested calls or syntax errors can be";
+
 /// The places in `tree` that did not parse, in document order: the first `MAX_REPORTED`,
 /// and how many there are in all. Nothing inside an ERROR node is reported again.
 pub fn errors(src: &str, tree: &Tree) -> (Vec<SyntaxError>, usize) {
+    if crate::gave_up(src, tree) {
+        let start = SyntaxError {
+            line: 1,
+            col: 1,
+            end_line: 1,
+            end_col: 1,
+            message: GAVE_UP.into(),
+        };
+        return (vec![start], 1);
+    }
     let (mut found, mut total) = (Vec::new(), 0);
-    crate::preorder(tree.root_node(), |n| {
+    let mut above = Vec::new();
+    crate::preorder_depth(tree.root_node(), |n, depth| {
+        above.truncate(depth);
         if n.is_error() || n.is_missing() {
             total += 1;
             if found.len() < MAX_REPORTED {
-                found.push(describe(src, n));
+                found.push(describe(src, n, &above));
             }
             return false;
         }
+        above.push(n);
         n.has_error()
     });
     (found, total)
 }
 
-fn describe(src: &str, n: Node) -> SyntaxError {
-    let context = enclosing(n);
+/// `above`: the nodes `n` is in, the outermost first. `Node::parent` and `Node::prev_sibling`
+/// would look for an empty node, which a MISSING one is, by recursion through every level of
+/// the tree, and overflow the stack on a deep one.
+fn describe(src: &str, n: Node, above: &[Node]) -> SyntaxError {
+    let context = enclosing(above);
     let (at, message) = if n.is_missing() {
-        (n, missing(src, n, &context))
+        (n, missing(src, n, above.last(), &context))
     } else {
         unexpected(src, n, &context)
     };
@@ -380,7 +424,7 @@ fn describe(src: &str, n: Node) -> SyntaxError {
 }
 
 /// `expected `)`` for a MISSING node, naming the bracket it would close when there is one.
-fn missing(src: &str, n: Node, context: &str) -> String {
+fn missing(src: &str, n: Node, parent: Option<&Node>, context: &str) -> String {
     let kind = n.kind();
     let what = if n.is_named() {
         words(kind).to_string()
@@ -394,16 +438,17 @@ fn missing(src: &str, n: Node, context: &str) -> String {
         _ => None,
     };
     // the nearest earlier sibling opening what this would have closed
-    let mut s = n.prev_sibling();
-    while let (Some(o), Some(open)) = (s, opener) {
-        if o.kind() == open || (open == "{" && o.kind() == "${") {
+    if let (Some(p), Some(open)) = (parent, opener) {
+        let mut c = p.walk();
+        let before = p.children(&mut c).take_while(|s| *s != n);
+        let opens = |s: &Node| s.kind() == open || (open == "{" && s.kind() == "${");
+        if let Some(o) = before.filter(opens).last() {
             let line = o.start_position().row + 1;
             return format!(
                 "expected {what} to close the `{}` on line {line}",
                 text(o, src)
             );
         }
-        s = o.prev_sibling();
     }
     format!("expected {what} {context}")
 }
@@ -470,12 +515,9 @@ fn snippet(t: &str) -> String {
     format!("`{s}`")
 }
 
-/// Where a node sits, in words: its nearest ancestor that is not itself an error.
-fn enclosing(n: Node) -> String {
-    let mut p = n.parent();
-    while let Some(a) = p.filter(|a| a.is_error()) {
-        p = a.parent();
-    }
+/// Where a node sits, in words: the nearest of the nodes `above` it that is not itself an error.
+fn enclosing(above: &[Node]) -> String {
+    let p = above.iter().rfind(|a| !a.is_error());
     match p.map_or("source_file", |a| a.kind()) {
         "source_file" => "at the top level".into(),
         k => {
@@ -540,12 +582,93 @@ mod tests {
             .collect()
     }
 
+    /// tree-sitter looks for the parent and the siblings of an empty node by recursion through
+    /// every level: 7,000 `!` overflowed the stack and ended the run, and less than that took
+    /// time that grew with the square.
+    #[test]
+    fn a_missing_node_far_down_is_described() {
+        let deep = |unit: &str| {
+            let src = format!("x = {}", unit.repeat(30_000));
+            let thread = std::thread::Builder::new().stack_size(2 << 20);
+            thread.spawn(move || msgs(&src)).unwrap().join().unwrap()
+        };
+        for (unit, want) in [
+            ("!", "1:30005: expected name in an expression"),
+            ("- ", "1:60004: expected name in an expression"),
+            (
+                "a ? b : ",
+                "1:240004: expected name in a ternary expression",
+            ),
+            ("a[", "1:60004: `[` is never closed at the top level"),
+        ] {
+            assert_eq!(deep(unit), [want], "{unit}");
+        }
+        for unit in ["!", "\nif (a) ", "a ? b : "] {
+            let run = |n: usize| {
+                std::hint::black_box(msgs(&format!("x = {}", unit.repeat(n))));
+            };
+            crate::scaling::assert_scales_up_to(unit, run, 1_000, 30_000, 4, 8);
+        }
+    }
+
+    #[test]
+    fn type_arguments_at_a_lines_end() {
+        let found = |src: &str| split_type_arguments(src, crate::parse(src).root_node()).len();
+        for end in ["\n", " \t\n", "\r\n", " // why\n", " /* why */\n"] {
+            assert_eq!(found(&format!("def x = A.<T>{end}foo\n")), 1, "{end:?}");
+        }
+        assert_eq!(found("def x = A.<List<T>>\nfoo\n"), 1);
+        assert_eq!(found("def x = A.<T>foo\n"), 0);
+        assert_eq!(found("def x = { a -> \n a >\n b }\n"), 0);
+    }
+
     fn checked(src: &str) -> Vec<String> {
-        check(src)
+        check(Path::new(""), src)
             .0
             .iter()
             .map(|e| format!("{}:{}: {}", e.line, e.col, e.message))
             .collect()
+    }
+
+    /// Each lookup from a character to its node, and from there to the nodes around it, once
+    /// started from the root of the tree (#312).
+    #[test]
+    fn deep_nesting_is_checked_in_linear_time() {
+        for (open, close) in [
+            ("a ? b : ", ""),
+            ("[a: ", "]"),
+            ("{ return ", " }"),
+            ("List<", ">"),
+        ] {
+            let run = |n: usize| {
+                let src = format!("def x = {}1{}\n", open.repeat(n), close.repeat(n));
+                std::hint::black_box(check(Path::new(""), &src));
+            };
+            crate::scaling::assert_scales_up_to(open, run, 1_000, 64_000, 4, 8);
+        }
+        // and each of these its place in the file, or in one long string
+        for (start, line) in [("", "x = \"$(\"\n"), ("x = \"\"\"", "$( \\d\n")] {
+            let run = |n: usize| {
+                let end = if start.is_empty() { "" } else { "\"\"\"\n" };
+                std::hint::black_box(check(
+                    Path::new(""),
+                    &format!("{start}{}{end}", line.repeat(n)),
+                ));
+            };
+            crate::scaling::assert_scales_up_to(line, run, 1_000, 256_000, 4, 8);
+        }
+        // or behind braces that nothing closes
+        let run = |n: usize| {
+            let src = format!("x = \"\"\"{}\"\"\"\n", "{ $( ".repeat(n));
+            std::hint::black_box(check(Path::new(""), &src));
+        };
+        crate::scaling::assert_scales_up_to("open braces", run, 1_000, 256_000, 4, 8);
+        // or in strings nested in each other
+        let run = |n: usize| {
+            let src = format!("x = {}1{}\n", "\"${".repeat(n), "} $( \"".repeat(n));
+            std::hint::black_box(check(Path::new(""), &src));
+        };
+        crate::scaling::assert_scales_up_to("nested strings", run, 1_000, 64_000, 4, 8);
     }
 
     #[test]
@@ -590,6 +713,15 @@ mod tests {
         assert_eq!(
             checked("a = \"\"\"{\"s\": \"${f('$.x', '\\d')}\"}\"\"\"\n"),
             Vec::<String>::new()
+        );
+        // the braces of a regular expression don't end it
+        assert_eq!(
+            checked("a = \"\"\"{\"s\": \"${f('^[0-9]{11}$', '\\d{2}\\d')}\"}\"\"\"\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            checked("a = \"\"\"{\"s\": \"${f('{1}')} $(x)\"}\"\"\"\n"),
+            [format!("1:27: {dollar}")]
         );
         assert_eq!(
             checked("a = 'a\\d+'\nb = '''\\e'''\nc = \"x\\.y\"\nd = \"${'\\w'}\"\n"),

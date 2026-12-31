@@ -2,10 +2,12 @@
 //! conditions, duplicate keys and cases, GStrings and semicolons, and the helpers on
 //! imports and GStrings other modules and `--fix` share.
 
-use super::{Edit, Rule, Violation, at, own_lines, unused};
+use super::ast::{Lazy, only_named};
+use super::options::{Opt, Options, Preset, RuleOptions};
+use super::{COMMENT, Edit, Kind, Rule, Violation, at, own_lines, quoted, unused};
 use crate::text;
-use std::collections::HashSet;
-use tree_sitter::{Node, Tree};
+use std::collections::{HashMap, HashSet};
+use tree_sitter::Node;
 
 pub(super) const RULES: &[Rule] = &[
     Rule {
@@ -38,7 +40,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule {
         name: "EmptyCatchBlock",
         default: true,
-        description: "empty catch, unless the parameter is named ignore / ignored",
+        description: "empty catch, unless the parameter is named `_`, `expected` or `ignore...`, as in `ignored2`",
         why: "Swallowing an exception hides failures. Handle or log it, or name the parameter `ignored` to say the silence is deliberate.",
         bad: "try {\n    sh 'make'\n} catch (Exception e) {\n}",
         good: "try {\n    sh 'make'\n} catch (Exception ignored) {\n    // the build step is optional\n}",
@@ -157,13 +159,57 @@ pub(super) const RULES: &[Rule] = &[
     },
 ];
 
+pub(super) const OPTIONS: &[RuleOptions] = &[RuleOptions {
+    rule: "EmptyCatchBlock",
+    options: &[Opt {
+        name: "ignoreRegex",
+        default: Preset::Regex("_|expected|ignored?\\w*"),
+        about: "leave out a catch whose parameter's whole name matches",
+    }],
+}];
+
+/// The kinds `node` has something to do for, the ones `kept_semicolons` reads included, and
+/// `class_declaration`, for the Spock rules.
+pub(super) fn looks_at(kind: &str) -> bool {
+    matches!(
+        kind,
+        ";" | "binary_expression"
+            | "catch_clause"
+            | "class_body"
+            | "class_declaration"
+            | "do_while_statement"
+            | "finally_clause"
+            | "for_in_statement"
+            | "for_statement"
+            | "if_statement"
+            | "map_literal"
+            | "source_file"
+            | "string_literal"
+            | "switch_block"
+            | "try_statement"
+            | "while_statement"
+    ) || kind.contains("enum")
+}
+
 /// This module's rules on node `n`, whose kind is `kind`, in `lint_with`'s preorder walk:
 /// `rest` is the nodes after it.
-pub(super) fn node(src: &str, kind: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
+/// `kept` is the `;`s found so far that must stay (`kept_semicolons`).
+#[allow(clippy::too_many_arguments)] // the walk's state
+pub(super) fn node(
+    src: &str,
+    tree: &Lazy,
+    kind: &str,
+    n: Node,
+    rest: &[Node],
+    kept: &mut HashSet<usize>,
+    options: &Options,
+    v: &mut Vec<Violation>,
+) {
+    kept_semicolons(src, kind, n, kept);
     match kind {
         "string_literal" => unnecessary_gstring(src, n, v),
-        ";" => unnecessary_semicolon(src, n, rest, v),
-        "catch_clause" => empty_catch(src, n, v),
+        ";" if !kept.contains(&n.start_byte()) => unnecessary_semicolon(src, n, rest, kept, v),
+        "catch_clause" => empty_catch(src, n, options, v),
         "if_statement" => if_statement(n, v),
         "while_statement" if !condition_works(n) => {
             empty_body(
@@ -201,7 +247,7 @@ pub(super) fn node(src: &str, kind: &str, n: Node, rest: &[Node], v: &mut Vec<Vi
         ),
         "map_literal" => duplicate_map_key(src, n, v),
         "switch_block" => duplicate_case(src, n, v),
-        "binary_expression" => comparison_with_self(src, n, v),
+        "binary_expression" => comparison_with_self(src, tree, n, v),
         _ => {}
     }
 }
@@ -237,6 +283,14 @@ pub(crate) fn import_name<'a>(d: Node, src: &'a str) -> (String, &'a str) {
     (name.map_or_else(String::new, |n| dotted(n, src)), symbol)
 }
 
+/// Whether the word at `at` ends a full name that starts with `package`, as `C` does in `a.b.C`.
+pub(crate) fn ends_full_name(src: &str, at: usize, package: &str) -> bool {
+    let before = src[..at].strip_suffix('.');
+    before
+        .and_then(|b| b.strip_suffix(package))
+        .is_some_and(|b| !b.ends_with(|c| java_part(c) || matches!(c, '.' | '$' | '@')))
+}
+
 /// The property names a static import of an accessor (`getFoo`, by its alias if it has
 /// one) is also used under: `foo` and `Foo` (#181).
 pub(crate) fn import_property_names(d: Node, src: &str) -> Vec<String> {
@@ -253,14 +307,194 @@ pub(crate) fn import_has(d: Node, t: &str) -> bool {
     d.children(&mut c).any(|k| !k.is_named() && k.kind() == t)
 }
 
-/// UnusedImport + DuplicateImport.
-pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
-    let (mut decls, mut used) = (Vec::new(), HashSet::new());
-    crate::preorder(tree.root_node(), |n| match n.kind() {
+/// Which of some names a file uses. Every word of the file is asked about, so most are turned
+/// away by their first byte and length before the map hashes them.
+struct Used {
+    names: HashMap<String, bool>,
+    /// The package of each class that one import brings in under its own name
+    packages: HashMap<String, String>,
+    /// By first byte, a bit for each length a name has
+    lengths: [u64; 256],
+}
+
+impl Used {
+    fn of(names: impl Iterator<Item = String>) -> Used {
+        let mut used = Used {
+            names: HashMap::new(),
+            packages: HashMap::new(),
+            lengths: [0; 256],
+        };
+        for name in names {
+            if let Some(&b) = name.as_bytes().first() {
+                used.lengths[usize::from(b)] |= 1 << (name.len() % 64);
+                used.names.insert(name, false);
+            }
+        }
+        used
+    }
+
+    /// Whether `word` can be one of the names.
+    fn may_be(&self, word: &str) -> bool {
+        let first = word.as_bytes().first();
+        first.is_some_and(|b| self.lengths[usize::from(*b)] & (1 << (word.len() % 64)) != 0)
+    }
+
+    fn see(&mut self, word: &str) {
+        if self.may_be(word)
+            && let Some(seen) = self.names.get_mut(word)
+        {
+            *seen = true;
+        }
+    }
+
+    /// The word at `n`, unless it ends the full name of the class imported under it: `a.b.C`
+    /// means that class with or without `import a.b.C`.
+    fn see_leaf(&mut self, src: &str, n: Node) {
+        let word = text(n, src);
+        if !self.may_be(word) {
+            return;
+        }
+        if let Some(seen) = self.names.get_mut(word).filter(|seen| !**seen) {
+            let package = self.packages.get(word);
+            *seen = !package.is_some_and(|p| ends_full_name(src, n.start_byte(), p));
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.names.get(name) == Some(&true)
+    }
+}
+
+impl<'a> Extend<&'a str> for Used {
+    fn extend<I: IntoIterator<Item = &'a str>>(&mut self, words: I) {
+        words.into_iter().for_each(|w| self.see(w));
+    }
+}
+
+/// Where a `$` of `t`, a piece of a double-quoted string, starts nothing: Groovy wants a name or
+/// `{` after it.
+fn lone_dollar(t: &str) -> Option<usize> {
+    let b = t.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            // a letter of any alphabet starts a name, and Groovy 2.4 reads `\u0061` as one
+            b'$' if !matches!(
+                b.get(i + 1),
+                Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{' | 128..)
+            ) && !t[i + 1..].starts_with("\\u") =>
+            {
+                return Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// UnescapedDollar, once for each string. `nodes` and `about` as for `imports`.
+pub(super) fn unescaped_dollars(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Violation>) {
+    let one = |after: &str| match after.as_bytes().first() {
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'{' | 128..) => false,
+        Some(b'\\') => !after.starts_with("\\u"),
+        _ => true,
+    };
+    if !src.split('$').skip(1).any(one) {
+        return;
+    }
+    let strings = nodes
+        .iter()
+        .zip(about)
+        .filter(|(_, k)| k.0 == "string_literal");
+    for (&n, _) in strings {
+        let t = text(n, src);
+        if !t.starts_with('"') || !t.contains('$') {
+            continue;
+        }
+        let quotes = if t.len() >= 6 && t.starts_with("\"\"\"") {
+            3
+        } else {
+            1
+        };
+        let mut from = n.start_byte() + quotes;
+        let mut c = n.walk();
+        // the pieces between the interpolations
+        let mut pieces = Vec::new();
+        for part in n.named_children(&mut c) {
+            if part.kind().ends_with("_interpolation") {
+                pieces.push(from..part.start_byte());
+                from = part.end_byte();
+            }
+        }
+        pieces.push(from..(n.end_byte() - quotes).max(from));
+        // the grammar leaves some interpolations as text (`"""` holding `"${'$'}"`), and what
+        // comes after can be code
+        if pieces.iter().any(|p| src[p.clone()].contains("${")) {
+            continue;
+        }
+        let mut found = pieces.into_iter();
+        let found = found.find_map(|p| Some(p.start + lone_dollar(&src[p])?));
+        let Some(start) = found else { continue };
+        let before = &src[n.start_byte()..start];
+        let line = n.start_position().row + 1 + before.matches('\n').count();
+        let col = match before.rfind('\n') {
+            Some(i) => before.len() - i,
+            None => n.start_position().column + before.len() + 1,
+        };
+        v.push(Violation {
+            line,
+            col,
+            end_line: line,
+            end_col: col + 1,
+            span: start..start + 1,
+            ..at(
+                n,
+                "UnescapedDollar",
+                "Groovy wants a name or { after $ in a double-quoted string; write \\$ for the character".into(),
+            )
+        });
+    }
+}
+
+/// UnusedImport + DuplicateImport. `nodes`: the file's in preorder, and `about` each one's kind.
+pub(super) fn imports(src: &str, nodes: &[Node], about: &[Kind], v: &mut Vec<Violation>) {
+    let each = || nodes.iter().copied().zip(about.iter().copied());
+    let decls: Vec<Node> = each()
+        .filter(|(_, (kind, _))| *kind == "import_declaration")
+        .map(|(n, _)| n)
+        .collect();
+    let Some(root) = nodes.first().copied().filter(|_| !decls.is_empty()) else {
+        return;
+    };
+    let mut used = Used::of(decls.iter().flat_map(|d| {
+        let mut names = import_property_names(*d, src);
+        names.push(import_name(*d, src).1.to_string());
+        names
+    }));
+    let several = rebound(src, &decls);
+    for d in &decls {
+        let (name, symbol) = import_name(*d, src);
+        let plain = !import_has(*d, "static") && !import_has(*d, ".*");
+        if let Some((package, class)) = name.rsplit_once('.')
+            && plain
+            && class == symbol
+            && !several.contains(symbol)
+        {
+            used.packages.insert(class.into(), package.into());
+        }
+    }
+    // where the last node ends whose children aren't looked at
+    let mut past = 0;
+    for (n, (kind, bits)) in each() {
+        if n.start_byte() < past {
+            continue;
+        }
         // An import's own name and alias aren't uses, but its annotations are:
         // `@Library('x') import y` uses the `Library` import (#165)
-        "import_declaration" => {
-            decls.push(n);
+        if kind == "import_declaration" {
+            past = n.end_byte();
             let mut c = n.walk();
             for a in n.named_children(&mut c) {
                 if a.kind().contains("annotation") {
@@ -270,41 +504,37 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
                             false
                         } else {
                             if m.child_count() == 0 {
-                                used.insert(text(m, src));
+                                used.see(text(m, src));
                             }
                             true
                         }
                     });
                 }
             }
-            false
-        }
-        // a whole word in a comment ({@link Foo}) counts as a use, as in CodeNarc
-        k if k.contains("comment") => {
+        } else if bits & COMMENT != 0 {
+            // a whole word in a comment ({@link Foo}) counts as a use, as in CodeNarc
+            past = n.end_byte();
             used.extend(words(text(n, src)));
-            false
-        }
-        // `"$Name.CONST"` is one leaf whose text keeps the `$` and the dots
-        "gstring_dollar_interpolation" => {
+        } else if kind == "gstring_dollar_interpolation" {
+            // `"$Name.CONST"` is one leaf whose text keeps the `$` and the dots
+            past = n.end_byte();
             used.extend(text(n, src).trim_start_matches('$').split('.'));
-            false
-        }
-        _ => {
+        } else {
             // The grammar leaves some interpolations as plain text: `"""` holding
             // `"${Name.x}"`, and `$Café.v` or `$Ä`, as its `$name` is ASCII only (#192). Count
             // the names after each unescaped `$` of the whole string.
-            if n.kind() == "string_literal" && !text(n, src).starts_with('\'') {
+            if kind == "string_literal" && !text(n, src).starts_with('\'') {
                 dollar_names(text(n, src), &mut used);
             }
             if n.child_count() == 0 {
-                used.insert(text(n, src));
+                used.see_leaf(src, n);
             }
-            true
         }
-    });
+    }
     // Hubitat appends an `#include`d library to the file, and the library uses the file's
     // imports, so in such a file none can be removed (#192)
-    let include = hubitat_include(src, tree.root_node());
+    let include = hubitat_include(src, root);
+    let rebound = several;
     let mut seen = HashSet::new();
     for d in decls.iter().copied() {
         let (name, symbol) = import_name(d, src);
@@ -314,12 +544,8 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
         // annotations as written
         let kw = d.children(&mut d.walk()).find(|k| k.kind() == "import");
         let annotations = kw.map_or("", |k| &src[d.start_byte()..k.start_byte()]);
-        let full = format!(
-            "{}import {}{name}{}{}",
-            annotations
-                .split_whitespace()
-                .map(|w| format!("{w} "))
-                .collect::<String>(),
+        let plain = format!(
+            "import {}{name}{}{}",
             if import_has(d, "static") {
                 "static "
             } else {
@@ -328,18 +554,31 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
             if star { ".*" } else { "" },
             alias.map_or_else(String::new, |a| format!(" as {a}")),
         );
+        let full = annotations
+            .split_whitespace()
+            .map(|w| format!("{w} "))
+            .collect::<String>()
+            + &plain;
         // `@Library('lib') import x` and `@Grab(...) import y` are there for the annotation:
         // never unused, and never removed
         let annotated = text(d, src).starts_with('@');
         let fix = own_lines(src, d).filter(|_| !annotated && !include);
-        if !seen.insert(full.clone()) {
+        // an import with an annotation makes a later one without it a duplicate, but not the
+        // other way round, nor one with another annotation
+        let again = !seen.insert(full.clone());
+        seen.insert(plain);
+        if again {
             // The last import of a simple name wins, so with another import of the name
             // between the copies, `import p.A` / `import q.A` / `import p.A`, removing the
             // later copy switches the class (#192): leave them all
-            let rebinds = !star && rebound(src, &decls, d);
+            let rebinds = !star && rebound.contains(symbol);
             v.push(Violation {
                 fix: fix.filter(|_| !rebinds),
-                ..at(d, "DuplicateImport", format!("Duplicate import: {full}"))
+                ..at(
+                    d,
+                    "DuplicateImport",
+                    format!("Duplicate import: {full}", full = quoted(&full)),
+                )
             });
             continue;
         }
@@ -350,7 +589,7 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
         // StaticImportVisitor looks up getFoo / setFoo for it)
         let property_used = import_property_names(d, src)
             .iter()
-            .any(|p| used.contains(p.as_str()));
+            .any(|p| used.contains(p));
         if !symbol.is_empty() && !used.contains(symbol) && !property_used {
             v.push(Violation {
                 fix,
@@ -359,9 +598,16 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
                     "UnusedImport",
                     match alias {
                         Some(a) => {
-                            format!("The alias [{a}] of the [{name}] import is never referenced")
+                            format!(
+                                "The alias [{a}] of the [{name}] import is never referenced",
+                                a = quoted(a),
+                                name = quoted(&name)
+                            )
                         }
-                        None => format!("The [{name}] import is never referenced"),
+                        None => format!(
+                            "The [{name}] import is never referenced",
+                            name = quoted(&name)
+                        ),
                     },
                 )
             });
@@ -369,16 +615,19 @@ pub(super) fn imports(src: &str, tree: &Tree, v: &mut Vec<Violation>) {
     }
 }
 
-/// Whether an import other than a copy of `d`, and not a `.*` one, brings in the simple
-/// name (or alias) `d` does: then which class the name means hangs on their order.
-pub(crate) fn rebound(src: &str, decls: &[Node], d: Node) -> bool {
-    let (name, symbol) = import_name(d, src);
-    decls.iter().any(|&e| {
-        let (n, s) = import_name(e, src);
-        !import_has(e, ".*")
-            && s == symbol
-            && (n != name || import_has(e, "static") != import_has(d, "static"))
-    })
+/// The simple names (or aliases) that imports other than copies of one another, `.*` ones
+/// aside, bring in: which class such a name means hangs on their order.
+pub(super) fn rebound<'a>(src: &'a str, decls: &[Node<'a>]) -> HashSet<&'a str> {
+    let mut first = HashMap::new();
+    let mut out = HashSet::new();
+    for &d in decls.iter().filter(|d| !import_has(**d, ".*")) {
+        let (name, symbol) = import_name(d, src);
+        let import = (name, import_has(d, "static"));
+        if first.entry(symbol).or_insert_with(|| import.clone()) != &import {
+            out.insert(symbol);
+        }
+    }
+    out
 }
 
 /// Whether the file has a Hubitat `#include ns.Library` line (the grammar reads it as a
@@ -466,30 +715,127 @@ fn unnecessary_gstring(src: &str, n: Node, v: &mut Vec<Violation>) {
     }
 }
 
-/// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one that is a loop's
-/// empty body (`while (it.next());`), or one before a line starting with `{`
-/// (`foo();` then `{ -> x }.call()`) or `++` / `--` (`a[0];` then `++n`): either way
-/// removing it would change the program, here by making the closure an argument of the
-/// statement before, or the `++` a postfix increment of it. Nor one between top-level
-/// statements that Groovy 3+ would join into a method declaration (`joins_declaration`).
-fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violation>) {
-    if n.parent().is_some_and(|p| {
-        p.kind().contains("enum")
-            || p.kind() == "for_statement"
-            || (p.kind() == "while_statement" && p.child_by_field_name("body") == Some(n))
-            || (p.kind() == "source_file"
-                && statement_beside(n, Node::prev_sibling)
-                    .zip(statement_beside(n, Node::next_sibling))
-                    .is_some_and(|(a, b)| joins_declaration(src, a, b)))
-    }) {
+/// Adds to `kept` the start of each `;` right in `n` that UnnecessarySemicolon leaves alone:
+/// a loop's empty body (`while (it.next());`) or a `for` header's, an enum's, the first of a
+/// switch's last label when it has no statement (`default: ;`: Groovy 3+ takes no label right
+/// before the `}`), and one between top-level statements or class members that Groovy 3+ would
+/// join into a method declaration (`joins_declaration`). Found from the parent, in one pass over
+/// its children: from each `;`, `parent()` and the sibling calls start over, which was quadratic
+/// on a run of them (#311).
+fn kept_semicolons(src: &str, kind: &str, n: Node, kept: &mut HashSet<usize>) {
+    let all = kind.contains("enum") || kind == "for_statement";
+    if matches!(
+        kind,
+        "while_statement" | "do_while_statement" | "for_in_statement"
+    ) {
+        kept.extend(
+            n.child_by_field_name("body")
+                .filter(|b| b.kind() == ";")
+                .map(|b| b.start_byte()),
+        );
+    }
+    if kind == "switch_block" {
+        kept.extend(sole_semicolon(n));
+    }
+    if !all && !matches!(kind, "source_file" | "class_body") {
         return;
     }
-    let row = n.start_position().row;
-    // next leaf in document order, ignoring comments
-    let next = rest
+    // the statement before, and the `;`s since
+    let (mut last, mut since) = (None, Vec::new());
+    for c in n.children(&mut n.walk()) {
+        if c.kind() == ";" {
+            if all {
+                kept.insert(c.start_byte());
+            } else {
+                since.push(c.start_byte());
+            }
+        } else if !c.kind().contains("comment") {
+            if !since.is_empty() && last.is_some_and(|l| joins_declaration(src, l, c)) {
+                kept.extend(&since);
+            }
+            since.clear();
+            last = Some(c);
+        }
+    }
+}
+
+/// The first `;` after the last label of the switch block `n`, when no statement follows that
+/// label.
+fn sole_semicolon(n: Node) -> Option<usize> {
+    let last = n
+        .named_children(&mut n.walk())
+        .filter(|c| !c.kind().contains("comment"))
+        .last()?;
+    let mut semicolon = None;
+    for c in last
+        .children(&mut last.walk())
+        .skip_while(|c| c.kind() != ":")
+    {
+        if c.is_named() && !c.kind().contains("comment") {
+            return None;
+        }
+        if c.kind() == ";" && semicolon.is_none() {
+            semicolon = Some(c.start_byte());
+        }
+    }
+    semicolon
+}
+
+/// UnnecessarySemicolon: a `;` that ends a line (or the file). Not one in `kept_semicolons`,
+/// nor one before a line starting with `{` (`foo();` then `{ -> x }.call()`) or `++` / `--`
+/// (`a[0];` then `++n`): either way removing it would change the program, here by making the
+/// closure an argument of the statement before, or the `++` a postfix increment of it. Nor one
+/// after nested type arguments, but for the last of a block: Groovy 2.4 and 2.5 read no line
+/// break after the `>>` of `x as Map<A, List<B>>`, and fail at the next statement.
+///
+/// Of a run of them (`a();;;`) that is the last. While fixing, the ones before it are reported
+/// too, so that one round takes the whole run; without them each round would expose the next.
+/// The first of a run then answers for all of it, and adds the others to `kept`: looking for
+/// the end of the run from each would be quadratic.
+fn unnecessary_semicolon(
+    src: &str,
+    n: Node,
+    rest: &[Node],
+    kept: &mut HashSet<usize>,
+    v: &mut Vec<Violation>,
+) {
+    // the run so far, but for what is before one that stays, and the row of its last
+    let (mut run, mut row) = (vec![n], n.start_position().row);
+    let mut ends = true;
+    // the leaves after it in document order, ignoring comments
+    for x in rest
         .iter()
-        .find(|x| x.child_count() == 0 && !x.kind().contains("comment"));
-    if next.is_none_or(|x| x.start_position().row > row && !matches!(x.kind(), "{" | "++" | "--")) {
+        .filter(|x| x.child_count() == 0 && !x.kind().contains("comment"))
+    {
+        if x.start_position().row > row {
+            ends = match x.kind() {
+                "{" | "++" | "--" => false,
+                "}" => true,
+                _ => {
+                    let mut before = src[..n.start_byte()].trim_end();
+                    while let Some(b) = before.strip_suffix("[]") {
+                        before = b;
+                    }
+                    !before.ends_with(">>")
+                }
+            };
+            break;
+        }
+        if x.kind() != ";" || !super::pattern::is_fixing() {
+            ends = false;
+            break;
+        }
+        if kept.insert(x.start_byte()) {
+            run.push(*x);
+        } else {
+            run.clear();
+        }
+        row = x.start_position().row;
+    }
+    if !ends {
+        return;
+    }
+    for n in run {
         v.push(Violation {
             fix: Some(Edit {
                 range: n.byte_range(),
@@ -504,27 +850,45 @@ fn unnecessary_semicolon(src: &str, n: Node, rest: &[Node], v: &mut Vec<Violatio
     }
 }
 
-/// The statement next to `n` in the direction of `step`, past comments and other `;`s.
-fn statement_beside<'t>(n: Node<'t>, step: fn(&Node<'t>) -> Option<Node<'t>>) -> Option<Node<'t>> {
-    let mut x = step(&n)?;
-    while x.kind().contains("comment") || x.kind() == ";" {
-        x = step(&x)?;
-    }
-    x.is_named().then_some(x)
-}
-
-/// Whether Groovy 3 and 4 read the top-level statements `a` and `b`, on separate lines with
-/// no `;` between them, as one method declaration (#211): `a` a type (a name whose last part
+/// Whether Groovy 3 and 4 read the top-level statements or class members `a` and `b`, on
+/// separate lines with no `;` between them, as one method declaration (#211): `a` a type (a name whose last part
 /// is capitalized: `FOO`, `a.B`, `List<String>`, `String[]`) and `b` a call
 /// (`bar()`, `'bar'(x)`), so `FOO` then `bar()` declares `FOO bar()`, an error without a
 /// body, and `FOO` then `bar(x) { x }` silently declares a method. Groovy 2 reads two
 /// statements. Any call is taken, though only one whose arguments read as parameters
-/// (`bar(x)`, `bar(Foo)`, not `bar(1)`) joins.
+/// (`bar(x)`, `bar(Foo)`, not `bar(1)`) joins. `a` can also be a variable or field with a
+/// modifier or annotation and no type or value (`static FOO`, `def FOO`), whose name is then
+/// the type, and `b` a method or constructor with no modifier: `static FOO` then `S() { }`
+/// declares `static FOO S() { }`, and the class loses its constructor (#308).
 pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
-    if a.kind() != "expression_statement" || b.kind() != "expression_statement" {
+    let ty = match a.kind() {
+        "expression_statement" => a,
+        "local_variable_declaration" | "field_declaration" => {
+            let mut c = a.walk();
+            let mut parts = a
+                .named_children(&mut c)
+                .filter(|n| !n.kind().contains("comment") && n.kind() != "annotation")
+                // a field's `var` is a type to the grammar
+                .filter(|n| text(*n, src) != "var");
+            match (parts.next(), parts.next()) {
+                (Some(d), None)
+                    if d.kind() == "variable_declarator"
+                        && d.child_by_field_name("value").is_none() =>
+                {
+                    d
+                }
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    if !matches!(
+        b.kind(),
+        "expression_statement" | "method_declaration" | "constructor_declaration"
+    ) {
         return false;
     }
-    let mut t = text(a, src).trim_end();
+    let mut t = text(ty, src).trim_end();
     while let Some(r) = t.strip_suffix("[]") {
         t = r.trim_end();
     }
@@ -539,31 +903,44 @@ pub(crate) fn joins_declaration(src: &str, a: Node, b: Node) -> bool {
         && t.rsplit('.')
             .next()
             .is_some_and(|p| p.trim().starts_with(char::is_uppercase));
-    let call = text(b, src);
-    let name = match call.chars().next() {
-        Some(q @ ('\'' | '"')) => call[1..].find(q).map_or(call.len(), |i| i + 2),
-        _ => call.find(|c| !ident(c)).unwrap_or(call.len()),
-    };
-    typed
-        && name > 0
-        && call[name..]
-            .trim_start_matches([' ', '\t'])
-            .starts_with('(')
+    typed && calls_by_name(src, b)
 }
 
-/// EmptyCatchBlock, with CodeNarc's default exemption for `ignore` / `ignored` parameter names.
-fn empty_catch(src: &str, n: Node, v: &mut Vec<Violation>) {
+/// Whether `b` starts with a name, plain or any kind of string, and then a `(`, with only
+/// blanks and comments between: `bar()`, `'bar' (x)`, `bar /* c */ ()`; not `a.b()`,
+/// `int f()`, `static f()` or `(a)()`.
+fn calls_by_name(src: &str, b: Node) -> bool {
+    let mut name = b;
+    while !name.kind().contains("string")
+        && name.kind() != "quoted_identifier"
+        && let Some(c) = name.child(0)
+    {
+        name = c;
+    }
+    if !text(name, src).starts_with(|c| java_part(c) || matches!(c, '$' | '\'' | '"' | '/')) {
+        return false;
+    }
+    let mut rest = src[name.end_byte()..].trim_start_matches([' ', '\t']);
+    while let Some((_, after)) = rest.strip_prefix("/*").and_then(|r| r.split_once("*/")) {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    rest.starts_with('(')
+}
+
+/// EmptyCatchBlock, but not of a parameter whose name says the silence is meant: CodeNarc's `ignore` and
+/// `ignored`, and `_`, `expected` and `ignored2`, the name a catch inside another needs.
+fn empty_catch(src: &str, n: Node, options: &Options, v: &mut Vec<Violation>) {
     let Some(body) = n.child_by_field_name("body") else {
         return;
     };
+    if body.named_child_count() > 0 {
+        return;
+    }
     let param = n
         .child_by_field_name("parameter")
-        .map_or("", |p| text(p, src));
-    let ignored = param
-        .split_whitespace()
-        .last()
-        .is_some_and(|w| w == "ignore" || w == "ignored");
-    if body.named_child_count() == 0 && !ignored {
+        .and_then(|p| text(p, src).split_whitespace().last());
+    let ignored = options.regex("EmptyCatchBlock", "ignoreRegex");
+    if !param.is_some_and(|p| ignored.is_some_and(|re| re.matches(p))) {
         v.push(at(n, "EmptyCatchBlock", "The catch block is empty".into()));
     }
 }
@@ -650,12 +1027,7 @@ fn iterates_literal(n: Node) -> bool {
     let Some(mut v) = n.child_by_field_name("value") else {
         return false;
     };
-    while v.kind() == "parenthesized_expression" {
-        match v.named_child(0) {
-            Some(c) => v = c,
-            None => return false,
-        }
-    }
+    v = super::ast::unparen(v);
     match v.kind() {
         "range_expression" => true,
         "list_literal" | "map_literal" | "string_literal" => !works(Some(v)),
@@ -665,11 +1037,7 @@ fn iterates_literal(n: Node) -> bool {
 
 /// Condition with any wrapping parentheses removed.
 fn condition(n: Node) -> Option<Node> {
-    let mut c = n.child_by_field_name("condition")?;
-    while c.kind() == "parenthesized_expression" {
-        c = c.named_child(0)?;
-    }
-    Some(c)
+    n.child_by_field_name("condition").map(super::ast::unparen)
 }
 
 pub(super) fn is_literal(n: Node) -> bool {
@@ -760,7 +1128,7 @@ fn duplicate_map_key(src: &str, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 key,
                 "DuplicateMapKey",
-                format!("Key `{}` appears more than once in this map", k.1),
+                format!("Key `{}` appears more than once in this map", quoted(&k.1)),
             ));
         }
     }
@@ -787,13 +1155,13 @@ fn duplicate_case(src: &str, n: Node, v: &mut Vec<Violation>) {
             v.push(at(
                 val,
                 "DuplicateCaseStatement",
-                format!("Duplicate case label {}", text(val, src)),
+                format!("Duplicate case label {}", quoted(text(val, src))),
             ));
         }
     }
 }
 
-fn comparison_with_self(src: &str, n: Node, v: &mut Vec<Violation>) {
+fn comparison_with_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
     let op = n.child_by_field_name("operator").map_or("", |o| o.kind());
     if !matches!(
         op,
@@ -807,16 +1175,31 @@ fn comparison_with_self(src: &str, n: Node, v: &mut Vec<Violation>) {
     ) else {
         return;
     };
+    compared(src, tree, n, l, r, v);
+}
+
+/// ComparisonWithSelf for `n`, an `x.equals(...)` or `x.compareTo(...)`.
+pub(super) fn equals_self(src: &str, tree: &Lazy, n: Node, v: &mut Vec<Violation>) {
+    if let Some(f) = n.child_by_field_name("function")
+        && let Some(args) = n.child_by_field_name("arguments")
+        && n.child_by_field_name("closure").is_none()
+        && let (Some(l), Some(r)) = (f.child_by_field_name("object"), only_named(args))
+    {
+        compared(src, tree, n, l, r, v);
+    }
+}
+
+fn compared(src: &str, tree: &Lazy, n: Node, l: Node, r: Node, v: &mut Vec<Violation>) {
     // plain variables only: `f() == f()` can legitimately differ
     if l.kind() == "identifier"
         && r.kind() == "identifier"
         && text(l, src) == text(r, src)
-        && !in_where_query(n, src)
+        && !in_where_query(tree, n, src)
     {
         v.push(at(
             n,
             "ComparisonWithSelf",
-            format!("Comparing `{}` with itself", text(l, src)),
+            format!("Comparing `{}` with itself", quoted(text(l, src))),
         ));
     }
 }
@@ -824,10 +1207,11 @@ fn comparison_with_self(src: &str, n: Node, v: &mut Vec<Violation>) {
 /// Inside a closure given to a GORM where query (`Book.where { title == title }`,
 /// `@Where({ ... })`), where the left side names the domain property and the right a
 /// variable of the same name.
-fn in_where_query(n: Node, src: &str) -> bool {
+fn in_where_query(tree: &Lazy, n: Node, src: &str) -> bool {
+    // no real query is further out, and each `a == a` in deep code would go through all around it
+    const MOST: usize = 200;
     let mut in_closure = false;
-    let mut p = n.parent();
-    while let Some(a) = p {
+    for a in tree.above(n).take(MOST) {
         match a.kind() {
             "closure" => in_closure = true,
             "method_invocation" | "command_chain" | "annotation" if in_closure => {
@@ -839,7 +1223,25 @@ fn in_where_query(n: Node, src: &str) -> bool {
             }
             _ => {}
         }
-        p = a.parent();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quick check turns away only words that aren't one of the names.
+    #[test]
+    fn used_marks_the_names_seen() {
+        let long = "x".repeat(64);
+        let names = ["Foo", "Bar", "Été", &long, ""];
+        let mut used = Used::of(names.iter().map(|n| n.to_string()));
+        // the length and first letter of a name, a length 64 off, a first byte shared
+        used.extend(["Fob", "Fo", "", "xx", "Ève", "bar"]);
+        assert!(names.iter().all(|n| !used.contains(n)));
+        used.extend(["Foo", "Été", long.as_str()]);
+        assert!(["Foo", "Été", &long].iter().all(|n| used.contains(n)));
+        assert!(!used.contains("Bar") && !used.contains("Fob"));
+    }
 }

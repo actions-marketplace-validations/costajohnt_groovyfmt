@@ -4,7 +4,7 @@ Formats and lints Groovy, Gradle build scripts and Jenkinsfiles with [groovyfmt]
 
 - Format Document and Format Selection, and format on save through VS Code's own settings
 - parse errors and lint violations as you type
-- a quick fix for each fixable violation, and "Fix all auto-fixable problems" (`source.fixAll.groovyfmt`)
+- a quick fix for each fixable violation, and "Fix all auto-fixable problems" (`source.fixAll.groovyfmt`), which leaves unused variables to their quick fix
 
 It covers `*.groovy`, `*.gvy`, `*.gy`, `*.gsh`, `*.gradle`, `*.jenkinsfile`, `Jenkinsfile`, `Jenkinsfile.*`, `Jenkinsfile_*`, `Jenkinsfile-*`, `*-Jenkinsfile`, `*_Jenkinsfile` and `*.jenkins`. It has no syntax highlighting, completion or navigation of its own. VS Code's built-in Groovy support or another Groovy, Gradle or Jenkins extension provides those, and this extension works alongside them, whatever language id they give these files.
 

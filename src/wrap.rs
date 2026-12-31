@@ -415,7 +415,7 @@ fn edge_command<'t>(n: Node<'t>, next: impl Fn(Node<'t>) -> Option<Node<'t>>) ->
 const MAX_EDGE: usize = 64;
 
 fn last_child(n: Node) -> Option<Node> {
-    n.child(u32::try_from(n.child_count().checked_sub(1)?).ok()?)
+    n.child(n.child_count().checked_sub(1)?)
 }
 
 /// Whether breaking `n`, an operator expression or a chain, would scatter a part of a
@@ -666,10 +666,14 @@ impl Ctx<'_> {
                     flags |= MID;
                 }
                 // A line holding two statements is left alone. Without a `;` between them it
-                // is a command call the grammar split in two (`println a + b` read as
-                // `println` and `a + b`); with one, the second would trail the last piece.
+                // is a chain of commands the grammar split up (`a b c + d` read as `a`, `b`
+                // and `c + d`); with one, the second would trail the last piece.
                 let k = n.kind();
-                if n.is_named() && (k.ends_with("statement") || k.ends_with("declaration")) {
+                if n.is_named()
+                    && (k.ends_with("statement")
+                        || k.ends_with("declaration")
+                        || k == "command_chain")
+                {
                     if let Some((row, semi)) = f.3
                         && row == sr
                     {
@@ -1009,7 +1013,7 @@ impl Ctx<'_> {
     /// opening bracket, after each comma, before the closing bracket.
     fn items(&self, n: Node) -> Option<Vec<usize>> {
         let count = n.child_count();
-        let last = u32::try_from(count.checked_sub(1)?).ok()?;
+        let last = count.checked_sub(1)?;
         let (open, close) = (n.child(0)?, n.child(last)?);
         if !matches!(open.kind(), "(" | "[") || !matches!(close.kind(), ")" | "]") {
             return None;
@@ -1408,6 +1412,26 @@ mod tests {
         );
     }
 
+    /// #345: `f { } == x` compares what the call returns, and `foo a` isn't two statements.
+    #[test]
+    fn a_call_with_a_closure_breaks_at_what_follows_it() {
+        assert_eq!(
+            fmt("resultOf { alpha(beta) } == 'gammaGammaGamma'\n"),
+            "resultOf { alpha(beta) } ==\n    'gammaGammaGamma'\n"
+        );
+        assert_eq!(
+            fmt("resultOf { alpha }.beta().gamma().delta(eps)\n"),
+            "resultOf { alpha }\n    .beta()\n    .gamma()\n    .delta(eps)\n"
+        );
+        // a command call's own arguments stay as written
+        for src in [
+            "println alphaAlphaAlpha + betaBetaBetaBeta + gamma\n",
+            "alpha beta(gammaGamma, delta) epsilon zetaZeta\n",
+        ] {
+            assert_eq!(fmt(src), src);
+        }
+    }
+
     #[test]
     fn assignment_breaks_only_when_nothing_else_can() {
         assert_eq!(
@@ -1728,8 +1752,10 @@ mod tests {
                                 continuation,
                                 use_tabs,
                                 normalize_spacing,
+                                map_entry_colon: Default::default(),
                                 indent_after_labels: false,
                                 max_line_length: Some(limit),
+                                nextflow: Default::default(),
                             };
                             let out = fmt_with(src, &style);
                             format(src, &style);

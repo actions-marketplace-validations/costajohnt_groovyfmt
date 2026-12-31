@@ -18,8 +18,75 @@ pub struct Rule {
     pub fixable: bool,
 }
 
+/// How serious a rule's violations are: `[lint] Rule = "error"`, and `warning` for `true` and
+/// for a rule the config doesn't name. Ordered, so a fail level is a comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// `--fail-on` and `[lint] fail_on`: violations of this severity or a higher one fail the run;
+/// with `None`, none do.
+pub type FailOn = Option<Severity>;
+
+impl Severity {
+    /// As the config, the text output and JSON name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Severity> {
+        [Severity::Info, Severity::Warning, Severity::Error]
+            .into_iter()
+            .find(|v| v.name() == s)
+    }
+
+    /// A fail level by name: a severity or `none`.
+    pub fn parse_fail_on(s: &str) -> Option<FailOn> {
+        match s {
+            "none" => Some(None),
+            s => Severity::parse(s).map(Some),
+        }
+    }
+
+    /// SARIF's `level`.
+    pub fn sarif(self) -> &'static str {
+        match self {
+            Severity::Info => "note",
+            s => s.name(),
+        }
+    }
+
+    /// GitHub's workflow command for an annotation.
+    pub fn github(self) -> &'static str {
+        match self {
+            Severity::Info => "notice",
+            s => s.name(),
+        }
+    }
+
+    /// The Language Server Protocol's DiagnosticSeverity.
+    pub fn lsp(self) -> u8 {
+        match self {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Info => 3,
+        }
+    }
+}
+
 /// Rules with `fixable: false` whose reports `--lint --fix` fixes only in some cases.
-pub const PARTLY_FIXABLE: &[&str] = &["GradleRemovedApi"];
+pub const PARTLY_FIXABLE: &[&str] = &[
+    "ExplicitCallToEqualsMethod",
+    "GradleRemovedApi",
+    "UnnecessarySelfAssignment",
+];
 
 /// Every rule, named after its CodeNarc equivalent so existing configs map across: each
 /// module's own, in this order, which shows in `--rules`, docs/lint.md and SARIF's rule
@@ -36,7 +103,59 @@ const PARTS: &[&[Rule]] = &[
     gradle::RULES,
     spock::RULES,
     basic::LATE_RULES,
+    exceptions::RULES,
+    concurrency::RULES,
+    security::RULES,
+    serialization::RULES,
+    logging::RULES,
+    design::RULES,
+    calls::RULES,
+    junit::RULES,
+    naming::RULES,
+    sizes::RULES,
+    generic::RULES,
+    layout::RULES,
+    braces::RULES,
+    unnecessary::RULES,
+    conventions::RULES,
+    duplicates::RULES,
+    shorter::RULES,
+    simplify::RULES,
+    explicit::RULES,
+    avoided::RULES,
+    style::RULES,
+    classes::RULES,
+    javadoc::RULES,
+    grails::RULES,
+    unit_tests::RULES,
 ];
+
+/// CodeNarc's rules that have another name here, with that name.
+pub const OTHER_NAMES: &[(&str, &str)] = &[("SpockMissingAssert", "SpockUnassertedCondition")];
+
+/// The name that CodeNarc's rule `name` has here.
+pub(crate) fn our_name(name: &str) -> &str {
+    let other = OTHER_NAMES.iter().find(|(theirs, _)| *theirs == name);
+    other.map_or(name, |(_, ours)| ours)
+}
+
+/// The presets `[lint] extends` takes. What each holds is worked out from the rule table
+/// (`in_preset`), never listed, so a new rule is in the right ones by its `default` and name.
+pub const PRESETS: &[&str] = &["recommended", "all", "gradle", "jenkins", "spock"];
+
+/// Whether `preset` turns `rule` on: `recommended` the rules on by default, `all` every
+/// rule, and the others every rule, on by default or not, whose name starts with theirs
+/// (`GradleJcenter`), as each rule about one of those tools does.
+pub fn in_preset(preset: &str, rule: &Rule) -> bool {
+    match preset {
+        "recommended" => rule.default,
+        "all" => true,
+        "gradle" => rule.name.starts_with("Gradle"),
+        "jenkins" => rule.name.starts_with("Jenkins"),
+        "spock" => rule.name.starts_with("Spock"),
+        _ => false,
+    }
+}
 
 const fn count(parts: &[&[Rule]]) -> usize {
     let (mut n, mut i) = (0, 0);
@@ -61,27 +180,62 @@ const fn concat<const N: usize>(parts: &[&[Rule]]) -> [Rule; N] {
     out
 }
 
+pub(crate) mod ast;
+mod avoided;
 mod basic;
+mod braces;
+mod calls;
+mod classes;
+mod concurrency;
+mod conventions;
+mod declared;
+mod design;
+mod duplicates;
 mod elsewhere;
+mod exceptions;
+mod explicit;
 mod general;
+mod generic;
 mod gradle;
+mod grails;
 mod imports;
+mod javadoc;
 mod jenkins;
+mod junit;
+mod layout;
+mod logging;
+mod naming;
+pub mod options;
+pub mod pattern;
+mod security;
+mod serialization;
+mod shorter;
+mod simplify;
+mod sizes;
 mod spock;
+mod style;
 mod suppress;
+mod themes;
+mod unit_tests;
+mod unnecessary;
 mod unused;
 
-use basic::unparen;
+pub(crate) use ast::{Source, loose_lines};
+pub(crate) use elsewhere::in_project;
 pub use elsewhere::{Context, Projects};
-use general::{
-    constant_value, has_interpolation, import_has, is_empty_block, is_literal, rebound, words,
-};
+use general::{constant_value, has_interpolation, is_empty_block, is_literal, rebound, words};
 pub(crate) use general::{
-    dollar_names, dotted, hubitat_include, import_name, import_property_names, joins_declaration,
+    dollar_names, dotted, ends_full_name, hubitat_include, import_has, import_name,
+    import_property_names, joins_declaration,
 };
-pub(crate) use gradle::{same_assignment, same_call};
+pub(crate) use gradle::{Stamp, same_assignment, same_call, stamp};
+pub(crate) use jenkins::library_step;
+#[cfg(test)]
+pub(crate) use pattern::done as work_done;
+pub(crate) use pattern::fixing;
+pub use pattern::refused;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Violation {
     pub line: usize, // 1-based
     pub col: usize,  // 1-based, in characters
@@ -100,6 +254,9 @@ pub struct Violation {
     /// UnusedPrivateField and UnusedPrivateMethod: the type declaring the member (`None`
     /// at a script's top level), which another file must name to use it
     pub owner: Option<String>,
+    /// UnusedMethodParameter and its private form: the line the method starts on, where CodeNarc
+    /// reports it, so a comment that suppresses CodeNarc's report is there.
+    pub method_line: Option<usize>,
 }
 
 /// `--fix`'s change for one violation: the bytes `range` become `with` (empty: deleted).
@@ -121,9 +278,44 @@ pub fn opt_in_fixes(vs: &mut [Violation], src: &str, compile: Option<&str>) {
     }
 }
 
-/// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, judged without the
-/// project's Spock base classes. What `fix` checks its edits against; `run` adds the
-/// config's and the project's filters.
+/// Whether `rule` is on the layout of the code only.
+pub(crate) fn is_layout(rule: &str) -> bool {
+    layout::holds(rule) || braces::holds(rule)
+}
+
+/// Whether the fix of another rule can change what `rule` reports, without anything being
+/// wrong: how the code is laid out, how long it is, what is a duplicate, what comes first,
+/// whether a `return` can be added, or whether two calls are written the same.
+pub(crate) fn depends_on_the_rest(rule: &str) -> bool {
+    is_measure(rule)
+        || is_layout(rule)
+        || duplicates::holds(rule)
+        || matches!(
+            rule,
+            "MisorderedStaticImports" | "ImplicitReturnStatement" | "TernaryCouldBeElvis"
+        )
+}
+
+/// The tokens a fix of `rule` takes from its range and those it adds to its text, each as
+/// places in it, for the rules whose fix keeps the code it goes around.
+pub(crate) fn rewritten(rule: &str, src: &str, e: &Edit) -> Option<Rewritten> {
+    if braces::adds_braces(rule) {
+        return Some((Vec::new(), braces::added(&e.with)));
+    }
+    declared::rewritten(rule, e)
+        .or_else(|| conventions::rewritten(rule, src, e))
+        .or_else(|| layout::rewritten(rule, src, e))
+}
+
+type Rewritten = (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
+
+/// Pairs of rules of which one asks for what the other reports. While both are on, neither
+/// has a fix, as `fix` would go back and forth between them.
+const OPPOSED: &[[&str; 2]] = &[["ImplicitReturnStatement", "UnnecessaryReturnKeyword"]];
+
+/// `lint_with`, then `opt_in_fixes`: every violation, enabled or not, that the options in
+/// `base` don't leave out, judged without the project's Spock base classes. What `fix` checks
+/// its edits against; `run` adds the config's and the project's filters.
 pub fn lint_opt_in(
     path: &Path,
     src: &str,
@@ -132,7 +324,43 @@ pub fn lint_opt_in(
 ) -> Result<Vec<Violation>, &'static str> {
     let mut vs = lint_with(path, src, base)?;
     opt_in_fixes(&mut vs, src, compile);
+    if !base.unfixed.is_empty() {
+        for v in vs.iter_mut().filter(|v| base.unfixed.contains(&v.rule)) {
+            v.fix = None;
+        }
+    }
+    base.options.scope(path, src, &mut vs);
+    // whatever the config and the file say of the rule's reports: a run that misses some must
+    // not look like one that found none
+    let cut = pattern::cut().into_iter().map(|rule| Violation {
+        line: 1,
+        col: 1,
+        end_line: 1,
+        end_col: 1,
+        rule,
+        message: "the patterns for this file take too much work, so this rule may miss places here or report too many".into(),
+        fix: None,
+        span: 0..0,
+        owner: None,
+        method_line: None,
+    });
+    vs.splice(0..0, cut);
     Ok(vs)
+}
+
+/// The settings that fixing a file needs of `cx`, and the rules it can do without.
+pub(crate) fn for_fixing(cx: &Context) -> (options::Options, Vec<&'static str>) {
+    let fixes = |rule: &str| {
+        PARTLY_FIXABLE.contains(&rule) || RULES.iter().any(|r| r.name == rule && r.fixable)
+    };
+    cx.options.for_fixing(fixes)
+}
+
+/// Whether `rule` measures the file or looks at its text, so that a fix of another rule's
+/// report can change what it says.
+pub(crate) fn is_measure(rule: &str) -> bool {
+    let rules = [sizes::RULES, generic::RULES];
+    rules.iter().copied().flatten().any(|r| r.name == rule)
 }
 
 /// What `src`, the text of the file at `path`, reports under `cfg`: the one pipeline for
@@ -148,11 +376,25 @@ pub fn run(
     projects: &Projects,
 ) -> Result<Vec<Violation>, &'static str> {
     let compile = cfg.gradle_compile_replacement.as_deref();
-    let mut vs = lint_opt_in(path, src, compile, &projects.spec_base(real))?;
+    // only the Spock rules ask about the project's classes, which take a scan of it to know,
+    // and UnusedSuppression, which judges a suppression of a rule that is off too
+    let all = cfg.rule_enabled("UnusedSuppression");
+    let spock = all || spock::RULES.iter().any(|r| cfg.rule_enabled(r.name));
+    let cx = if spock {
+        projects.spec_base(real)
+    } else {
+        projects.gradle_context()
+    }
+    .for_config(cfg);
+    let mut vs = lint_opt_in(path, src, compile, &cx)?;
     vs.retain(|v| cfg.rule_enabled(v.rule));
     projects.filter(real, src, &mut vs);
     Ok(vs)
 }
+
+/// The deepest tree linted. The rules look at the nodes around a node, which costs tree-sitter
+/// a walk from the root each time, so the time a file takes grows with its size times its depth.
+pub(crate) const MAX_DEPTH: usize = 5_000;
 
 /// Lint `src` as the file at `path`, whose name decides the Jenkinsfile and Gradle rules.
 pub fn lint_file(path: &Path, src: &str) -> Result<Vec<Violation>, &'static str> {
@@ -162,39 +404,64 @@ pub fn lint_file(path: &Path, src: &str) -> Result<Vec<Violation>, &'static str>
 /// `lint_file`, with `base` telling whether a superclass declared elsewhere is a Spock spec
 /// and caching the Gradle files around a build script (`Projects::spec_base`).
 pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation>, &'static str> {
-    let tree = crate::parse(src);
+    let (tree, types) = crate::nextflow::parse(path, src);
     if tree.root_node().has_error() {
         return Err("parse error");
+    }
+    pattern::start();
+    // every node in preorder, and what `kinds` says of each
+    let (mut nodes, mut about) = (Vec::new(), Vec::new());
+    let table = kinds();
+    let mut deepest = 0;
+    crate::preorder_depth(tree.root_node(), |n, depth| {
+        nodes.push(n);
+        let kind = table.get(usize::from(n.kind_id()));
+        about.push(kind.copied().unwrap_or(("", 0)));
+        deepest = deepest.max(depth);
+        true
+    });
+    if deepest > MAX_DEPTH {
+        return Err("nesting too deep to lint");
     }
     let mut v = Vec::new();
     // this file's classes, for the Spock rules, read the first time a class needs them
     let local = std::cell::OnceCell::new();
-    general::imports(src, &tree, &mut v);
-    jenkins::check(path, src, tree.root_node(), &mut v);
-    gradle::check(path, src, tree.root_node(), base.gradle, &mut v);
-    let mut nodes = Vec::new();
-    crate::preorder(tree.root_node(), |n| {
-        nodes.push(n);
-        true
-    });
+    let source = ast::lazy(src, tree.root_node());
+    general::imports(src, &nodes, &about, &mut v);
+    general::unescaped_dollars(src, &nodes, &about, &mut v);
+    jenkins::check(path, src, &source, tree.root_node(), &mut v);
+    gradle::check(path, &source, tree.root_node(), base.gradle, &mut v);
+    let mut kept = std::collections::HashSet::new();
     // the nodes each of basic, unused and imports looks at, in preorder
-    let table = kinds(&tree.language());
-    let mut by_module: [Vec<Node>; 6] = Default::default();
-    for (i, &n) in nodes.iter().enumerate() {
-        let (kind, m) = table
-            .get(usize::from(n.kind_id()))
-            .copied()
-            .unwrap_or(("", 0));
-        if m != 0 {
-            for (j, list) in by_module.iter_mut().enumerate() {
-                if m & (1 << j) != 0 {
-                    list.push(n);
-                }
+    let mut by_module: [Vec<Node>; 7] = Default::default();
+    let more = base.themes.needs_more();
+    for (i, (&n, &(kind, m))) in nodes.iter().zip(&about).enumerate() {
+        if m == 0 {
+            continue;
+        }
+        if m & MORE != 0 && more {
+            by_module[THEMED].push(n);
+        }
+        for (j, list) in by_module.iter_mut().enumerate() {
+            if m & (1 << j) != 0 {
+                list.push(n);
             }
         }
-        general::node(src, kind, n, nodes.get(i + 1..).unwrap_or(&[]), &mut v);
+        if m & GENERAL == 0 {
+            continue;
+        }
+        general::node(
+            src,
+            &source,
+            kind,
+            n,
+            nodes.get(i + 1..).unwrap_or(&[]),
+            &mut kept,
+            base.options,
+            &mut v,
+        );
         if kind == "class_declaration" {
-            spock::class(src, n, &local, &*base.spec_base, &mut v);
+            spock::class(src, &source, n, &local, &*base.spec_base, &mut v);
         }
     }
     let [
@@ -204,19 +471,89 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
         name_leaves,
         dynamic,
         directives,
+        themed,
     ] = by_module;
-    basic::check(src, &basic_nodes, &mut v);
+    basic::check(path, src, &source, &basic_nodes, &mut v);
     basic::class_name_same_as_filename(path, src, tree.root_node(), &mut v);
-    unused::check(src, &unused_nodes, &name_leaves, &dynamic, &mut v);
+    unused::check(
+        path,
+        src,
+        &source,
+        &unused_nodes,
+        &name_leaves,
+        &dynamic,
+        base.options,
+        &mut v,
+    );
     imports::check(path, src, &import_nodes, &mut v);
-    suppress::apply(src, &directives, &mut v);
+    if base.themes.any(themes::LAYOUT) || base.themes.any(themes::BRACES) {
+        let lines = layout::Lines::new(src, &nodes);
+        layout::check(base.themes, base.options, &lines, &about, &mut v);
+        if base.themes.any(themes::BRACES) {
+            braces::check(base.options, &lines, &about, &mut v);
+        }
+    }
+    if base.themes.any(themes::CONVENTIONS) {
+        conventions::check(path, src, base.options, &source, &nodes, &about, &mut v);
+    }
+    if base.themes.any(themes::JAVADOC) {
+        javadoc::check(src, base.themes, base.options, &nodes, &about, &mut v);
+    }
+    if base.themes.any(themes::DUPLICATES) && !themes::is_test_file(path) {
+        duplicates::check(src, base.themes, base.options, &nodes, &about, &mut v);
+    }
+    themes::check(
+        path,
+        src,
+        base.themes,
+        base.options,
+        &themed,
+        &source,
+        &name_leaves,
+        &mut v,
+    );
+    if base.themes.any(themes::NAMING) {
+        naming::check(path, src, base.themes, base.options, &nodes, &mut v);
+    }
+    let mut run = options::Run::new(path, src, base.options);
+    if base.themes.any(themes::SIZES) {
+        sizes::check(base.themes, &nodes, &mut run, &mut v);
+    }
+    if base.themes.any(themes::GENERIC) {
+        generic::check(base.themes, &nodes, &mut run, &mut v);
+    }
+    types.correct(src, &mut v);
+    suppress::apply(src, &source, &directives, &mut v);
+    keep_comments(src, &nodes, &about, &mut v);
     // tree-sitter columns count bytes; report characters, as editors and GitHub do
     let lines: Vec<&str> = src.split('\n').collect();
-    let chars = |line: usize, col: usize| {
-        lines
-            .get(line - 1)
-            .and_then(|l| l.get(..col - 1))
-            .map_or(col, |prefix| crate::chars_before(prefix, line - 1) + 1)
+    // Each counted on from the one before it on its line: from the line's start, a long line
+    // with many violations takes quadratic time.
+    let mut places: Vec<(usize, usize)> = v
+        .iter()
+        .flat_map(|x| [(x.line, x.col), (x.end_line, x.end_col)])
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let mut counted = Vec::with_capacity(places.len());
+    let mut last = (0, 0, 0); // a line, a byte offset in it, and the characters before that
+    for &(line, col) in &places {
+        let l = lines.get(line - 1).copied().unwrap_or("");
+        let Some(prefix) = l.get(..col - 1) else {
+            counted.push(col);
+            continue;
+        };
+        let n = match last {
+            (at, from, n) if at == line && from > 0 => n + prefix[from..].chars().count(),
+            _ => crate::chars_before(prefix, line - 1),
+        };
+        last = (line, col - 1, n);
+        counted.push(n + 1);
+    }
+    let chars = |line, col| {
+        places
+            .binary_search(&(line, col))
+            .map_or(col, |i| counted[i])
     };
     for x in &mut v {
         x.col = chars(x.line, x.col);
@@ -226,13 +563,65 @@ pub fn lint_with(path: &Path, src: &str, base: &Context) -> Result<Vec<Violation
     Ok(v)
 }
 
+/// Takes the fix from the violations whose fix would drop a comment that is in the code it
+/// replaces, as in `x.getName(/* c */)`. A fix of the comment itself keeps it.
+fn keep_comments(src: &str, nodes: &[tree_sitter::Node], about: &[Kind], v: &mut [Violation]) {
+    let comments = std::cell::LazyCell::new(|| {
+        let all = nodes.iter().zip(about);
+        all.filter(|(_, (_, m))| m & COMMENT != 0)
+            .map(|(n, _)| n.byte_range())
+            .collect::<Vec<_>>()
+    });
+    // of the search for them, in bytes: a fix of more than a file's worth of comments isn't made
+    const MOST: usize = 1 << 24;
+    let squeezed = |t: &str| -> String { t.split_whitespace().collect() };
+    for x in v {
+        let Some(e) = &x.fix else { continue };
+        let old = &src[e.range.clone()];
+        if !old.contains('/') {
+            continue;
+        }
+        let from = comments.partition_point(|c| c.start < e.range.start);
+        let inside = comments[from..]
+            .iter()
+            .take_while(|c| c.end <= e.range.end)
+            .map(|c| &src[c.clone()])
+            .filter(|c| c.trim() != old.trim());
+        // each with how many of it there are; a fix may put them in another order
+        let mut counts = std::collections::BTreeMap::new();
+        for c in inside {
+            *counts.entry(squeezed(c)).or_insert(0) += 1;
+        }
+        let with = squeezed(&e.with);
+        let kept = counts.len() * with.len() <= MOST
+            && (counts.iter()).all(|(c, count)| with.matches(c.as_str()).count() >= *count);
+        if !kept {
+            x.fix = None;
+        }
+    }
+}
+
+/// A kind's name, and its bits (`kinds`).
+type Kind = (&'static str, u16);
+
+/// The bit of the kinds `general::node` looks at, and of comments.
+const GENERAL: u16 = 1 << 7;
+const COMMENT: u16 = 1 << 8;
+/// The bit of `themes::MORE_KINDS`, which go in the list of the themed rules too.
+const MORE: u16 = 1 << 9;
+const THEMED: usize = 6;
+
 /// By node kind id: the kind's name, and a bit for each list in [basic, unused, imports,
-/// unused's name leaves, unused's dynamic member access, suppressions] whose kinds include it. Looking the
-/// name up here costs one call into tree-sitter per node instead of two, and each module
-/// sees only its own nodes: a pass over every node per module cost 25% of `--lint`.
-fn kinds(lang: &tree_sitter::Language) -> &'static [(&'static str, u8)] {
-    static TABLE: std::sync::OnceLock<Vec<(&'static str, u8)>> = std::sync::OnceLock::new();
+/// unused's name leaves, unused's dynamic member access, suppressions, the themed rules] whose
+/// kinds include it, then `GENERAL`, `COMMENT` and `MORE`. Looking the name up here costs one call into
+/// tree-sitter per node instead of two, and each module sees only its own nodes: a pass over
+/// every node per module cost 25% of `--lint`.
+fn kinds() -> &'static [Kind] {
+    // the names borrow from the language, so it lives as long as the table
+    static LANGUAGE: std::sync::OnceLock<tree_sitter::Language> = std::sync::OnceLock::new();
+    static TABLE: std::sync::OnceLock<Vec<Kind>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
+        let lang = LANGUAGE.get_or_init(|| crate::GROOVY.into());
         let modules = [
             basic::KINDS,
             unused::KINDS,
@@ -240,6 +629,7 @@ fn kinds(lang: &tree_sitter::Language) -> &'static [(&'static str, u8)] {
             unused::LEAVES,
             unused::DYNAMIC,
             suppress::KINDS,
+            themes::KINDS,
         ];
         (0..lang.node_kind_count())
             .map(|id| {
@@ -251,7 +641,14 @@ fn kinds(lang: &tree_sitter::Language) -> &'static [(&'static str, u8)] {
                     .enumerate()
                     .filter(|(_, ks)| named && ks.contains(&kind))
                     .fold(0, |m, (i, _)| m | 1 << i);
-                (kind, bits)
+                let general = if general::looks_at(kind) { GENERAL } else { 0 };
+                let comment = if kind.contains("comment") { COMMENT } else { 0 };
+                let more = if named && themes::MORE_KINDS.contains(&kind) {
+                    MORE
+                } else {
+                    0
+                };
+                (kind, bits | general | comment | more)
             })
             .collect()
     })
@@ -269,6 +666,19 @@ fn at(n: Node, rule: &'static str, message: String) -> Violation {
         fix: None,
         span: n.byte_range(),
         owner: None,
+        method_line: None,
+    }
+}
+
+/// `s` as a message quotes it, at most 100 characters: a name or a pattern can be as long as
+/// the file or the config, and every report has its own copy.
+fn quoted(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(100) {
+        Some(_) => {
+            let cut = s.char_indices().nth(97).map_or(s.len(), |(i, _)| i);
+            format!("{}...", &s[..cut]).into()
+        }
+        None => s.into(),
     }
 }
 
@@ -292,8 +702,27 @@ fn own_lines(src: &str, n: Node) -> Option<Edit> {
     )
 }
 
+/// The file to run the examples of `rule` in, for the rules on files of one kind; else `other`.
+#[cfg(test)]
+pub(crate) fn example_path(rule: &str, other: &'static str) -> &'static str {
+    match rule {
+        "GrailsDomainGormMethods" => other,
+        "JUnitAssertEqualsConstantActualValue" => "CartTest.groovy",
+        "GrailsStatelessService" => "grails-app/services/BookService.groovy",
+        "GrailsPublicControllerMethod" | "GrailsServletContextReference" => {
+            "grails-app/controllers/BookController.groovy"
+        }
+        "ClosureInGString" => "Jenkinsfile",
+        _ if rule.starts_with("GrailsD") => "grails-app/domain/Book.groovy",
+        _ if rule.starts_with("Jenkins") => "Jenkinsfile",
+        _ if rule.starts_with("Gradle") => "build.gradle",
+        _ => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::themes::tests::unthemed;
     use super::*;
     use std::collections::HashSet;
 
@@ -301,8 +730,28 @@ mod tests {
         lint(src)
             .expect("parses")
             .into_iter()
+            .filter(|v| !themes::themed(v.rule))
             .map(|v| (v.rule, v.line))
             .collect()
+    }
+
+    #[test]
+    fn a_long_line_of_violations_is_linted_in_linear_time() {
+        let run = |n: usize| {
+            let src = format!("m = ['\u{e9}': 1{}]\n", ", a: 1".repeat(n));
+            let v = lint(&src).unwrap();
+            // the last `a: 1`, 6 characters each after `m = ['\u{e9}': 1, a`
+            assert_eq!(v.last().map(|v| v.col), Some(14 + 6 * (n - 1)));
+        };
+        crate::scaling::assert_scales_up_to("violations on a line", run, 1_000, 256_000, 4, 8);
+    }
+
+    #[test]
+    fn nesting_too_deep_to_lint_is_refused() {
+        let nested = |n: usize| format!("x.y = {}1{}\n", "[".repeat(n), "]".repeat(n));
+        let v = lint(&nested(1_000)).unwrap();
+        assert!(v.iter().all(|v| v.rule == "LineLength"));
+        assert_eq!(lint(&nested(6_000)), Err("nesting too deep to lint"));
     }
 
     #[test]
@@ -340,7 +789,7 @@ mod tests {
                 "{src:?}"
             );
             // and unused, named as Groovy reads it
-            let vs = lint(&format!("{f}\nx()\n")).unwrap();
+            let vs = unthemed(&format!("{f}\nx()\n"));
             assert_eq!(
                 vs.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
                 vec!["The [java.util.concurrent.TimeUnit] import is never referenced"],
@@ -417,6 +866,82 @@ mod tests {
         assert_eq!(rules(src), vec![("UnusedImport", 1)]);
     }
 
+    /// `a.b.C` is that class without the import too.
+    #[test]
+    fn a_full_name_is_no_use_of_the_import() {
+        for (used, unused) in [
+            ("a.b.C.f()", true),
+            ("new a.b.C()", true),
+            ("a.b.C x = null", true),
+            ("x = a.b.C", true),
+            ("a.b.C.f(); C.f()", false),
+            ("new a.b.C(C)", false),
+            ("x.a.b.C.f()", false),
+            ("b.C.f()", false),
+            ("d.C.f()", false),
+            ("C.f()", false),
+            ("f(\"${a.b.C.x}\")", false),
+            ("// a.b.C", false),
+        ] {
+            let src = format!("import a.b.C\n{used}\n");
+            let found = rules(&src);
+            assert_eq!(found.contains(&("UnusedImport", 1)), unused, "{used}");
+        }
+        // which class `C` is hangs on both imports
+        let both = "import a.b.C\nimport d.C\na.b.C.f()\n";
+        assert!(rules(both).iter().all(|(rule, _)| *rule != "UnusedImport"));
+        // the alias is another name, and a static import another thing
+        let src = "import a.b.C as D\nimport static a.b.C.x\na.b.C.f(D, x)\n";
+        assert_eq!(rules(src), vec![]);
+    }
+
+    #[test]
+    fn unescaped_dollar() {
+        // each tried on Groovy 2.4.21, 3.0.25, 4.0.33 and 5.0.3; `false` compiles on one of them
+        for (code, found) in [
+            (r#""a $(b)""#, true),
+            (r#""$ a""#, true),
+            (r#""a$""#, true),
+            (r#""""$""""#, true),
+            (r#""$1""#, true),
+            (r#""\\$(a)""#, true),
+            (r#""$a$""#, true),
+            (r#""${a}$(b)""#, true),
+            (r#""${"$(b)"}""#, true),
+            (r#"["$(a)": 1]"#, true),
+            ("\"\"\"a\n $\n\"\"\"", true),
+            (r#""\$(a)""#, false),
+            (r#""$a ${a} $a.b""#, false),
+            (r#""$é""#, false),
+            (r#""$\u0061""#, false),
+            ("'$(a)'", false),
+            ("'''$(a)'''", false),
+            ("/$(a)$/", false),
+            ("$/$(a)/$", false),
+            ("a // $(b)", false),
+            // the grammar reads `"${` in `"""` as text
+            (r#""""f("${'$'}b/${'$'}c")""""#, false),
+            (r#""""{"v":"${a("${b}", '$1')}"}""""#, false),
+        ] {
+            let found_in = |src: &str| {
+                let vs = lint(src).unwrap();
+                vs.iter().filter(|v| v.rule == "UnescapedDollar").count()
+            };
+            let n = found_in(&format!("x = {code}\n"));
+            assert_eq!(n, usize::from(found), "{code}");
+        }
+        // at the dollar, and once for a string
+        let mut vs = lint("x = \"\"\"a\n  ${b} $(c) $(d)\n\"\"\"\n").unwrap();
+        vs.retain(|v| v.rule == "UnescapedDollar");
+        assert_eq!((vs.len(), vs[0].line, vs[0].col), (1, 2, 8));
+        let run = |n: usize| {
+            let one = "${a} $(b) ".repeat(n);
+            let src = format!("x = \"{one}\"\n{}", "y = \"$ a\"\n".repeat(n));
+            std::hint::black_box(lint(&src).unwrap());
+        };
+        crate::scaling::assert_scales_up_to("lone dollars", run, 250, 8_000, 4, 8);
+    }
+
     #[test]
     fn annotation_on_an_import_is_a_use() {
         // #165: JenkinsPipelineUnit's `@Library('x@main') import ...` uses `import ...Library`
@@ -490,6 +1015,571 @@ mod tests {
     }
 
     #[test]
+    fn small_repetitive_files_stay_fast() {
+        // #311: 4,000 of either took 6 to 9 s in a release build
+        for line in [";\n", "import a.B\n"] {
+            let run = |n: usize| {
+                std::hint::black_box(lint(&line.repeat(n)).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(line, run, 1_000, 256_000, 4, 8);
+        }
+        let run = |n: usize| {
+            let src = format!("class A {{\n{}}}\n", "int a;;\n".repeat(n));
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("; in a class", run, 1_000, 256_000, 4, 8);
+        // 2,000 (4 KB) took 12 s: each `a` counted the ones before it on the line, to know
+        // whether it is a command or the last one's argument
+        for name in ["build.gradle", "Jenkinsfile"] {
+            let run = |n: usize| {
+                let src = format!("pipeline {{ {}}}\n", "a ".repeat(n));
+                std::hint::black_box(lint_file(Path::new(name), &src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(name, run, 1_000, 64_000, 4, 8);
+        }
+        // imports times classes, when each class read them all for one of `org.junit`
+        let run = |n: usize| {
+            let imports: String = (0..n).map(|i| format!("import a.b.C{i}\n")).collect();
+            let classes: String = (0..n).map(|i| format!("class D{i} {{ }}\n")).collect();
+            std::hint::black_box(lint(&(imports + &classes)).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("imports and classes", run, 1_000, 64_000, 4, 8);
+        // 800 deep (3 KB) took 12 s: every name climbed to the root, a step at a time from
+        // the root down. 1,600 is as deep as `MAX_DEPTH` lets the last one go.
+        for (open, close) in [("x=(", ")"), ("a.b(", ")"), ("tasks.x { ", "}")] {
+            let run = |n: usize| {
+                let src = format!("{}1{}\n", open.repeat(n), close.repeat(n));
+                let path = Path::new("build.gradle");
+                std::hint::black_box(lint_file(path, &src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(open, run, 100, 1_600, 4, 8);
+        }
+    }
+
+    #[test]
+    fn a_comment_before_an_operand_is_not_the_operand() {
+        use themes::tests::lines_in;
+        let bare = |src: &str| src.replace("/* c */ ", "");
+        for (rule, src) in [
+            // `return`, `throw`, `assert`
+            (
+                "BooleanMethodReturnsNull",
+                "Boolean f() { return /* c */ null }\n",
+            ),
+            ("ConstantAssertExpression", "assert /* c */ true\n"),
+            (
+                "GetterMethodCouldBeProperty",
+                "class A { int getX() { return /* c */ 1 } }\n",
+            ),
+            (
+                "IfStatementCouldBeTernary",
+                "def f() {\n  if (a) { return /* c */ 1 }\n  return /* c */ 2\n}\n",
+            ),
+            (
+                "MissingNewInThrowStatement",
+                "throw /* c */ RuntimeException('x')\n",
+            ),
+            (
+                "RandomDoubleCoercedToZero",
+                "int f() { return /* c */ Math.random() }\n",
+            ),
+            (
+                "ReturnNullFromCatchBlock",
+                "def f() {\n  try { g() } catch (e) { return /* c */ null }\n}\n",
+            ),
+            (
+                "ReturnsNullInsteadOfEmptyArray",
+                "String[] f() { return /* c */ null }\n",
+            ),
+            ("ThrowError", "throw /* c */ new Error()\n"),
+            (
+                "ToStringReturnsNull",
+                "class A { String toString() { return /* c */ null } }\n",
+            ),
+            (
+                "UnnecessaryCatchBlock",
+                "try { a() } catch (E e) { throw /* c */ e }\n",
+            ),
+            (
+                "UnnecessaryIfStatement",
+                "def f() {\n  if (a == b) { return /* c */ true }\n  return /* c */ false\n}\n",
+            ),
+            (
+                "UnnecessaryNullCheck",
+                "def a\nassert /* c */ a != null && a.b\n",
+            ),
+            (
+                "UnnecessaryOverridingMethod",
+                "class A extends B {\n  def f(/* c */ int a) { return /* c */ super.f(/* c */ a) }\n}\n",
+            ),
+            // an argument, and how many there are
+            (
+                "CaseConvertedComparison",
+                "a = s.toLowerCase(/* c */ ).equals(/* c */ 'X')\n",
+            ),
+            (
+                "ComparisonOfTwoConstants",
+                "a = [/* c */ 1, 2] == [1]\nb = 'a'.equals(/* c */ 'b')\n",
+            ),
+            ("ComparisonWithSelf", "a = x.equals(/* c */ x)\n"),
+            (
+                "ImpossibleSizeCheck",
+                "if (xs.size(/* c */ ) < 0) { f() }\n",
+            ),
+            ("RemoveAllOnSelf", "xs.removeAll(/* c */ xs)\n"),
+            (
+                "StringFormatArguments",
+                "a = String.format(/* c */ '%s %s', /* c */ 1)\n",
+            ),
+            (
+                "UnintendedRegexPattern",
+                "a = s.split(/* c */ '.')\nb = s.replaceAll('.', /* c */ '-')\n",
+            ),
+            ("UnusedArray", "new int[/* c */ 3]\nf()\n"),
+            (
+                "UnusedPrivateField",
+                "class A {\n  private int x\n  private int y\n  def f() { getProperty(/* c */ 'x') }\n}\n",
+            ),
+            // a closure's parameters
+            ("NoScriptBindings", "f { /* c */ a -> it = a }\n"),
+            (
+                "UnnecessaryCollectCall",
+                "x = xs.collect { a /* c */ -> a.b() }\n",
+            ),
+            (
+                "UseCollectNested",
+                "x = xs.collect { a /* c */ -> a.collect { b } }\n",
+            ),
+            // a superclass
+            (
+                "SpockBlockOrder",
+                "class A extends /* c */ Specification {\n  def f() {\n    then:\n    a\n  }\n}\n",
+            ),
+        ] {
+            let lines = |src: &str| lines_in("", src, rule);
+            assert!(!lines(src).is_empty(), "{rule}: {src}");
+            assert_eq!(lines(src), lines(&bare(src)), "{rule}: {src}");
+        }
+        for (name, rule, src) in [
+            (
+                "",
+                "StringFormatArguments",
+                "a = String.format('%s %s', /* c */ 1, 2)\n",
+            ),
+            (
+                "",
+                "EqualsAndHashCode",
+                "class A {\n  boolean equals(Object o) { return /* c */ this.is(/* c */ o) }\n}\n",
+            ),
+            ("", "Instanceof", "def f() { a /* c */ !instanceof B }\n"),
+            ("", "Instanceof", "def f() { a !instanceof B }\n"),
+            (
+                "",
+                "StringLeftShiftDiscarded",
+                "def e = 'x'\nxs.each { /* c */ e -> e << 1; f() }\ng(e)\n",
+            ),
+            (
+                "",
+                "UnnecessaryReturnKeyword",
+                "def f() { return /* c */ { 1 } }\n",
+            ),
+            (
+                "",
+                "UnusedVariable",
+                "def f() {\n  E e = thrown(/* c */ )\n  g()\n}\n",
+            ),
+            (
+                "",
+                "ClosureStatementOnOpeningLineOfMultipleLineClosure",
+                "xs.each { /* c */ x ->\n  a(x)\n}\n",
+            ),
+            (
+                "",
+                "ModifiedWhileIterating",
+                "Iterator i = xs.iterator()\ni.each { i.remove(/* c */ ) }\n",
+            ),
+            // the two halves of a command, which the grammar reads as two statements
+            (
+                "Jenkinsfile",
+                "JenkinsUnknownSection",
+                "pipeline {\n agent /* c */ any\n stages { stage('a') { steps { b() } } }\n}\n",
+            ),
+            (
+                "Jenkinsfile",
+                "JenkinsAgentForm",
+                "pipeline {\n agent /* c */ /* d */ any\n stages { stage('a') { steps { b() } } }\n}\n",
+            ),
+        ] {
+            assert_eq!(lines_in(name, src, rule), [], "{rule}: {src}");
+            assert_eq!(lines_in(name, &bare(src), rule), [], "{rule}: {src}");
+        }
+        let two = "task /* c */ a << { b() }\n";
+        assert_eq!(lines_in("build.gradle", two, "GradleLeftShiftTask"), [1]);
+    }
+
+    #[test]
+    fn no_fix_drops_a_comment() {
+        let fixes = |path: &str, src: &str, rule: &str| -> Vec<bool> {
+            let all = lint_file(Path::new(path), src).expect("parses").into_iter();
+            all.filter(|v| v.rule == rule)
+                .map(|v| v.fix.is_some())
+                .collect()
+        };
+        for (path, rule, with, without) in [
+            (
+                "a.groovy",
+                "UnnecessaryGetter",
+                "def f(File a) { b(a.getName(/* c */)) }\n",
+                "def f(File a) { /* c */ b(a.getName()) }\n",
+            ),
+            (
+                "build.gradle",
+                "GradleDependencyTuple",
+                "dependencies {\n  api group: 'a', name: 'b', version: /* c */ '1'\n}\n",
+                "dependencies {\n  api group: 'a', name: 'b', version: '1' /* c */\n}\n",
+            ),
+            (
+                "build.gradle",
+                "GradleDependencyParentheses",
+                "dependencies {\n  api /* c */('a:b:1')\n}\n",
+                "dependencies {\n  /* c */ api('a:b:1')\n}\n",
+            ),
+            (
+                "a.groovy",
+                "UnusedImport",
+                "import a./* c */B\n",
+                "/* c */\nimport a.B\n",
+            ),
+            // the branches change places, with the comments in them
+            (
+                "a.groovy",
+                "InvertedIfElse",
+                "if (!a) { b() /* c */ } else /* d */ { d() /* e */ }\n",
+                "if (!a) {\n  b() // c\n} else {\n  d() // d\n}\n",
+            ),
+            // the declaration goes, or all of it before the call
+            (
+                "a.groovy",
+                "UnusedVariable",
+                "def f() {\n  def x /* c */ = g()\n  h()\n}\n",
+                "def f() {\n  /* c */ def x = g(/* d */ 1)\n  h()\n}\n",
+            ),
+            (
+                "a.groovy",
+                "UnusedVariable",
+                "def f() {\n  def x = /* c */ 1\n  h()\n}\n",
+                "def f() {\n  def x = 1\n  h()\n}\n",
+            ),
+        ] {
+            assert_eq!(fixes(path, with, rule), [false], "{rule}: {with}");
+            assert_eq!(fixes(path, without, rule), [true], "{rule}: {without}");
+        }
+        // a fix of the comment itself
+        assert_eq!(
+            fixes("a.groovy", "//a\n", "SpaceAfterCommentDelimiter"),
+            [true]
+        );
+        let run = |n: usize| {
+            let src = format!("def f(File a) {{\n{}}}\n", "a.getName(/* c */)\n".repeat(n));
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("comments in fixes", run, 1_000, 32_000, 4, 8);
+    }
+
+    #[test]
+    fn a_node_s_parent_in_deep_code_is_found_fast() {
+        // 8,000 of each took 3 to 10 s in 2,400 blocks: tree-sitter's `parent()` walks down from
+        // the root, and `<<` on a String went out through every block
+        for (what, head, unit) in [
+            ("<<", "", "x = a << 1\n"),
+            ("s <<", "String s = 'a'\n", "s << 1\n"),
+            ("&&", "", "a(b && (c || d))\n"),
+            ("switch", "", "switch (a) { }\n"),
+            ("a == a", "", "x = a == a\n"),
+        ] {
+            let run = |n: usize| {
+                let (open, close) = ("if (a) {\n".repeat(n), "}\n".repeat(n));
+                let src = format!("{head}{open}{}{close}a()\n", unit.repeat(5 * n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 200, 1_600, 4, 8);
+        }
+    }
+
+    #[test]
+    fn checks_that_look_around_a_node_stay_fast() {
+        // Each repeats a statement whose rule looks at the ones before it or the blocks around
+        // it. Asking tree-sitter for one node's parent walks down from the root, so 500 deep
+        // took 2 to 7 s, and 2,000 `a.size() < 0 &&` (31 KB) over 20 s.
+        for (what, head, unit, close, tail, max) in [
+            // StringLeftShiftDiscarded
+            ("s << 1", "def s = 'a'\n", "s << 1\n", "", "a()\n", 64_000),
+            ("x << 1", "", "x << 1\n", "", "a()\n", 64_000),
+            (
+                "s << 1 nested",
+                "def s = 'a'\n",
+                "if (a) { s << 1\n",
+                "}\n",
+                "a()\n",
+                1_600,
+            ),
+            // ReturnFromFinallyBlock, ThrowExceptionFromFinallyBlock
+            (
+                "return",
+                "try { a() } finally {\n",
+                "if (a) { return 1\n",
+                "}\n",
+                "}\n",
+                1_600,
+            ),
+            (
+                "throw",
+                "try { a() } finally {\n",
+                "if (a) { throw e\n",
+                "}\n",
+                "}\n",
+                1_600,
+            ),
+            // ComparisonWithSelf
+            ("b == b", "", "a { b == b\n", "}\n", "", 1_600),
+            // ComparisonOfSizeWithNegative
+            ("size", "x = ", "a.size() < 0 && ", "", "b ? 1 : 2\n", 4_000),
+            // JenkinsEnvBooleanComparison
+            ("env", "", "if (env.A == true) { a() }\n", "", "", 64_000),
+            // SpockUnassertedCondition
+            (
+                "spock",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
+                "if (a) { b == 1\n",
+                "}\n",
+                "} }\n",
+                1_600,
+            ),
+        ] {
+            let run = |n: usize| {
+                let src = format!("{head}{}{}{tail}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            // the climb itself is as long as the nesting: 16x, where a lookup from the root for
+            // each step of it made 64x
+            let bound = if max == 64_000 { 8 } else { 32 };
+            crate::scaling::assert_scales_up_to(what, run, max / 16, max, 4, bound);
+        }
+        // the bodies of nested `finally` blocks, and the classes around the members of one
+        for (what, unit, close) in [
+            ("finally", "try { a() } finally {\n", "return 1\n}\n"),
+            // SpockUnassertedCondition, on the call around each closure
+            ("nested closures in expect", "x.each {\n", "a.b == 1\n}\n"),
+            (
+                "nested classes",
+                "class A { private int b\nprivate c() { }\nprivate static d() { }\n",
+                "}\n",
+            ),
+        ] {
+            let run = |n: usize| {
+                let (head, tail) = if what.ends_with("expect") {
+                    (
+                        "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n",
+                        "} }\n",
+                    )
+                } else {
+                    ("", "")
+                };
+                let src = format!("{head}{}{}{tail}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
+        // each private method named as an operator looked for it in the whole class
+        let run = |n: usize| {
+            let src = format!(
+                "class A {{\n{}}}\n",
+                "private A minus(T1 a) { a }\n".repeat(n)
+            );
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("operators", run, 1_000, 64_000, 4, 8);
+        // the last statement of a block, before the comments at its end
+        let run = |n: usize| {
+            let src = format!("def f() {{\nreturn 1\n{}}}\n", "// a\n".repeat(n));
+            let v = themes::tests::lines(&src, "UnnecessaryReturnKeyword");
+            assert_eq!(v, [2]);
+        };
+        crate::scaling::assert_scales_up_to("comments at the end", run, 1_000, 64_000, 4, 8);
+        // DeadCode climbs nothing, so 4 times the nesting is 4 times the work: jumps that are the
+        // last of their block, and jumps with code after them
+        for (what, unit, close) in [
+            ("last return", "if (a) {\nb()\n", "return 1\n}\n"),
+            ("dead return", "if (a) { return 1\n", "c()\n}\n"),
+        ] {
+            let run = |n: usize| {
+                let src = format!("{}{}", unit.repeat(n), close.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
+        // ComparisonOfTwoConstants, on a name in each comparison
+        for (what, unit, close) in [
+            ("else if", "if (a == 1) { b() } else ", "c()\n"),
+            ("a comparison in each block", "if (a == 1) {\n", "}\n"),
+        ] {
+            let run = |n: usize| {
+                let end = if close == "}\n" {
+                    close.repeat(n)
+                } else {
+                    close.into()
+                };
+                let src = format!("{}{end}", unit.repeat(n));
+                std::hint::black_box(lint(&src).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 100, 1_600, 4, 8);
+        }
+        // EqualsOverloaded, which reads the superclass
+        let run = |n: usize| {
+            let class =
+                |i| format!("class A{i} extends A {{ boolean equals(A{i} o) {{ true }} }}\n");
+            let src: String = (0..n).map(class).collect();
+            std::hint::black_box(lint(&src).expect("parses"));
+        };
+        crate::scaling::assert_scales_up_to("equals", run, 1_000, 32_000, 4, 8);
+    }
+
+    /// The deepest nesting that is linted fits the stack, here the 2 MiB of a test's thread, as
+    /// of a worker's: of all kinds of nodes that a rule follows down.
+    #[test]
+    fn the_deepest_nesting_fits_the_stack() {
+        let spec = "class ASpec extends spock.lang.Specification { def 'a'() { expect:\n";
+        let equals = "class A { boolean equals(Object o) { return ";
+        let env = "pipeline { agent any\nenvironment { A = ";
+        for (name, head, unit, middle, close, tail) in [
+            // SpockUnassertedCondition: the code, then a condition
+            ("A.groovy", spec, "if (a) {\n", "b == 1\n", "}\n", "} }\n"),
+            ("A.groovy", spec, "a.each {\n", "b == 1\n", "}\n", "} }\n"),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nwith(a) {\n",
+                "if (a) {\n",
+                "b == 1\n",
+                "}\n",
+                "} } }\n",
+            ),
+            ("A.groovy", spec, "a.b && ", "a.b\n", "", "} }\n"),
+            ("A.groovy", spec, "if (a) { ", "a == 1", " }", "\n} }\n"),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nif (a) { b == 1",
+                " && b == 1",
+                "",
+                "",
+                " } } }\n",
+            ),
+            (
+                "A.groovy",
+                "class ASpec extends spock.lang.Specification { def 'a'() { expect:\nif (a) {\n",
+                "!(",
+                "b == 1",
+                ")",
+                "\n} } }\n",
+            ),
+            // EqualsOverloaded, EqualsAndHashCode: `this.is(o) || ...`
+            ("A.groovy", equals, "false || ", "false", "", " } }\n"),
+            ("A.groovy", equals, "(", "false", ")", " } }\n"),
+            // JenkinsEnvironmentEntry
+            ("Jenkinsfile", env, "'a' + ", "'a'", "", "\n} }\n"),
+            ("Jenkinsfile", env, "(", "'a'", ")", "\n} }\n"),
+            // paths: `is_path`, `plain_subject`
+            ("A.groovy", "x = a", ".b", "", "", " == 1\n"),
+            ("A.groovy", "x = a", ".b", " != 1 || a.b != 2", "", "\n"),
+            // plain nesting
+            ("A.groovy", "", "a {\n", "b()\n", "}\n", ""),
+            ("A.groovy", "x = ", "[", "1", "]", "\n"),
+            ("A.groovy", "x = ", "a ? 1 : ", "1", "", "\n"),
+            (
+                "A.groovy",
+                "",
+                "try { a() } finally {\n",
+                "return 1\n",
+                "}\n",
+                "",
+            ),
+            ("A.groovy", "", "class A {\n", "", "}\n", ""),
+            ("build.gradle", "", "tasks.x {\n", "b 1\n", "}\n", ""),
+            (
+                "Jenkinsfile",
+                "pipeline { agent any\nstages {",
+                "stage('a') { stages {\n",
+                "",
+                "} }\n",
+                "} }\n",
+            ),
+        ] {
+            let code = |n: usize| {
+                let (open, close) = (unit.repeat(n), close.repeat(n));
+                format!("{head}{open}{middle}{close}{tail}")
+            };
+            let depth = |n: usize| {
+                let mut deepest = 0;
+                crate::preorder_depth(crate::parse(&code(n)).root_node(), |_, d| {
+                    deepest = deepest.max(d);
+                    true
+                });
+                deepest
+            };
+            let each = (depth(60) - depth(20)) / 40;
+            assert!(each > 0, "{unit}");
+            let n = 60 + (MAX_DEPTH - depth(60)) / each;
+            assert!(depth(n) + each > MAX_DEPTH, "{unit}");
+            lint_file(Path::new(name), &code(n)).unwrap_or_else(|e| panic!("{unit}: {e}"));
+        }
+    }
+
+    #[test]
+    fn suppressions_are_linear() {
+        for (what, unit) in [
+            // a comment for each report
+            (
+                "groovylint line",
+                "import foo.Bar // groovylint-disable-line UnusedImport\n",
+            ),
+            (
+                "codenarc line",
+                "import foo.Bar // codenarc-disable-line UnusedImport\n",
+            ),
+            ("ignore", "import foo.Bar // groovyfmt-ignore\n"),
+            // regions that are closed, that stay open, and that name another rule
+            (
+                "groups",
+                "// groovylint-disable UnusedImport\nimport foo.Bar\n// groovylint-enable UnusedImport\n",
+            ),
+            (
+                "open",
+                "import foo.Bar\n// groovylint-disable UnusedImport\n",
+            ),
+            (
+                "open for codenarc",
+                "import foo.Bar\n// codenarc-disable UnusedImport\n",
+            ),
+            (
+                "none closed",
+                "import foo.Bar\n// codenarc-disable UnusedImport\n// codenarc-enable DeadCode\n// groovylint-disable A\n// groovylint-enable B\n",
+            ),
+            // many on a line, and a region with many ends
+            ("one line", "/* groovyfmt-ignore UnusedImport */ "),
+            ("ends", "// groovyfmt-ignore-end\n// codenarc-enable\n"),
+            // the declaration of an annotation
+            (
+                "annotations",
+                "@SuppressWarnings('UnusedImport') class A { }\n",
+            ),
+        ] {
+            let run = |n: usize| {
+                std::hint::black_box(lint(&unit.repeat(n)).expect("parses"));
+            };
+            crate::scaling::assert_scales_up_to(what, run, 500, 32_000, 4, 8);
+        }
+    }
+
+    #[test]
     fn unused_import_is_linear_in_comment_text() {
         // a substring search of all comment text per import took over 10 s on this (5 MB) in a
         // release build; one word set takes under 1 s
@@ -499,7 +1589,7 @@ mod tests {
                 "{imports}{}",
                 "// lorem ipsum dolor sit amet\n".repeat(n * 16 / 3)
             );
-            assert_eq!(lint(&src).expect("parses").len(), n);
+            assert_eq!(unthemed(&src).len(), n);
         };
         // up to 10 MB, the largest file linted
         crate::scaling::assert_scales_up_to(
@@ -707,7 +1797,10 @@ mod tests {
         for (name, src) in [
             ("A.groovy", more),
             ("B.groovy", "// groovyfmt-ignore DeadCode\nprintln 1\n"),
-            ("C.groovy", "class D {\n}\n"),
+            (
+                "C.groovy",
+                "class D {\n void f() { return 1 }\n def s = \"$(a)\"\n}\n",
+            ),
             ("Jenkinsfile", jenkins),
             (
                 "Jenkinsfile",
@@ -724,8 +1817,61 @@ mod tests {
                     .map(|v| v.rule),
             );
         }
+        for r in themes::PARTS.iter().copied().flatten() {
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
+            let path = example_path(r.name, "Example.groovy");
+            let vs = lint_with(Path::new(path), r.bad, &cx).expect("parses");
+            emitted.extend(vs.iter().map(|v| v.rule));
+        }
         let all: HashSet<&str> = RULES.iter().map(|r| r.name).collect();
         assert_eq!(emitted, all);
+    }
+
+    /// Every report has its own copy of its message, so a message that quoted a long name in
+    /// full would take that much memory for each report.
+    #[test]
+    fn messages_cut_long_names() {
+        let long = "x".repeat(2_000);
+        let mut found = std::collections::BTreeSet::new();
+        for r in RULES {
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
+            let words: HashSet<&str> = r
+                .bad
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|w| w.starts_with(|c: char| c.is_alphabetic()))
+                .collect();
+            let path = example_path(r.name, "Example.groovy");
+            for w in words {
+                for name in [format!("{w}{long}"), format!("{long}{w}")] {
+                    let src = replace_word(r.bad, w, &name);
+                    for v in lint_opt_in(Path::new(path), &src, None, &cx).unwrap_or_default() {
+                        // the string's own text, which no other report has
+                        if v.message.len() > 1_000 && v.rule != "UnnecessaryGString" {
+                            let start: String = v.message.chars().take(150).collect();
+                            found.insert(format!("{} for {w}: {start}", v.rule));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// `src` with `to` for each whole word `w`.
+    fn replace_word(src: &str, w: &str, to: &str) -> String {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let mut out = String::new();
+        let mut end = 0;
+        for (i, _) in src.match_indices(w) {
+            if !src[..i].ends_with(part) && !src[i + w.len()..].starts_with(part) {
+                out.push_str(&src[end..i]);
+                out.push_str(to);
+                end = i + w.len();
+            }
+        }
+        out + &src[end..]
     }
 
     #[test]
@@ -738,7 +1884,7 @@ mod tests {
     #[test]
     fn columns_count_characters_not_bytes() {
         // `é` is two bytes; the `;` is the 12th character but the 13th byte
-        let v = lint("def s = 'é';\n").expect("parses");
+        let v = unthemed("def s = 'é';\n");
         assert_eq!(
             (v[0].rule, v[0].line, v[0].col, v[0].end_line, v[0].end_col),
             ("UnnecessarySemicolon", 1, 12, 1, 13)
@@ -755,8 +1901,7 @@ mod tests {
         // #192: Hubitat appends the `#include`d library, which uses the file's imports;
         // the last import of a name wins, so removing one can switch the class
         let fixes = |src: &str| -> Vec<(&'static str, usize, bool)> {
-            lint(src)
-                .expect("parses")
+            unthemed(src)
                 .into_iter()
                 .map(|v| (v.rule, v.line, v.fix.is_some()))
                 .collect()
@@ -782,7 +1927,10 @@ mod tests {
     #[test]
     fn empty_loop_body_semicolon_is_never_reported() {
         // The `;` is the loop's whole body: removing it would make `println` the body.
-        assert_eq!(lint("while (it.next());\nprintln 'x'\n"), Ok(vec![]));
+        assert_eq!(
+            themes::tests::unthemed("while (it.next());\nprintln 'x'\n"),
+            []
+        );
     }
 
     #[test]
@@ -842,8 +1990,36 @@ mod tests {
             // conservative: Groovy reads these two statements, as no argument can be a parameter
             "FOO;\nbar(1)\n",
             "FOO;\nbar(x.y)\n",
+            // #308, on 2.5.23, 3.0.22 and 4.0.24: a declaration with no type gives its name
+            // as the type, also in a class, where the next member is the constructor
+            "def FOO;\nbar()\n",
+            "@Field FOO;\nbar()\n",
+            "def FOO;\n'bar'()\n",
+            "class S {\n  static FOO;\n  S() { }\n}\n",
+            "class S {\n  private FOO;\n\n  S() { }\n}\n",
+            "class S {\n  @Deprecated FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO; // c\n  /* d */ S() { }\n}\n",
+            "class S {\n  static var FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO;\n  S /* c */ () { }\n}\n",
+            "FOO;\nbar /* c */ () { 1 }\n",
+            "def FOO;\n$/bar/$() { 1 }\n",
+            "def FOO;\n/bar/()\n",
+            "def FOO;\n'''bar'''()\n",
+            "def FOO;\n'it\\'s'()\n",
         ] {
             assert_eq!(semis(src), 0, "{src:?}");
+        }
+        // still two members or statements without the `;` on all three
+        for src in [
+            "class S {\n  static foo;\n  S() { }\n}\n",
+            "class S {\n  static Object FOO;\n  S() { }\n}\n",
+            "class S {\n  static A, FOO;\n  S() { }\n}\n",
+            "class S {\n  static A = FOO;\n  S() { }\n}\n",
+            "class S {\n  static FOO;\n  private S() { }\n}\n",
+            "class S {\n  static FOO;\n  @Deprecated S() { }\n}\n",
+            "def f() {\n  def FOO;\n  bar()\n}\n",
+        ] {
+            assert_eq!(semis(src), 1, "{src:?}");
         }
         // same meaning without the `;` on all three
         for src in [
@@ -878,12 +2054,12 @@ mod tests {
         // a Jenkins shared library or a Grape dependency is loaded by the annotation
         let src =
             "@Library('lib@master')\nimport org.foo.Zot\n@Grab('a:b:1') import c.D\nimport e.F\n";
-        let v = lint(src).expect("parses");
+        let v = unthemed(src);
         assert_eq!(
             v.iter().map(|v| (v.rule, v.line)).collect::<Vec<_>>(),
             vec![("UnusedImport", 4)]
         );
-        let dup = lint("@Grab('a:b:1') import c.D\n@Grab('a:b:1') import c.D\nD.go()\n").unwrap();
+        let dup = unthemed("@Grab('a:b:1') import c.D\n@Grab('a:b:1') import c.D\nD.go()\n");
         assert_eq!(dup.len(), 1);
         assert_eq!((dup[0].rule, dup[0].fix.clone()), ("DuplicateImport", None));
     }
@@ -916,13 +2092,17 @@ mod tests {
     fn explain_examples_show_their_rule_and_fixable_matches_the_fixes() {
         for r in RULES {
             // the domain rules look at the file name
-            let path = match &r.name[..r.name.len().min(6)] {
-                "Jenkin" => "Jenkinsfile",
-                "Gradle" => "build.gradle",
-                _ => "MathSpec.groovy",
+            let named = r.name == "ClassJavadoc" || themes::NOT_IN_TESTS.contains(&r.name);
+            let other = if named {
+                "Example.groovy"
+            } else {
+                "MathSpec.groovy"
             };
+            let path = example_path(r.name, other);
+            let with = options::with_example(r.name);
+            let cx = Context::new(|_| None).with_options(&with);
             let fired = |src: &str| {
-                lint_file(Path::new(path), src)
+                lint_with(Path::new(path), src, &cx)
                     .expect(src)
                     .into_iter()
                     .filter(|v| v.rule == r.name)
@@ -941,6 +2121,24 @@ mod tests {
     }
 
     #[test]
+    fn presets_follow_the_rules() {
+        let of = |p: &str| RULES.iter().filter(|r| in_preset(p, r)).count();
+        assert!(PRESETS.iter().all(|p| of(p) > 0), "each has an arm");
+        assert_eq!(of("all"), RULES.len());
+        assert_eq!(of("nope"), 0);
+        // the names the domain presets go by: each module's rules follow them
+        for (preset, module) in [
+            ("gradle", gradle::RULES),
+            ("jenkins", jenkins::RULES),
+            ("spock", spock::RULES),
+        ] {
+            for r in module {
+                assert!(in_preset(preset, r), "{} isn't in {preset}", r.name);
+            }
+        }
+    }
+
+    #[test]
     fn docs_rule_counts_match_rules() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         // the crates.io package has no docs/, so the test runs in a checkout only
@@ -952,7 +2150,17 @@ mod tests {
         let want = format!("{n} rules, {on} on by default");
         assert!(read("README.md").contains(&want), "README.md: {want}");
         let want = format!("has {n} rules, {on} of them on by default");
-        assert!(read("docs/lint.md").contains(&want), "docs/lint.md: {want}");
+        let docs = read("docs/lint.md");
+        assert!(docs.contains(&want), "docs/lint.md: {want}");
+        // each rule's row: its default, and whether --fix fixes it
+        for r in RULES {
+            let start = format!("| {} | {} | ", r.name, if r.default { "on" } else { "off" });
+            let row = docs.lines().find(|l| l.starts_with(&start));
+            let row = row.unwrap_or_else(|| panic!("docs/lint.md: no row `{start}`"));
+            let fixable = r.fixable || PARTLY_FIXABLE.contains(&r.name);
+            let says = row.contains("Fixable") || row.contains("Partly fixable");
+            assert_eq!(says, fixable, "docs/lint.md: {row}");
+        }
     }
 
     #[test]

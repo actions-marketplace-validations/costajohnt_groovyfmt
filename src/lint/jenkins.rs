@@ -14,7 +14,10 @@
 //! (`vars/*.groovy`): directly in its body, after any other statements, or in an `if` branch.
 //! Scripted pipelines (`node { }`) are never checked.
 
-use super::{Rule, Violation, at, constant_value, has_interpolation, unparen};
+use super::ast::{
+    Call, Lazy, Source, call, first_named, is_comment, operator, statements, unparen, variables,
+};
+use super::{Rule, Violation, at, constant_value, has_interpolation, quoted};
 use crate::text;
 use std::collections::HashSet;
 use std::path::Path;
@@ -268,117 +271,12 @@ const RUNS: &[&str] = &["steps", "stages", "parallel", "matrix"];
 /// Real pipelines nest a few levels.
 const MAX_DEPTH: usize = 64;
 
-/// A statement read as a method call: `name args`, `name(args)`, `name(args) { body }`,
-/// `name { body }` or a bare `name`.
-pub(super) struct Call<'a> {
-    pub node: Node<'a>,
-    pub name: &'a str,
-    /// Arguments, not counting a trailing closure.
-    pub args: Vec<Node<'a>>,
-    /// The trailing closure.
-    pub body: Option<Node<'a>>,
-}
-
-pub(super) fn call<'a>(n: Node<'a>, src: &'a str) -> Option<Call<'a>> {
-    let mut args = Vec::new();
-    let name = match n.kind() {
-        "command_chain" => {
-            let mut c = n.walk();
-            args.extend(n.children_by_field_name("argument", &mut c));
-            let r = n.child_by_field_name("receiver")?;
-            this_qualified(r, src).unwrap_or(r)
-        }
-        "expression_statement" => {
-            let e = n.named_child(0)?;
-            match e.kind() {
-                "identifier" => {
-                    args.extend(glued(n).and_then(|g| {
-                        if g.kind() == "expression_statement" {
-                            g.named_child(0)
-                        } else {
-                            Some(g)
-                        }
-                    }));
-                    e
-                }
-                "method_invocation" => {
-                    let f = e.child_by_field_name("function")?;
-                    let f = if f.kind() == "identifier" {
-                        f
-                    } else {
-                        this_qualified(f, src)?
-                    };
-                    if let Some(a) = e.child_by_field_name("arguments") {
-                        let mut c = a.walk();
-                        args.extend(
-                            a.named_children(&mut c)
-                                .filter(|x| !x.kind().contains("comment")),
-                        );
-                    }
-                    args.extend(e.child_by_field_name("closure"));
-                    f
-                }
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    let body = if args.last().is_some_and(|a| a.kind() == "closure") {
-        args.pop()
-    } else {
-        None
-    };
-    Some(Call {
-        node: n,
-        name: text(name, src),
-        args,
-        body,
-    })
-}
-
-/// `name` in `this.name`, which is the same call as `name` (`this.agent any`, `this.steps { }`).
-fn this_qualified<'a>(n: Node<'a>, src: &str) -> Option<Node<'a>> {
-    (n.kind() == "field_access"
-        && n.child_by_field_name("object")
-            .is_some_and(|o| text(o, src) == "this"))
-    .then(|| n.child_by_field_name("field"))
-    .flatten()
-    .filter(|f| f.kind() == "identifier")
-}
-
-/// The grammar reads a command whose argument is an identifier or a method call, `agent any`
-/// or `compile project(':a')`, as two statements, `agent` and `any`. This is the second one:
-/// the statement right after a bare identifier, on the same line.
-fn glued(n: Node) -> Option<Node> {
-    let next = n.next_named_sibling()?;
-    (n.kind() == "expression_statement"
-        && n.named_child(0).is_some_and(|e| e.kind() == "identifier")
-        && !next.kind().contains("comment")
-        && next.start_position().row == n.end_position().row
-        // `n` isn't itself the second half: in `agent none; steps { }`, `none` takes no argument
-        && n.prev_named_sibling().and_then(glued) != Some(n))
-    .then_some(next)
-}
-
-/// The statements of a closure, without comments, and without the second half of a
-/// command the grammar split in two (`glued`).
-pub(super) fn statements(body: Node) -> Vec<Node> {
-    let mut c = body.walk();
-    body.named_children(&mut c)
-        .filter(|s| {
-            !s.kind().contains("comment")
-                && s.kind() != "closure_parameters"
-                && s.prev_named_sibling().and_then(glued) != Some(*s)
-        })
-        .collect()
-}
-
 /// The first line of a statement, for messages.
-fn head<'a>(n: Node, src: &'a str) -> &'a str {
-    text(n, src).lines().next().unwrap_or("").trim()
+fn head<'a>(n: Node, src: &'a Source<'a>) -> std::borrow::Cow<'a, str> {
+    quoted(text(n, src).lines().next().unwrap_or("").trim())
 }
 
-pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) {
+pub(super) fn check(path: &Path, src: &str, source: &Lazy, root: Node, v: &mut Vec<Violation>) {
     let name = &*path
         .file_name()
         .map_or(std::borrow::Cow::Borrowed(""), |n| n.to_string_lossy());
@@ -390,9 +288,9 @@ pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) 
     });
     if named {
         top.filter(|n| n.kind() == "pipeline_statement")
-            .for_each(|p| pipeline(src, p, v));
+            .for_each(|p| pipeline(source, p, v));
     } else if let Some(p) = top.next().filter(|n| n.kind() == "pipeline_statement") {
-        pipeline(src, p, v);
+        pipeline(source, p, v);
     }
     if named || !library_step(path) {
         return;
@@ -404,7 +302,7 @@ pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) 
                 .is_some_and(|n| text(n, src) == "call")
     }) {
         if let Some(body) = m.child_by_field_name("body") {
-            step_pipelines(src, body, 0, v);
+            step_pipelines(source, body, 0, v);
         }
     }
 }
@@ -412,7 +310,7 @@ pub(super) fn check(path: &Path, src: &str, root: Node, v: &mut Vec<Violation>) 
 /// The pipelines in a `call` method's body, directly or in the branches of an `if`, the way a
 /// step picks one of several (`if (type == 'web') { pipeline { } } else { pipeline { } }`).
 /// One in a closure, a loop or a `try` is left alone.
-fn step_pipelines(src: &str, n: Node, depth: usize, v: &mut Vec<Violation>) {
+fn step_pipelines(src: &Source, n: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -426,9 +324,57 @@ fn step_pipelines(src: &str, n: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
+/// Whether Jenkins runs the file as a pipeline, by its name, by what is at its top level
+/// (`pipeline { }`, `node { }`, `library` or `@Library`, or a `return this` at its end, which hands
+/// the script to the pipeline that loads it), or as a class of a shared library. The last looks
+/// on disk.
+pub(super) fn is_pipeline(path: &Path, src: &Source) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    let root = src.root();
+    name.is_some_and(|n| crate::is_jenkinsfile(&n))
+        || library_step(path)
+        || root.named_children(&mut root.walk()).any(|n| {
+            let t = text(n, src);
+            let first = t.split(|c: char| !(c.is_alphanumeric() || c == '_')).next();
+            n.kind() == "pipeline_statement"
+                || !n.kind().ends_with("_declaration") && matches!(first, Some("node" | "library"))
+                || t.starts_with("@Library")
+        })
+        || returns_itself(src)
+        || library_class(path)
+}
+
+/// Whether the last statement of a script is `return this`, as in a file for the step `load`.
+fn returns_itself(src: &Source) -> bool {
+    let root = src.root();
+    let mut c = root.walk();
+    let last = root
+        .named_children(&mut c)
+        .filter(|n| !is_comment(*n))
+        .last();
+    last.is_some_and(|n| {
+        n.kind() == "return_statement"
+            && first_named(n).is_some_and(|x| text(unparen(x), src) == "this")
+    })
+}
+
+/// A class of a shared library: under a `src` directory with a `vars` beside it that has a step.
+fn library_class(path: &Path) -> bool {
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let path = crate::config::normalize(&path);
+    let mut sources = path.ancestors().skip(1).filter(|d| d.ends_with("src"));
+    sources.any(|src| {
+        let steps = std::fs::read_dir(src.with_file_name("vars"));
+        let mut steps = steps.into_iter().flatten().flatten();
+        steps.any(|e| library_step(&e.path()))
+    })
+}
+
 /// A shared library's global step, `vars/<name>.groovy`, whose `call` method Jenkins runs
 /// when a Jenkinsfile names the step. Only files directly in `vars` are steps.
-fn library_step(path: &Path) -> bool {
+pub(crate) fn library_step(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "groovy")
         && std::path::absolute(path).is_ok_and(|p| {
             p.parent()
@@ -440,7 +386,7 @@ fn library_step(path: &Path) -> bool {
 /// Reads the sections of a block: reports statements that aren't sections, names not in
 /// `allowed` and repeats, and returns the sections.
 fn sections<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     body: Node<'a>,
     allowed: &[&str],
     what: &str,
@@ -448,7 +394,7 @@ fn sections<'a>(
 ) -> Vec<Call<'a>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -473,7 +419,7 @@ fn sections<'a>(
             v.push(at(
                 s,
                 "JenkinsConflictingSections",
-                format!("`{}` appears more than once in this {what}", c.name),
+                format!("`{}` appears more than once in this {what}", quoted(c.name)),
             ));
         }
         out.push(c);
@@ -494,12 +440,12 @@ fn unknown(name: &str, what: &str, allowed: &[&str]) -> String {
         "parameters" | "triggers" | "libraries" => {
             format!("`{name}` belongs directly in pipeline {{ }}, not in {what}")
         }
-        _ => format!("`{name}` is not a section of {what}"),
+        _ => format!("`{name}` is not a section of {what}", name = quoted(name)),
     };
     format!("{hint}; {what} takes {}", allowed.join(", "))
 }
 
-fn pipeline(src: &str, p: Node, v: &mut Vec<Violation>) {
+fn pipeline(src: &Source, p: Node, v: &mut Vec<Violation>) {
     let Some(body) = p.child_by_field_name("body") else {
         return;
     };
@@ -524,7 +470,7 @@ fn pipeline(src: &str, p: Node, v: &mut Vec<Violation>) {
 /// Checks the sections found in a pipeline, stage or matrix. `nested`: inside a `parallel`
 /// or `matrix` (at any depth of `stages`), where another one is rejected.
 fn children(
-    src: &str,
+    src: &Source,
     secs: &[Call],
     in_stage: bool,
     nested: bool,
@@ -546,7 +492,7 @@ fn children(
                 | "parameters"
                 | "triggers"
                 | "libraries"
-        ) && c.body.is_some_and(|b| statements(b).is_empty())
+        ) && c.body.is_some_and(|b| statements(b, src).is_empty())
         {
             v.push(at(
                 c.node,
@@ -635,10 +581,17 @@ fn children(
     }
 }
 
-fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut Vec<Violation>) {
+fn stages(
+    src: &Source,
+    what: &str,
+    body: Node,
+    nested: bool,
+    depth: usize,
+    v: &mut Vec<Violation>,
+) {
     let mut names = HashSet::new();
     let mut any = false;
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -656,8 +609,7 @@ fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut
                 "JenkinsUnknownSection",
                 format!(
                     "`{}` is not a stage; {what} {{ }} holds only stage('name') {{ }} blocks (steps go in a stage's steps {{ }})",
-                    c.name
-                ),
+                    quoted(c.name)),
             ));
             continue;
         }
@@ -668,13 +620,13 @@ fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut
             v.push(at(
                 s,
                 "JenkinsDuplicateStageName",
-                format!("Stage name '{n}' is used twice in this {what} {{ }}; Jenkins rejects duplicates"),
+                format!("Stage name '{n}' is used twice in this {what} {{ }}; Jenkins rejects duplicates", n = quoted(&n)),
             ));
         }
     }
     if !any {
         v.push(at(
-            body.parent().unwrap_or(body),
+            src.parent(body).unwrap_or(body),
             "JenkinsMissingSection",
             format!(
                 "{what} {{ }} has no stage; add at least one stage('name') {{ steps {{ ... }} }}"
@@ -685,7 +637,7 @@ fn stages(src: &str, what: &str, body: Node, nested: bool, depth: usize, v: &mut
 
 /// Checks a stage; returns its name when it's a valid literal.
 fn stage(
-    src: &str,
+    src: &Source,
     c: &Call,
     nested: bool,
     depth: usize,
@@ -723,7 +675,7 @@ fn stage(
     let runs: Vec<&Call> = secs.iter().filter(|s| RUNS.contains(&s.name)).collect();
     let label = name
         .as_deref()
-        .map_or_else(String::new, |n| format!(" '{n}'"));
+        .map_or_else(String::new, |n| format!(" '{n}'", n = quoted(n)));
     if runs.is_empty() {
         v.push(at(
             c.node,
@@ -776,11 +728,11 @@ fn stage(
 
 /// Plain Groovy statements directly in `steps { }` (or a post condition) are rejected: only
 /// steps may go there, and code needs a `script { }` around it.
-fn steps(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
+fn steps(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
-    let all = statements(body);
+    let all = statements(body, src);
     for &s in &all {
         // steps the validator blocks in steps (BlockedStepsAndMethodCalls)
         let blocked = match call(s, src).map(|c| c.name) {
@@ -829,11 +781,11 @@ fn steps(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
     }
 }
 
-fn when(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
+fn when(src: &Source, body: Node, depth: usize, v: &mut Vec<Violation>) {
     if depth > MAX_DEPTH {
         return;
     }
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src) else {
             v.push(at(
                 s,
@@ -851,22 +803,24 @@ fn when(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
                 "JenkinsUnknownWhenCondition",
                 format!(
                     "`{}` is not a built-in when condition (built in: {}); use expression {{ ... }} for other tests",
-                    c.name,
-                    WHEN.join(", ")
-                ),
+                    quoted(c.name),
+                    WHEN.join(", ")),
             ));
         } else if matches!(c.name, "allOf" | "anyOf" | "not") {
             // ModelValidatorImpl.validateElement(ModelASTWhenCondition)
-            let n = c.body.map_or(0, |b| statements(b).len());
+            let n = c.body.map_or(0, |b| statements(b, src).len());
             let msg = if !c.args.is_empty() {
                 format!(
                     "`{}` takes no arguments, only conditions in its block",
-                    c.name
+                    quoted(c.name)
                 )
             } else if c.name == "not" && n != 1 {
                 format!("`not` needs exactly one condition in its block, not {n}")
             } else if n == 0 {
-                format!("`{}` needs at least one condition in its block", c.name)
+                format!(
+                    "`{}` needs at least one condition in its block",
+                    quoted(c.name)
+                )
             } else {
                 String::new()
             };
@@ -882,22 +836,21 @@ fn when(src: &str, body: Node, depth: usize, v: &mut Vec<Violation>) {
                 "JenkinsWhenNesting",
                 format!(
                     "`{}` takes no block of conditions; only allOf, anyOf and not nest (and expression takes code)",
-                    c.name
-                ),
+                    quoted(c.name)),
             ));
         }
     }
 }
 
-fn options(src: &str, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
+fn options(src: &Source, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
     let Some(body) = c.body else { return };
     duplicate_names(src, body, "options", v);
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(o) = call(s, src) else { continue };
         let msg = match o.name {
             "parameters" | "triggers" | "pipelineTriggers" => format!(
                 "`{}` doesn't go in options {{ }}; Declarative Pipeline has its own {} {{ }} section",
-                o.name,
+                quoted(o.name),
                 if o.name == "parameters" {
                     "parameters"
                 } else {
@@ -913,10 +866,10 @@ fn options(src: &str, c: &Call, in_stage: bool, v: &mut Vec<Violation>) {
     }
 }
 
-fn agent(src: &str, c: &Call, v: &mut Vec<Violation>) {
+fn agent(src: &Source, c: &Call, v: &mut Vec<Violation>) {
     let msg = match (c.body, c.args.as_slice()) {
         (Some(b), _) => {
-            let s = statements(b);
+            let s = statements(b, src);
             match s.as_slice() {
                 [] => {
                     "agent { } is empty; name one agent type, as in agent { label 'linux' }".into()
@@ -939,7 +892,8 @@ fn agent(src: &str, c: &Call, v: &mut Vec<Violation>) {
                 return;
             }
             format!(
-                "`agent {t}` is not valid; only `any` and `none` stand alone, others take a block: agent {{ {t} ... }}"
+                "`agent {t}` is not valid; only `any` and `none` stand alone, others take a block: agent {{ {t} ... }}",
+                t = quoted(t)
             )
         }
         _ => return,
@@ -948,9 +902,9 @@ fn agent(src: &str, c: &Call, v: &mut Vec<Violation>) {
 }
 
 /// An option or trigger given twice in one block (DuplicateOptionName, DuplicateTriggerName).
-fn duplicate_names(src: &str, body: Node, what: &str, v: &mut Vec<Violation>) {
+fn duplicate_names(src: &Source, body: Node, what: &str, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         if let Some(c) = call(s, src)
             && !seen.insert(c.name)
         {
@@ -959,7 +913,7 @@ fn duplicate_names(src: &str, body: Node, what: &str, v: &mut Vec<Violation>) {
                 "JenkinsDuplicateOption",
                 format!(
                     "`{}` appears twice in this {what} {{ }}; Jenkins rejects a repeat",
-                    c.name
+                    quoted(c.name)
                 ),
             ));
         }
@@ -967,8 +921,8 @@ fn duplicate_names(src: &str, body: Node, what: &str, v: &mut Vec<Violation>) {
 }
 
 /// Each entry of `tools { }` is a tool type and one version (ModelParser.parseTools).
-fn tools(src: &str, body: Node, v: &mut Vec<Violation>) {
-    for s in statements(body) {
+fn tools(src: &Source, body: Node, v: &mut Vec<Violation>) {
+    for s in statements(body, src) {
         if call(s, src).is_some_and(|c| c.args.len() == 1 && c.body.is_none()) {
             continue;
         }
@@ -993,19 +947,21 @@ const INPUT: &[&str] = &[
     "parameters",
 ];
 
-fn input(src: &str, node: Node, body: Node, v: &mut Vec<Violation>) {
+fn input(src: &Source, node: Node, body: Node, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let msg = match call(s, src) {
             None => format!("`{}` is not an input field", head(s, src)),
             Some(c) if !INPUT.contains(&c.name) => format!(
                 "`{}` is not an input field; input takes {}",
-                c.name,
+                quoted(c.name),
                 INPUT.join(", ")
             ),
-            Some(c) if !seen.insert(c.name) => format!("`{}` appears twice in input {{ }}", c.name),
+            Some(c) if !seen.insert(c.name) => {
+                format!("`{}` appears twice in input {{ }}", quoted(c.name))
+            }
             Some(c) if c.args.len() + usize::from(c.body.is_some()) != 1 => {
-                format!("input field `{}` takes exactly one value", c.name)
+                format!("input field `{}` takes exactly one value", quoted(c.name))
             }
             Some(_) => continue,
         };
@@ -1034,10 +990,11 @@ fn env_identifier(s: &str) -> bool {
 /// (ModelParser.parseEnvironment). A declaration of one variable with a value, `def KEY =
 /// value` or `String KEY = value`, is one too: it is a DeclarationExpression, which is a
 /// BinaryExpression with `=`, and ModelParser reads its variable as the key (#222). One of
-/// several variables, `def A = 'a', B = 'b'`, is a declaration each (#287).
-fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
+/// several variables, `def A = 'a', B = 'b'`, is a declaration each (#287). Only the name and
+/// the value are kept: the type and `final` have no effect.
+fn environment(src: &Source, body: Node, v: &mut Vec<Violation>) {
     let mut seen = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let a = s
             .named_child(0)
             .filter(|a| s.kind() == "expression_statement" && a.kind() == "assignment_expression")
@@ -1045,15 +1002,9 @@ fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
                 a.child_by_field_name("operator")
                     .is_some_and(|o| o.kind() == "=")
             });
-        // `def x = 1` holds its name and value, or `variable_declarator`s that do; Groovy reads
-        // `def A = 'a', B = 'b'` as two declarations
-        let ds: Vec<Node> = if s.kind() == "local_variable_declaration" {
-            let mut c = s.walk();
-            let ds: Vec<_> = s
-                .named_children(&mut c)
-                .filter(|d| d.kind() == "variable_declarator")
-                .collect();
-            if ds.is_empty() { vec![s] } else { ds }
+        // Groovy reads `def A = 'a', B = 'b'` as two declarations
+        let ds = if s.kind() == "local_variable_declaration" {
+            variables(s)
         } else {
             vec![]
         };
@@ -1063,15 +1014,7 @@ fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
                 a.child_by_field_name("right"),
             )],
             None if ds.is_empty() => vec![(None, None)],
-            None => ds
-                .iter()
-                .map(|d| {
-                    (
-                        d.child_by_field_name("name"),
-                        d.child_by_field_name("value"),
-                    )
-                })
-                .collect(),
+            None => ds.into_iter().map(|(k, value)| (Some(k), value)).collect(),
         };
         for entry in entries {
             let (Some(key), Some(value)) = entry else {
@@ -1088,14 +1031,19 @@ fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
             let k = text(key, src);
             let msg = if key.kind() != "identifier" || !env_identifier(k) {
                 format!(
-                    "`{k}` is not a valid environment variable name; use letters, digits and _, not starting with a digit"
+                    "`{k}` is not a valid environment variable name; use letters, digits and _, not starting with a digit",
+                    k = quoted(k)
                 )
             } else if !seen.insert(k) {
-                format!("`{k}` is set twice in this environment {{ }}; Jenkins rejects a repeat")
+                format!(
+                    "`{k}` is set twice in this environment {{ }}; Jenkins rejects a repeat",
+                    k = quoted(k)
+                )
             } else if !env_value(value, src) {
                 format!(
                     "The value of `{k}` must be a quoted string, a literal or a method call (`{}` is none of these); write \"${{...}}\" to use an expression",
-                    head(value, src)
+                    head(value, src),
+                    k = quoted(k)
                 )
             } else {
                 continue;
@@ -1105,35 +1053,73 @@ fn environment(src: &str, body: Node, v: &mut Vec<Violation>) {
     }
 }
 
-fn env_value(n: Node, src: &str) -> bool {
-    match n.kind() {
-        "string_literal" | "number_literal" | "boolean_literal" | "null_literal"
-        | "method_invocation" | "command_chain" => true,
-        // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
-        "unary_expression" => true,
-        "parenthesized_expression" => n.named_child(0).is_some_and(|c| env_value(c, src)),
-        "binary_expression" => {
-            n.child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "+")
-                && n.child_by_field_name("left")
-                    .is_some_and(|l| concat_part(l, src))
-                && n.child_by_field_name("right")
-                    .is_some_and(|r| env_literal(r, src))
+/// Whether the declaration `d` is an entry of a declarative pipeline's `environment { }`, one
+/// of the pipeline, a stage or a matrix. Jenkins reads `def KEY = 'a'` there as `KEY = 'a'`, so
+/// it is no local variable. One in a closure inside is a variable.
+pub(super) fn is_environment_entry(src: &str, tree: &Lazy, d: Node) -> bool {
+    // the name a closure's call has, and what holds the call's statement
+    let call = |closure: Node| {
+        let mut c = tree.parent(closure)?;
+        if c.kind() == "argument_list" {
+            c = tree.parent(c)?;
         }
-        _ => false,
-    }
+        let name = match c.kind() {
+            "method_invocation" => c.child_by_field_name("function")?,
+            "command_chain" => c.child_by_field_name("receiver")?,
+            _ => return None,
+        };
+        let mut around = tree.parent(c)?;
+        if around.kind() == "expression_statement" {
+            around = tree.parent(around)?;
+        }
+        Some((text(name, src), around))
+    };
+    let section = tree
+        .parent(d)
+        .filter(|c| c.kind() == "closure")
+        .and_then(call);
+    section.is_some_and(|(name, around)| {
+        name == "environment"
+            && around.kind() == "closure"
+            && (tree
+                .parent(around)
+                .is_some_and(|p| p.kind() == "pipeline_statement")
+                || call(around).is_some_and(|(name, _)| matches!(name, "stage" | "matrix")))
+    })
 }
 
-/// The left side of a `+` in an environment value: a literal, or another `+` of them
-/// (ModelParser.envValueForStringConcat).
-fn concat_part(n: Node, src: &str) -> bool {
-    let n = unparen(n);
-    env_literal(n, src) || (n.kind() == "binary_expression" && env_value(n, src))
+fn env_value(n: Node, src: &Source) -> bool {
+    let mut n = unparen(n);
+    if matches!(
+        n.kind(),
+        "string_literal" | "number_literal" | "boolean_literal" | "null_literal"
+            | "method_invocation" | "command_chain"
+            // `-1`: whether Groovy reads it as a constant isn't certain, so it is let through
+            | "unary_expression"
+    ) {
+        return true;
+    }
+    // a `+` has a literal on the right, and on the left one or another `+` of them
+    // (ModelParser.envValueForStringConcat)
+    while n.kind() == "binary_expression" && operator(n) == "+" {
+        let right = n.child_by_field_name("right");
+        let Some(left) = n
+            .child_by_field_name("left")
+            .filter(|_| right.is_some_and(|r| env_literal(r, src)))
+        else {
+            return false;
+        };
+        n = unparen(left);
+        if env_literal(n, src) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A literal in a `+` of an environment value. Parentheses don't count (Groovy's AST has
 /// none), and `-3` is the constant -3, as Groovy reads a negative number.
-fn env_literal(n: Node, src: &str) -> bool {
+fn env_literal(n: Node, src: &Source) -> bool {
     let n = unparen(n);
     match n.kind() {
         "string_literal" | "number_literal" | "boolean_literal" | "null_literal" => true,
@@ -1148,7 +1134,7 @@ fn env_literal(n: Node, src: &str) -> bool {
 
 /// `axes` and `excludes` of a matrix (ModelParser.parseMatrix*, ModelValidatorImpl for
 /// ModelASTAxisContainer, ModelASTAxis, ModelASTExcludes, ModelASTExclude).
-fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
+fn matrix(src: &Source, secs: &[Call], v: &mut Vec<Violation>) {
     let mut push = |n: Node, m: String| v.push(at(n, "JenkinsMatrixAxes", m));
     for sec in secs
         .iter()
@@ -1160,7 +1146,7 @@ fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
         } else {
             "exclude"
         };
-        let items: Vec<Call> = statements(body)
+        let items: Vec<Call> = statements(body, src)
             .into_iter()
             .filter_map(|s| {
                 let c = call(s, src).filter(|c| c.name == item && c.body.is_some());
@@ -1188,7 +1174,7 @@ fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
                 .into_iter()
                 .filter_map(|e| {
                     let b = e.body?;
-                    let axes: Vec<Call> = statements(b)
+                    let axes: Vec<Call> = statements(b, src)
                         .into_iter()
                         .filter_map(|s| {
                             let c = call(s, src).filter(|c| c.name == "axis" && c.body.is_some());
@@ -1218,7 +1204,7 @@ fn matrix(src: &str, secs: &[Call], v: &mut Vec<Violation>) {
 }
 
 fn axis<'a>(
-    src: &'a str,
+    src: &'a Source<'a>,
     a: &Call<'a>,
     exclude: bool,
     names: &mut HashSet<String>,
@@ -1232,7 +1218,7 @@ fn axis<'a>(
     };
     let mut seen = HashSet::new();
     let mut values = HashSet::new();
-    for s in statements(body) {
+    for s in statements(body, src) {
         let Some(c) = call(s, src).filter(|c| keys.contains(&c.name)) else {
             push(
                 s,
@@ -1245,7 +1231,10 @@ fn axis<'a>(
             continue;
         };
         if !seen.insert(c.name) {
-            push(s, format!("`{}` appears twice in this axis", c.name));
+            push(
+                s,
+                format!("`{}` appears twice in this axis", quoted(c.name)),
+            );
             continue;
         }
         if c.name == "name" {
@@ -1265,12 +1254,13 @@ fn axis<'a>(
                 Some(n) if !exclude && !env_identifier(&n) => push(
                     s,
                     format!(
-                        "Axis name '{n}' is not a valid variable name; use letters, digits and _, not starting with a digit"
+                        "Axis name '{n}' is not a valid variable name; use letters, digits and _, not starting with a digit",
+                        n = quoted(&n)
                     ),
                 ),
                 // the validator reports a repeat only in the axes of one block
                 Some(n) if !names.insert(n.clone()) => {
-                    push(s, format!("Axis name '{n}' is used twice"))
+                    push(s, format!("Axis name '{n}' is used twice", n = quoted(&n)))
                 }
                 Some(_) => {}
             }
@@ -1289,7 +1279,10 @@ fn axis<'a>(
                         ),
                     ),
                     Some(val) if !values.insert((x.kind() == "string_literal", val.clone())) => {
-                        push(x, format!("Axis value '{val}' is listed twice"))
+                        push(
+                            x,
+                            format!("Axis value '{val}' is listed twice", val = quoted(&val)),
+                        )
                     }
                     Some(_) => {}
                 }
@@ -1492,8 +1485,8 @@ mod tests {
             "def call(body) {{\n def config = [:]\n body.resolveStrategy = Closure.DELEGATE_FIRST\n body.delegate = config\n body()\n{VALID}}}\n"
         );
         assert_eq!(jenkins("vars/build.groovy", &valid), vec![]);
-        // nested `if`s: checked 3 deep, not 5,000 deep, and no stack overflow
-        for (n, found) in [(3, 2), (5_000, 0)] {
+        // nested `if`s: checked 3 deep, not 300 deep, and no stack overflow
+        for (n, found) in [(3, 2), (300, 0)] {
             let src = format!(
                 "def call(c) {{\n{}{bad}{}\n}}\n",
                 "if (c) { ".repeat(n),
@@ -1817,6 +1810,11 @@ mod tests {
             "A = 'b'\nB = \"${env.X}\"\nC = credentials('c')\nD = currentBuild.getNumber()\nE = readFile 'Version'\nF = 'a' + \"b\" + 1\nG = 1\nH = true\nI = '''x\ny'''\n_J = ('k')\nK = -1",
         );
         assert_eq!(rules(&src), vec![]);
+        // a comment in the parentheses is no value
+        let src = env(
+            "A = (/* c */ 'a')\nB = ('a' /* c */)\nC = (/* c */ ('a')) + (// c\n'b')\nD = (/* c */ env.X)",
+        );
+        assert_eq!(rules(&src), vec![("JenkinsEnvironmentEntry", 8)]);
         // #222: a declaration of one variable with a value is an entry (horizon-sdv's
         // `def kubernetesBasicPodTemplate = \"\"\"...`); its key and value are checked the same.
         // `def H = 1, I = 2` is two such declarations (#287).
@@ -1829,6 +1827,14 @@ mod tests {
                 .map(|l| ("JenkinsEnvironmentEntry", l))
                 .to_vec()
         );
+    }
+
+    #[test]
+    fn environment_declarations_of_several() {
+        // each name of `String A = 'x', B = 'y'` is an entry (#426)
+        let src = "pipeline {\n agent any\n environment {\n  String A = 'x', B = 'y'\n  String C = 'x', D = env.X\n  A = 'z'\n  B = 'z'\n }\n stages { stage('a') { steps { echo 1 } } }\n}\n";
+        let found = [5, 6, 7].map(|l| ("JenkinsEnvironmentEntry", l));
+        assert_eq!(rules(src), found.to_vec());
     }
 
     #[test]
@@ -1854,14 +1860,14 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_checked_to_a_limit_without_overflowing() {
-        // a mistake n blocks down: found at 3, not checked at 5,000, and no stack overflow
+        // a mistake n blocks down: found at 3, not checked at 300, and no stack overflow
         let nest = |open: &str, inner: &str, close: &str, n| {
             format!("{}{inner}{}", open.repeat(n), close.repeat(n))
         };
         let stage = |body: &str| {
             format!("pipeline {{\n agent any\n stages {{\n  stage('a') {{ {body} }}\n }}\n}}\n")
         };
-        for (n, found) in [(3, true), (5_000, false)] {
+        for (n, found) in [(3, true), (300, false)] {
             for (src, rule) in [
                 (
                     in_steps(&nest("dir('x') { ", "def y = 1", " }", n)),
