@@ -513,15 +513,23 @@ pub(super) const RUNS_CLOSURE_NOW: &[&str] = &[
 ];
 
 /// The names a line of the file declares with `Concurrent`, `CopyOnWrite` or `synchronized`:
-/// collections that may change while iterated. Built once per file, on the first change found.
-pub(super) fn concurrent_names(src: &str) -> HashSet<&str> {
-    src.lines()
+/// collections that may change while iterated. `None`: any may, in a file about Jenkins' extension
+/// lists, which a script often hands to a closure under another name (#473). Built once per file,
+/// on the first change found.
+pub(super) fn concurrent_names(src: &str) -> Option<HashSet<&str>> {
+    let jenkins = ["ExtensionList", "DescribableList", "AgentProtocol"];
+    if jenkins.iter().any(|name| src.contains(name)) {
+        return None;
+    }
+    let names = src
+        .lines()
         .filter(|l| {
             l.contains("Concurrent") || l.contains("CopyOnWrite") || l.contains("synchronized")
         })
         .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'))
         .filter(|w| !w.is_empty())
-        .collect()
+        .collect();
+    Some(names)
 }
 
 /// Whether the call `d` of `remove` has an argument.
@@ -562,7 +570,7 @@ fn removed_step<'a>(src: &'a str, n: Node, h: Node) -> Option<&'a str> {
 pub(super) fn modified_while_iterating<'a>(
     src: &'a str,
     n: Node,
-    concurrent: &mut Option<HashSet<&'a str>>,
+    concurrent: &mut Option<Option<HashSet<&'a str>>>,
     v: &mut Vec<Violation>,
 ) {
     let for_in = n.kind() == "for_in_statement";
@@ -708,7 +716,8 @@ pub(super) fn modified_while_iterating<'a>(
     };
     if concurrent
         .get_or_insert_with(|| concurrent_names(src))
-        .contains(name.rsplit('.').next().unwrap_or(name))
+        .as_ref()
+        .is_none_or(|names| names.contains(name.rsplit('.').next().unwrap_or(name)))
     {
         return;
     }
